@@ -46,9 +46,13 @@ public struct RecentPlaysSync {
         let plays = OtherDeviceFilter.removingAlreadyScrobbled(
             result.plays, history: history, previousCheck: result.previousCheck, now: now
         )
+        // Store every play first (the poller already counts them as seen),
+        // then look up MusicBrainz, which takes a second per new track.
+        var records: [ScrobbleRecord] = []
         for play in plays {
-            try await queue.enqueue(play.scrobble, source: play.source, now: now)
+            records.append(try await queue.enqueue(play.scrobble, source: play.source, now: now, resolvingMBID: false))
         }
+        await queue.resolveMissingMBIDs(records, now: now)
         return Outcome(found: result.plays.count, stored: plays.count)
     }
 

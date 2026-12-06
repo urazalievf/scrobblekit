@@ -22,8 +22,8 @@ if you use it.
 **Mac:** download `ScrobbleKit-mac-<version>.zip` from the
 [latest release](https://github.com/urazalievf/scrobblekit/releases/latest),
 unzip it and move **ScrobbleKit** to Applications. It's signed and notarized
-by Apple, and needs macOS 14 or later. The download sends to ListenBrainz;
-Last.fm needs a build with a Last.fm key (see below).
+by Apple, and needs macOS 14 or later. It sends to ListenBrainz, and to
+Last.fm with your own Last.fm API key (see below).
 
 **iPhone:** a private TestFlight beta for [Patreon](https://www.patreon.com/furazaliev)
 supporters. Anyone can build it themselves (see [Building](#building)).
@@ -39,14 +39,20 @@ What that means here:
 
 - **ListenBrainz is the default.** It's free, needs only the token from your
   ListenBrainz settings, and ScrobbleKit works fully with ListenBrainz alone.
-- **Building ScrobbleKit yourself:** the Last.fm key in your `.env` is yours,
-  so Last.fm scrobbling needs Pro on the account that owns it. Without Pro,
-  leave Last.fm out.
-- **If Last.fm refuses the key** (error 10, invalid key, or 26, suspended),
-  ScrobbleKit stops sending to Last.fm, says so in the menu bar and in
-  Settings, and keeps sending to ListenBrainz. Plays are kept. Once the key
-  works again, **Turn Last.fm Back On** sends what was waiting (Last.fm takes
-  plays up to about 14 days old).
+- **Last.fm with your own key.** With Pro, make a key at
+  [last.fm/api/account/create](https://www.last.fm/api/account/create) (any
+  application name; leave Callback URL empty). Paste the API key and shared
+  secret into the app: on Mac in Preferences → Accounts → Last.fm, on iPhone
+  in Settings → Last.fm. ScrobbleKit checks the pair with Last.fm before
+  keeping it in the Keychain, then you log in with Last.fm.
+- **Building ScrobbleKit yourself:** a key in your `.env` is built into the
+  app as a fallback. A key pasted into the app takes its place.
+- **If Last.fm refuses the key** (error 10, invalid key or no Pro; 13, the
+  shared secret doesn't match; 26, suspended), ScrobbleKit stops sending to
+  Last.fm, says so in the menu bar and on the Last.fm account screen, and
+  keeps sending to ListenBrainz. Plays are kept. Once the key works again,
+  **Check Again** sends what was waiting (Last.fm takes plays up to about 14
+  days old), or **Use Another Key** replaces it.
 
 ## What it can and can't capture
 
@@ -114,8 +120,8 @@ Each play is stored once with a separate sent flag per service. If Last.fm
 accepts it and ListenBrainz is down, only ListenBrainz is retried. Retries
 back off: 30 s, 2 min, 10 min, 1 h, 6 h, then daily, and give up after 10
 attempts (you can retry by hand). ListenBrainz's rate-limit wait is honoured.
-If Last.fm stops accepting the app's API key (error 10 or 26), Last.fm
-sending stops and the app says so prominently. ListenBrainz keeps working.
+If Last.fm refuses the API key (error 10, 13 or 26), Last.fm sending stops
+and the app says so prominently. ListenBrainz keeps working.
 
 ## MusicBrainz matching
 
@@ -227,11 +233,11 @@ public, so it needs no token.
 
 The full policy is in [PRIVACY.md](PRIVACY.md).
 
-- The Last.fm session key and ListenBrainz token are stored in the Keychain,
-  never in files.
-- The Last.fm API key and shared secret come from a git-ignored `.env` file
-  and are copied into the app at build time (like every Last.fm client app,
-  the built app contains them).
+- The Last.fm session key, your own Last.fm API key and shared secret, and
+  the ListenBrainz token are stored in the Keychain, never in files.
+- A build can also carry a Last.fm API key and shared secret from a
+  git-ignored `.env` file, copied into the app at build time (like every
+  Last.fm client app, the built app then contains them).
 - ScrobbleKit talks only to ListenBrainz, Last.fm, MusicBrainz, the Cover Art
   Archive and Apple Music (for Recently Played, through MusicKit).
 - The weekly recap's sentence is written on the device; nothing is sent
@@ -244,11 +250,11 @@ project uses Xcode 16's folder-synchronized groups); an Apple Developer
 account.
 
 1. Clone the repository.
-2. Optional, for Last.fm: `cp .env.example .env`, then fill in
-   `LASTFM_API_KEY` and `LASTFM_SHARED_SECRET` from
+2. Optional, to build a Last.fm key into the app: `cp .env.example .env`,
+   then fill in `LASTFM_API_KEY` and `LASTFM_SHARED_SECRET` from
    [your Last.fm API account](https://www.last.fm/api/account/create). From 1
-   December 2026 that account needs Last.fm Pro (see above). Without a key,
-   the apps work with ListenBrainz only.
+   December 2026 that account needs Last.fm Pro (see above). Without one,
+   each user pastes their own key into the app to use Last.fm.
 3. Open `Apps/ScrobbleKit.xcodeproj`. The targets are signed with the
    author's team; change **Signing & Capabilities → Team** to yours, and the
    bundle identifiers if needed.
@@ -257,13 +263,15 @@ account.
    does when "Catch plays from my other devices" is on).
 5. Run **ScrobbleKitMac** or **ScrobbleKitiOS**.
 
-Then, on Mac: click the waveform in the menu bar → Preferences → paste your
-ListenBrainz token from [listenbrainz.org/settings](https://listenbrainz.org/settings/)
-(and log in to Last.fm if you use it: your browser opens and returns to the
-app). Turn on **Catch plays from my other devices** if you want your iPhone's
-plays caught from the Mac. On iPhone: finish onboarding, connect ListenBrainz
-(and Last.fm) in Settings, and add the Sync Scrobbles automations in
-Shortcuts.
+Then, on Mac: click the waveform in the menu bar → **Connect an Account…**
+(or Preferences → Accounts) → ListenBrainz, and paste your token from
+[listenbrainz.org/settings](https://listenbrainz.org/settings/). For Last.fm,
+choose Last.fm there, paste your API key and shared secret, and log in:
+Last.fm opens in a secure window and returns to the app. Turn on **Catch
+plays from my other devices** if you want your iPhone's plays caught from the
+Mac. On iPhone: onboarding asks where plays should go and connects
+ListenBrainz or Last.fm the same way (later, in Settings → Accounts); then
+add the Sync Scrobbles automations in Shortcuts.
 
 ### Releasing
 

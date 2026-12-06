@@ -2,10 +2,16 @@ import ScrobbleCore
 import SwiftData
 import SwiftUI
 
+/// Which Settings screen the sheet opens on: the list, or one account.
+struct SettingsSheet: Identifiable {
+    var account: ServiceKind?
+    var id: String { account?.rawValue ?? "settings" }
+}
+
 struct HomeView: View {
     @Environment(AppModel.self) private var model
     @Query private var records: [ScrobbleRecord]
-    @State private var showingSettings = false
+    @State private var settingsSheet: SettingsSheet?
 
     init() {
         var descriptor = FetchDescriptor<ScrobbleRecord>(sortBy: [SortDescriptor(\.listenedAt, order: .reverse)])
@@ -17,7 +23,7 @@ struct HomeView: View {
         NavigationStack {
             List {
                 Section {
-                    StatusCard()
+                    StatusCard { settingsSheet = SettingsSheet(account: $0) }
                         .listRowInsets(EdgeInsets())
                         .listRowBackground(Color.clear)
                 }
@@ -70,7 +76,7 @@ struct HomeView: View {
             .navigationTitle("ScrobbleKit")
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button { showingSettings = true } label: {
+                    Button { settingsSheet = SettingsSheet() } label: {
                         Image(systemName: "gearshape")
                     }
                     .accessibilityLabel("Settings")
@@ -81,18 +87,30 @@ struct HomeView: View {
                 await model.refreshRecap()
             }
             .task { await model.refreshRecap() }
-            .sheet(isPresented: $showingSettings) {
-                SettingsView()
+            .sheet(item: $settingsSheet) { sheet in
+                SettingsView(account: sheet.account)
             }
+            #if DEBUG
+            // `-ScrobbleKitOpen settings|listenbrainz|lastfm` opens that screen
+            // at launch, for screenshots and UI checks.
+            .task {
+                if let open = UserDefaults.standard.string(forKey: "ScrobbleKitOpen") {
+                    settingsSheet = SettingsSheet(account: ServiceKind(rawValue: open))
+                }
+            }
+            #endif
         }
     }
 }
 
 private struct StatusCard: View {
     @Environment(AppModel.self) private var model
+    /// Opens Settings: nil for the list, or one account.
+    let openSettings: (ServiceKind?) -> Void
 
     var body: some View {
         let summary = model.summary
+        let nothingConnected = model.lastfmUser == nil && model.listenbrainzUser == nil
         VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 10) {
                 StatusDot(summary.level)
@@ -103,35 +121,53 @@ private struct StatusCard: View {
             }
 
             HStack(spacing: 8) {
-                ServiceChip(name: "Last.fm", connected: model.lastfmUser != nil, state: model.queue.status.lastfm)
-                ServiceChip(name: "ListenBrainz", connected: model.listenbrainzUser != nil, state: model.queue.status.listenbrainz)
+                ServiceChip(kind: .listenbrainz, status: model.listenbrainzStatus) { openSettings(.listenbrainz) }
+                ServiceChip(kind: .lastfm, status: model.lastfmStatus) { openSettings(.lastfm) }
             }
 
-            HStack(alignment: .firstTextBaseline) {
-                if let lastSync = model.lastSync {
-                    (Text("Synced ") + Text(lastSync, style: .relative) + Text(" ago"))
-                        .font(.caption)
+            if nothingConnected {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("Plays are saved on this iPhone. Connect an account to send them.")
+                        .font(.subheadline)
                         .foregroundStyle(.secondary)
-                } else {
-                    Text("Not synced yet").font(.caption).foregroundStyle(.secondary)
-                }
-                Spacer()
-                Button {
-                    Task { await model.sync() }
-                } label: {
-                    HStack(spacing: 6) {
-                        if model.isSyncing {
-                            ProgressView().controlSize(.small).tint(.white)
-                        } else {
-                            Image(systemName: "arrow.triangle.2.circlepath")
-                        }
-                        Text("Sync Now")
+                    Button {
+                        openSettings(.listenbrainz)
+                    } label: {
+                        Label("Connect an Account", systemImage: "link")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 4)
                     }
-                    .font(.subheadline.weight(.semibold))
+                    .buttonStyle(.borderedProminent)
+                    .buttonBorderShape(.capsule)
                 }
-                .buttonStyle(.borderedProminent)
-                .buttonBorderShape(.capsule)
-                .disabled(model.isSyncing)
+            } else {
+                HStack(alignment: .firstTextBaseline) {
+                    if let lastSync = model.lastSync {
+                        (Text("Synced ") + Text(lastSync, style: .relative) + Text(" ago"))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Text("Not synced yet").font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button {
+                        Task { await model.sync() }
+                    } label: {
+                        HStack(spacing: 6) {
+                            if model.isSyncing {
+                                ProgressView().controlSize(.small).tint(.white)
+                            } else {
+                                Image(systemName: "arrow.triangle.2.circlepath")
+                            }
+                            Text("Sync Now")
+                        }
+                        .font(.subheadline.weight(.semibold))
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .buttonBorderShape(.capsule)
+                    .disabled(model.isSyncing)
+                }
             }
         }
         .padding(18)
@@ -145,25 +181,34 @@ private struct StatusCard: View {
                 }
         }
         .animation(.smooth, value: summary)
+        .animation(.smooth, value: nothingConnected)
     }
 }
 
+/// A service in the status card: its tile, name and a coloured dot. Tapping
+/// it opens the account.
 private struct ServiceChip: View {
-    let name: String
-    let connected: Bool
-    let state: ServiceState
+    let kind: ServiceKind
+    let status: AccountStatus
+    let action: () -> Void
 
     var body: some View {
-        HStack(spacing: 6) {
-            Circle()
-                .fill(connected ? state.level.color : Color.secondary.opacity(0.5))
-                .frame(width: 7, height: 7)
-            Text(name).font(.caption.weight(.semibold))
+        Button(action: action) {
+            HStack(spacing: 6) {
+                ServiceIcon(kind, size: 18)
+                Text(kind.name).font(.caption.weight(.semibold))
+                Circle()
+                    .fill(status.tone.color)
+                    .frame(width: 7, height: 7)
+            }
+            .padding(.leading, 4)
+            .padding(.trailing, 10)
+            .padding(.vertical, 4)
+            .background(.quaternary.opacity(0.7), in: Capsule())
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 5)
-        .background(.quaternary.opacity(0.7), in: Capsule())
-        .accessibilityLabel(Text("\(name): \(connected ? state.label : "not connected")"))
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text("\(kind.name): \(status.text)"))
+        .accessibilityHint(Text("Opens the \(kind.name) account"))
     }
 }
 

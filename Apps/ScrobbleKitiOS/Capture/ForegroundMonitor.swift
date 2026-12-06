@@ -29,8 +29,13 @@ final class ForegroundMonitor {
         update()
     }
 
+    /// iOS stops telling the app about the player once it's suspended, so
+    /// the play clock stops here; what plays meanwhile is Recently Played's
+    /// job. Otherwise a song skipped in the background would be credited
+    /// with all the hours the app was away.
     func stop() {
         guard !observers.isEmpty else { return }
+        emit(tracker.pauseClock(at: Date()))
         observers.forEach(NotificationCenter.default.removeObserver)
         observers = []
         player.endGeneratingPlaybackNotifications()

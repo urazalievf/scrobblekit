@@ -4,10 +4,14 @@ import SwiftData
 
 public struct Credentials: Sendable {
     public var lastfmSessionKey: String?
+    /// The API key the Last.fm session was made with. When set, the session
+    /// is only used while the queue sends with that key.
+    public var lastfmSessionAPIKey: String?
     public var listenbrainzToken: String?
 
-    public init(lastfmSessionKey: String?, listenbrainzToken: String?) {
+    public init(lastfmSessionKey: String?, lastfmSessionAPIKey: String? = nil, listenbrainzToken: String?) {
         self.lastfmSessionKey = lastfmSessionKey
+        self.lastfmSessionAPIKey = lastfmSessionAPIKey
         self.listenbrainzToken = listenbrainzToken
     }
 }
@@ -25,6 +29,7 @@ public enum ServiceState: Sendable, Equatable {
     /// or 26 (suspended key). Since 1 December 2026 Last.fm only accepts a key
     /// whose owner has Last.fm Pro, and a key without it fails this way.
     /// Sending to Last.fm has stopped until the user turns it back on.
+    /// Error 13 (the shared secret doesn't match the key) stops it the same way.
     case keyRejected(code: Int)
     /// The last send failed and will be retried.
     case failing(String)
@@ -55,12 +60,15 @@ public final class ScrobbleQueue {
     public private(set) var status: QueueStatus
 
     @ObservationIgnored private let context: ModelContext
-    @ObservationIgnored private let lastfm: LastFMClient?
+    @ObservationIgnored private var lastfm: LastFMClient?
     @ObservationIgnored private let listenbrainz: ListenBrainzClient
     @ObservationIgnored private let resolver: MBIDResolver?
     @ObservationIgnored private let credentials: @Sendable () -> Credentials
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private var isFlushing = false
+    /// A flush was asked for while one ran; it runs again when that ends, so
+    /// a new login or key isn't left waiting for the next trigger.
+    @ObservationIgnored private var flushAgain = false
     /// Played times that arrived before their play was stored (the MusicBrainz
     /// lookup in `enqueue` can still be running), by dedup key.
     @ObservationIgnored private var earlyPlayedTimes: [String: Int] = [:]
@@ -107,11 +115,18 @@ public final class ScrobbleQueue {
     /// has no MBID), then inserts the play or merges it into an existing
     /// record for the same play. A failed lookup is logged and the play is
     /// stored without an MBID.
+    ///
+    /// With `resolvingMBID` false the play is stored at once and
+    /// `resolveMissingMBIDs` fills in the recording later. Recently Played
+    /// checks do that, so a burst of plays is saved before the 1-per-second
+    /// MusicBrainz lookups start and none is lost if the app is suspended.
     @discardableResult
-    public func enqueue(_ scrobble: Scrobble, source: ScrobbleSource, now: Date = Date()) async throws -> ScrobbleRecord {
+    public func enqueue(
+        _ scrobble: Scrobble, source: ScrobbleSource, now: Date = Date(), resolvingMBID: Bool = true
+    ) async throws -> ScrobbleRecord {
         var scrobble = scrobble
         var releaseMBID: String?
-        if let resolver, scrobble.recordingMBID == nil {
+        if resolvingMBID, let resolver, scrobble.recordingMBID == nil {
             do {
                 let match = try await resolver.resolve(
                     artist: scrobble.artist, track: scrobble.track, album: scrobble.album,
@@ -131,6 +146,27 @@ public final class ScrobbleQueue {
         }
         try context.save()
         return record
+    }
+
+    /// Looks up the MusicBrainz recording for stored plays that have none
+    /// and haven't been sent yet. Stops early when the task is cancelled;
+    /// what's done so far is saved.
+    public func resolveMissingMBIDs(_ records: [ScrobbleRecord], now: Date = Date()) async {
+        guard let resolver else { return }
+        for record in records where record.recordingMBID == nil && !record.isFullySent {
+            if Task.isCancelled { break }
+            do {
+                let match = try await resolver.resolve(
+                    artist: record.artist, track: record.track, album: record.album,
+                    durationSec: record.durationSec > 0 ? record.durationSec : nil, now: now
+                ).match
+                if record.recordingMBID == nil { record.recordingMBID = match?.recordingMBID }
+                if record.releaseMBID == nil { record.releaseMBID = match?.releaseMBID }
+                save()
+            } catch {
+                Log.queue.error("MusicBrainz lookup failed, keeping the play without MBID: \(error.localizedDescription, privacy: .public)")
+            }
+        }
     }
 
     /// Stores how long a live play actually played, once it has ended
@@ -171,11 +207,11 @@ public final class ScrobbleQueue {
     /// a now-playing update is only useful while the track plays.
     public func sendNowPlaying(_ scrobble: Scrobble) async {
         let credentials = credentials()
-        if let lastfm, let sessionKey = credentials.lastfmSessionKey, !status.lastfm.isKeyRejected {
+        if let lastfm, let sessionKey = lastfmSession(credentials), !status.lastfm.isKeyRejected {
             do {
                 try await lastfm.updateNowPlaying(scrobble, sessionKey: sessionKey)
             } catch {
-                handleLastFM(error)
+                handleLastFM(error, from: lastfm)
             }
         }
         if let token = credentials.listenbrainzToken {
@@ -192,10 +228,26 @@ public final class ScrobbleQueue {
     /// Missing credentials and rejected logins don't count as failures.
     @discardableResult
     public func flush(now: Date = Date()) async -> FlushReport {
-        guard !isFlushing else { return FlushReport() }
+        guard !isFlushing else {
+            flushAgain = true
+            return FlushReport()
+        }
         isFlushing = true
         defer { isFlushing = false }
 
+        let started = Date()
+        var report = await flushOnce(now: now)
+        while flushAgain {
+            flushAgain = false
+            let more = await flushOnce(now: now.addingTimeInterval(Date().timeIntervalSince(started)))
+            report.lastfmSent += more.lastfmSent
+            report.listenbrainzSent += more.listenbrainzSent
+            report.failed += more.failed
+        }
+        return report
+    }
+
+    private func flushOnce(now: Date) async -> FlushReport {
         var report = FlushReport()
         let due: [ScrobbleRecord]
         do {
@@ -214,7 +266,7 @@ public final class ScrobbleQueue {
         }
 
         let credentials = credentials()
-        await flushLastFM(due.filter { !$0.lastfmSent }, sessionKey: credentials.lastfmSessionKey,
+        await flushLastFM(due.filter { !$0.lastfmSent }, sessionKey: lastfmSession(credentials),
                           report: &report, fail: fail)
         await flushListenBrainz(due.filter { !$0.listenbrainzSent && !Self.awaitsPlayedTime($0, now: now) },
                                 token: credentials.listenbrainzToken, report: &report, fail: fail)
@@ -239,6 +291,8 @@ public final class ScrobbleQueue {
             return
         }
         for batch in pending.chunked(into: Self.lastfmBatchSize) {
+            // The key was replaced mid-flush: the next flush uses the new one.
+            guard self.lastfm?.apiKey == lastfm.apiKey else { return }
             do {
                 let result = try await lastfm.scrobble(batch.map(\.scrobble), sessionKey: sessionKey)
                 for (index, record) in batch.enumerated() {
@@ -251,9 +305,9 @@ public final class ScrobbleQueue {
                         report.lastfmSent += 1
                     }
                 }
-                status.lastfm = .ok
+                if self.lastfm?.apiKey == lastfm.apiKey { status.lastfm = .ok }
             } catch {
-                if case .failing(let message) = handleLastFM(error) {
+                if case .failing(let message)? = handleLastFM(error, from: lastfm) {
                     fail(batch, message, nil)
                 }
                 return
@@ -286,15 +340,25 @@ public final class ScrobbleQueue {
         }
     }
 
-    /// Updates the Last.fm status for an error and returns it.
+    /// The session to send with, if it belongs to the key in use.
+    private func lastfmSession(_ credentials: Credentials) -> String? {
+        guard let session = credentials.lastfmSessionKey else { return nil }
+        if let madeWith = credentials.lastfmSessionAPIKey, madeWith != lastfm?.apiKey { return nil }
+        return session
+    }
+
+    /// Updates the Last.fm status for an error and returns it. Returns nil,
+    /// changing nothing, when the error came from a key that has since been
+    /// replaced: it says nothing about the key in use now.
     @discardableResult
-    private func handleLastFM(_ error: Error) -> ServiceState {
+    private func handleLastFM(_ error: Error, from client: LastFMClient) -> ServiceState? {
+        guard client.apiKey == lastfm?.apiKey else { return nil }
         let state: ServiceState
         switch error as? LastFMError {
         case .invalidSession:
             state = .needsLogin
-        case .invalidAPIKey, .apiKeySuspended:
-            let code = (error as? LastFMError) == .invalidAPIKey ? 10 : 26
+        case let lastfmError? where lastfmError.rejectsAPIKey:
+            let code = lastfmError.code ?? 10
             defaults.set(code, forKey: Self.rejectedCodeKey)
             state = .keyRejected(code: code)
             Log.queue.fault("Last.fm rejected the API key (error \(code)); Last.fm scrobbling is off")
@@ -344,7 +408,7 @@ public final class ScrobbleQueue {
     /// to end doesn't count: nothing is wrong.
     public func pendingCount(now: Date = Date()) -> Int {
         let credentials = credentials()
-        let wantsLastFM = lastfm != nil && credentials.lastfmSessionKey != nil && !status.lastfm.isKeyRejected
+        let wantsLastFM = lastfm != nil && lastfmSession(credentials) != nil && !status.lastfm.isKeyRejected
         let wantsListenBrainz = credentials.listenbrainzToken != nil
         return ((try? unsentRecords()) ?? []).filter {
             (wantsLastFM && !$0.lastfmSent)
@@ -378,10 +442,19 @@ public final class ScrobbleQueue {
         status.lastfm = .unknown
     }
 
-    /// Call when a Last.fm login fails, so a rejected key is reported the same
-    /// way as when sending.
-    public func lastfmLoginFailed(_ error: Error) {
-        if (error as? LastFMError)?.rejectsAPIKey == true { handleLastFM(error) }
+    /// Switches to another API key (the user saved their own, or removed it
+    /// and the build's key takes over). A different key gets a fresh start,
+    /// so a rejection of the old one no longer applies.
+    public func useLastFM(_ client: LastFMClient?) {
+        lastfm = client
+        defaults.removeObject(forKey: Self.rejectedCodeKey)
+        status.lastfm = .unknown
+    }
+
+    /// Call when a Last.fm login or key check with `client` fails, so a
+    /// rejected key is reported the same way as when sending.
+    public func lastfmLoginFailed(_ error: Error, client: LastFMClient) {
+        if (error as? LastFMError)?.rejectsAPIKey == true { handleLastFM(error, from: client) }
     }
 
     /// Marks a service as needing attention after credentials change.

@@ -24,6 +24,10 @@ final class StubTransport: HTTPTransport, @unchecked Sendable {
         queued = responses
     }
 
+    init(_ responses: [Response]) {
+        queued = responses
+    }
+
     func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         let next: Response? = lock.withLock {
             recorded.append(request)

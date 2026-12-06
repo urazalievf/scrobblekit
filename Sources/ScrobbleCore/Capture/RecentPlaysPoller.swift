@@ -59,7 +59,7 @@ public final class RecentPlaysPoller {
         items = AppleMusicHistory.addingPlayDates(to: items, from: dated)
 
         let state = loadState()
-        let diff = RecentPlaysDiff.newPlays(in: items, lastSeen: state?.lastSeen, now: now)
+        let diff = RecentPlaysDiff.newPlays(in: items, lastSeen: state?.lastSeen, previousCheck: state?.checkedAt, now: now)
         saveState(State(window: pages, checkedAt: now, lastSeen: diff.lastSeen))
         defaults.removeObject(forKey: Self.legacyStateKey)
         if !diff.plays.isEmpty {

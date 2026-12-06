@@ -14,6 +14,21 @@ public enum KeychainError: Error, Equatable {
     case invalidData
 }
 
+extension KeychainError: LocalizedError {
+    public var errorDescription: String? {
+        switch self {
+        case .unexpectedStatus(errSecMissingEntitlement):
+            "This copy of ScrobbleKit can't use the Keychain (error -34018), so it can't keep your login. Install the signed release, or build with your team selected in Signing & Capabilities."
+        case .unexpectedStatus(errSecInteractionNotAllowed):
+            "The Keychain is locked. Unlock your device and try again."
+        case .unexpectedStatus(let status):
+            "The Keychain wouldn't save this (error \(status))."
+        case .invalidData:
+            "A saved login couldn't be read. Connect again."
+        }
+    }
+}
+
 /// The four Security framework calls KeychainStore makes. They sit behind a
 /// protocol so tests can substitute an in-memory fake: `swift test` builds
 /// unsigned binaries, which can't reach the data protection keychain.

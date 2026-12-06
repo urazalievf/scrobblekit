@@ -35,6 +35,10 @@ public enum LastFMError: Error, Equatable {
     case invalidAPIKey
     /// Error 11: Last.fm is offline. Try again later.
     case serviceOffline
+    /// Error 13: the signature doesn't match, which means the shared secret
+    /// isn't the one that belongs to the API key. Every signed request fails
+    /// the same way, so scrobbling to Last.fm should stop.
+    case invalidSignature
     /// Error 16: a temporary error on Last.fm's side. Try again later.
     case temporaryError
     /// Error 29: rate limit exceeded.
@@ -52,9 +56,24 @@ public enum LastFMError: Error, Equatable {
     case invalidBatchSize(Int)
 
     /// True for the errors that mean Last.fm won't take any request made with
-    /// this build's API key (10 and 26).
+    /// this API key and shared secret (10, 13 and 26).
     public var rejectsAPIKey: Bool {
-        self == .invalidAPIKey || self == .apiKeySuspended
+        self == .invalidAPIKey || self == .apiKeySuspended || self == .invalidSignature
+    }
+
+    /// Last.fm's error number, when the error came from Last.fm.
+    public var code: Int? {
+        switch self {
+        case .invalidSession: 9
+        case .invalidAPIKey: 10
+        case .serviceOffline: 11
+        case .invalidSignature: 13
+        case .temporaryError: 16
+        case .apiKeySuspended: 26
+        case .rateLimitExceeded: 29
+        case .api(let code, _): code
+        case .httpStatus, .unexpectedResponse, .invalidBatchSize: nil
+        }
     }
 
     init(code: Int, message: String) {
@@ -62,10 +81,40 @@ public enum LastFMError: Error, Equatable {
         case 9: self = .invalidSession
         case 10: self = .invalidAPIKey
         case 11: self = .serviceOffline
+        case 13: self = .invalidSignature
         case 16: self = .temporaryError
         case 26: self = .apiKeySuspended
         case 29: self = .rateLimitExceeded
         default: self = .api(code: code, message: message)
+        }
+    }
+}
+
+extension LastFMError: LocalizedError {
+    public var errorDescription: String? {
+        switch self {
+        case .invalidSession:
+            "Your Last.fm login has expired. Log in again."
+        case .invalidAPIKey:
+            "Last.fm doesn't accept this API key. Since December 1, 2026, a key only works while the Last.fm account that owns it has Last.fm Pro. Check that you copied the API key, not the shared secret."
+        case .invalidSignature:
+            "The shared secret doesn't belong to this API key. Copy both again from your Last.fm API account."
+        case .serviceOffline:
+            "Last.fm is offline right now. Try again in a few minutes."
+        case .temporaryError:
+            "Last.fm had a temporary problem. Try again in a moment."
+        case .rateLimitExceeded:
+            "Last.fm is limiting requests right now. Try again in a few minutes."
+        case .apiKeySuspended:
+            "Last.fm has suspended this API key."
+        case .api(let code, let message):
+            message.isEmpty ? "Last.fm returned error \(code)." : "Last.fm returned error \(code): \(message)"
+        case .httpStatus(let status):
+            "Last.fm answered with HTTP \(status). Try again later."
+        case .unexpectedResponse:
+            "Last.fm sent an answer ScrobbleKit couldn't read."
+        case .invalidBatchSize(let count):
+            "Last.fm takes 1 to 50 scrobbles at a time, not \(count)."
         }
     }
 }
@@ -76,7 +125,9 @@ public struct LastFMClient: Sendable {
     public static let endpoint = URL(string: "https://ws.audioscrobbler.com/2.0/")!
     public static let maxBatchSize = 50
 
-    private let apiKey: String
+    /// Not secret: it travels in every request. Identifies which key a
+    /// session or an error belongs to.
+    public let apiKey: String
     private let sharedSecret: String
     private let transport: any HTTPTransport
 
@@ -84,6 +135,17 @@ public struct LastFMClient: Sendable {
         self.apiKey = apiKey
         self.sharedSecret = sharedSecret
         self.transport = transport
+    }
+
+    /// `auth.getToken`: a signed request that only succeeds when Last.fm
+    /// accepts both the API key and its shared secret, so it checks a key
+    /// pair before anyone logs in with it.
+    public func getToken() async throws -> String {
+        let data = try await call("auth.getToken", [:], sessionKey: nil)
+        guard let response = try? JSONDecoder().decode(TokenResponse.self, from: data), !response.token.isEmpty else {
+            throw LastFMError.unexpectedResponse
+        }
+        return response.token
     }
 
     /// Exchanges the token from the web login callback for a session key.
@@ -187,6 +249,10 @@ private extension Dictionary where Key == String, Value == String {
 private struct ErrorResponse: Decodable {
     let error: LenientInt
     let message: String?
+}
+
+private struct TokenResponse: Decodable {
+    let token: String
 }
 
 private struct SessionResponse: Decodable {

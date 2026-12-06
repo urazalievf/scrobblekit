@@ -165,11 +165,113 @@ final class ScrobbleQueueTests: XCTestCase {
 
     func testRejectedKeyAtLoginIsReported() {
         let queue = queue(lastfm: StubTransport(), listenbrainz: StubTransport())
-        queue.lastfmLoginFailed(LastFMError.invalidAPIKey)
+        let client = LastFMClient(apiKey: "key", sharedSecret: "secret", transport: StubTransport())
+        queue.lastfmLoginFailed(LastFMError.invalidAPIKey, client: client)
         XCTAssertEqual(queue.status.lastfm, .keyRejected(code: 10))
         queue.resumeLastFM()
-        queue.lastfmLoginFailed(LastFMError.httpStatus(502))
+        queue.lastfmLoginFailed(LastFMError.httpStatus(502), client: client)
         XCTAssertEqual(queue.status.lastfm, .unknown, "other login failures don't stop Last.fm")
+    }
+
+    // MARK: Key changes while a request is out
+
+    // The old key's refusal arrives after the user saved a new key: it says
+    // nothing about the new one, so Last.fm stays on.
+    func testRefusalFromAReplacedKeyIsIgnored() async throws {
+        let old = GatedTransport(StubTransport(.json(#"{"error":10,"message":"Invalid API key"}"#, status: 403)))
+        let queue = ScrobbleQueue(
+            context: container.mainContext,
+            lastfm: LastFMClient(apiKey: "old", sharedSecret: "s", transport: old),
+            listenbrainz: ListenBrainzClient(transport: StubTransport(lbOK)), resolver: nil,
+            credentials: { Credentials(lastfmSessionKey: "SK", listenbrainzToken: "TOKEN") },
+            defaults: defaults
+        )
+        let record = try await enqueue(queue, ["One"])[0]
+        let flushing = Task { await queue.flush(now: now) }
+        await old.waitUntilHeld()
+
+        let new = StubTransport(lastfmAccepted(1))
+        queue.useLastFM(LastFMClient(apiKey: "new", sharedSecret: "s", transport: new))
+        old.release()
+        _ = await flushing.value
+
+        XCTAssertEqual(queue.status.lastfm, .unknown)
+        XCTAssertEqual(defaults.integer(forKey: "lastfm.apiKeyRejectedCode"), 0)
+        XCTAssertEqual(record.attempts, 0, "the old key's refusal isn't the play's fault")
+
+        _ = await queue.flush(now: now)
+        XCTAssertTrue(record.lastfmSent, "the new key sends it")
+    }
+
+    func testErrorFromAReplacedKeyAtLoginIsIgnored() {
+        let queue = queue(lastfm: StubTransport(), listenbrainz: StubTransport())
+        let old = LastFMClient(apiKey: "key", sharedSecret: "secret", transport: StubTransport())
+        queue.useLastFM(LastFMClient(apiKey: "new", sharedSecret: "s", transport: StubTransport()))
+        queue.lastfmLoginFailed(LastFMError.invalidAPIKey, client: old)
+        XCTAssertEqual(queue.status.lastfm, .unknown)
+    }
+
+    // A Last.fm session only works with the API key that made it.
+    func testSessionMadeWithAnotherKeyIsNotUsed() async throws {
+        let lastfm = StubTransport()
+        let queue = ScrobbleQueue(
+            context: container.mainContext,
+            lastfm: LastFMClient(apiKey: "key", sharedSecret: "secret", transport: lastfm),
+            listenbrainz: ListenBrainzClient(transport: StubTransport(lbOK)), resolver: nil,
+            credentials: { Credentials(lastfmSessionKey: "SK", lastfmSessionAPIKey: "other", listenbrainzToken: "TOKEN") },
+            defaults: defaults
+        )
+        let record = try await enqueue(queue, ["One"])[0]
+        _ = await queue.flush(now: now)
+        XCTAssertTrue(lastfm.requests.isEmpty)
+        XCTAssertFalse(record.lastfmSent)
+        XCTAssertEqual(queue.status.lastfm, .notConnected)
+        XCTAssertEqual(queue.pendingCount(now: now), 0)
+    }
+
+    func testSessionMadeWithTheKeyInUseIsUsed() async throws {
+        let lastfm = StubTransport(lastfmAccepted(1))
+        let queue = ScrobbleQueue(
+            context: container.mainContext,
+            lastfm: LastFMClient(apiKey: "key", sharedSecret: "secret", transport: lastfm),
+            listenbrainz: ListenBrainzClient(transport: StubTransport(lbOK)), resolver: nil,
+            credentials: { Credentials(lastfmSessionKey: "SK", lastfmSessionAPIKey: "key", listenbrainzToken: "TOKEN") },
+            defaults: defaults
+        )
+        let record = try await enqueue(queue, ["One"])[0]
+        _ = await queue.flush(now: now)
+        XCTAssertTrue(record.lastfmSent)
+    }
+
+    // MARK: Flushing while a flush runs
+
+    // Logging in while a flush is out: the second request isn't dropped, the
+    // flush runs once more when the first ends.
+    func testFlushAskedForDuringAFlushRunsWhenItEnds() async throws {
+        let session = LockedBox<String?>(nil)
+        let lb = GatedTransport(StubTransport(lbOK))
+        let lastfm = StubTransport(lastfmAccepted(1))
+        let queue = ScrobbleQueue(
+            context: container.mainContext,
+            lastfm: LastFMClient(apiKey: "key", sharedSecret: "secret", transport: lastfm),
+            listenbrainz: ListenBrainzClient(transport: lb), resolver: nil,
+            credentials: { Credentials(lastfmSessionKey: session.value, listenbrainzToken: "TOKEN") },
+            defaults: defaults
+        )
+        let record = try await enqueue(queue, ["One"])[0]
+        let first = Task { await queue.flush(now: now) }
+        await lb.waitUntilHeld()
+
+        session.value = "SK"
+        let second = await queue.flush(now: now)
+        XCTAssertEqual(second, FlushReport(), "returns at once while the first runs")
+
+        lb.release()
+        let report = await first.value
+        XCTAssertTrue(record.listenbrainzSent)
+        XCTAssertTrue(record.lastfmSent, "the follow-up flush sent it with the new login")
+        XCTAssertEqual(report.lastfmSent, 1)
+        XCTAssertEqual(report.listenbrainzSent, 1)
     }
 
     func testVersionZeroOneSuspensionCarriesOver() {
@@ -359,7 +461,7 @@ final class StatusSummaryTests: XCTestCase {
                        "Retrying: ListenBrainz HTTP 503")
         XCTAssertEqual(summary(pending: 2, failed: 1).headline, "1 scrobble failed")
         XCTAssertEqual(summary(lastfm: .keyRejected(code: 10), failed: 4).headline,
-                       "Last.fm stopped accepting this app's API key")
+                       "Last.fm refused the API key")
         XCTAssertEqual(summary(connected: (false, false)).level, .problem)
         XCTAssertEqual(summary(connected: (false, false)).headline, "Connect ListenBrainz or Last.fm")
         XCTAssertEqual(summary(connected: (true, false)).headline, "ListenBrainz not connected")

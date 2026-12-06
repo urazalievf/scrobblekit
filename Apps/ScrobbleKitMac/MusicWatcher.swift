@@ -14,6 +14,7 @@ final class MusicWatcher {
 
     private var tracker = PlaybackTracker()
     private var observer: NSObjectProtocol?
+    private var sleepObserver: NSObjectProtocol?
     private var timer: Timer?
     private let onEvent: (PlaybackTracker.Event) -> Void
     private let onChange: (PlayingTrack?, Bool) -> Void
@@ -28,10 +29,23 @@ final class MusicWatcher {
             let info = notification.userInfo ?? [:]
             MainActor.assumeIsolated { self?.handle(info) }
         }
+        // Music can't play while the Mac sleeps, but its "Paused" notice can
+        // arrive after wake, or not at all. Stop the clock so the sleep isn't
+        // counted as listening; the next notification resumes it.
+        sleepObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.willSleepNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.pauseForSleep() }
+        }
         timer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.tick() }
         }
         readCurrentTrack()
+    }
+
+    private func pauseForSleep() {
+        apply(tracker.pauseClock(at: Date()))
+        onChange(tracker.currentTrack, tracker.isPlaying)
     }
 
     private func handle(_ info: [AnyHashable: Any]) {
@@ -72,10 +86,15 @@ final class MusicWatcher {
         return (track, state)
     }
 
+    /// A signed number in the notification; see `MusicPersistentID`.
     private static func persistentID(_ info: [AnyHashable: Any]) -> String? {
         for key in ["Persistent ID", "PersistentID"] {
-            if let value = info[key] as? NSNumber, value.int64Value != 0 { return "pid:\(value.int64Value)" }
-            if let value = info[key] as? String, !value.isEmpty { return "pid:\(value)" }
+            if let value = info[key] as? NSNumber, let id = MusicPersistentID.key(number: value.int64Value) { return id }
+            if let value = info[key] as? String, !value.isEmpty {
+                return value.count == 16
+                    ? MusicPersistentID.key(hex: value)
+                    : Int64(value).flatMap(MusicPersistentID.key(number:)) ?? MusicPersistentID.key(hex: value)
+            }
         }
         return nil
     }
@@ -107,10 +126,11 @@ final class MusicWatcher {
 
     private func applySnapshot(_ snapshot: Snapshot) {
         guard tracker.currentTrack == nil else { return } // a notification got there first
+        // AppleScript gives the persistent ID as hex; the notifications that
+        // follow give it as a number. Both must name the same track.
         let track = PlayingTrack(
-            id: snapshot.persistentID.isEmpty
-                ? PlayingTrack.fallbackID(artist: snapshot.artist, title: snapshot.title)
-                : "pid:\(snapshot.persistentID)",
+            id: MusicPersistentID.key(hex: snapshot.persistentID)
+                ?? PlayingTrack.fallbackID(artist: snapshot.artist, title: snapshot.title),
             artist: snapshot.artist, title: snapshot.title,
             album: snapshot.album.isEmpty ? nil : snapshot.album,
             albumArtist: snapshot.albumArtist.isEmpty ? nil : snapshot.albumArtist,

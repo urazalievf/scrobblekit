@@ -13,9 +13,9 @@ final class AppModel {
 
     let container: ModelContainer
     let queue: ScrobbleQueue
-    let lastfmAuth: LastFMAuth?
+    /// The Last.fm key in use (the user's own, or one built in from .env) and the login.
+    let lastfm: LastFMAccount
     let listenbrainzAuth: ListenBrainzAuth
-    let lastfmAPIKey: String?
 
     private(set) var nowPlaying: PlayingTrack?
     private(set) var isPlaying = false
@@ -23,7 +23,6 @@ final class AppModel {
     private(set) var nowPlayingScrobbled = false
     private(set) var pendingCount = 0
     private(set) var failedCount = 0
-    private(set) var lastfmUser: String?
     private(set) var listenbrainzUser: String?
     private(set) var isSyncing = false
     private(set) var lastSync: Date?
@@ -43,7 +42,6 @@ final class AppModel {
     @ObservationIgnored private let poller = RecentPlaysPoller(pages: 4)
     @ObservationIgnored private let recentSync: RecentPlaysSync
     @ObservationIgnored private let listenbrainzClient = ListenBrainzClient()
-    @ObservationIgnored private let lastfmClient: LastFMClient?
 
     private enum Keys {
         static let ignoreOtherDevices = "ignoreOtherDevices"
@@ -60,34 +58,43 @@ final class AppModel {
         ignoreOtherDevices = UserDefaults.standard.bool(forKey: Keys.ignoreOtherDevices)
         lastSync = UserDefaults.standard.object(forKey: Keys.lastSync) as? Date
 
-        let keys = Self.lastfmKeysFromBundle()
-        lastfmAPIKey = keys?.apiKey
-        let lastfmClient = keys.map { LastFMClient(apiKey: $0.apiKey, sharedSecret: $0.secret) }
-        self.lastfmClient = lastfmClient
-        let lastfmAuth = lastfmClient.map { LastFMAuth(client: $0) }
+        // Filled into Info.plist at build time from .env by scripts/inject-lastfm-keys.sh.
+        lastfm = LastFMAccount(builtIn: LastFMAPIKeys.builtIn(info: Bundle.main.infoDictionary))
+        let lastfmSessions = LastFMSessionStore()
         let listenbrainzAuth = ListenBrainzAuth()
-        self.lastfmAuth = lastfmAuth
         self.listenbrainzAuth = listenbrainzAuth
 
         resolver = MBIDResolver(modelContainer: container, client: MusicBrainzClient())
         queue = ScrobbleQueue(
             context: container.mainContext,
-            lastfm: lastfmClient,
+            lastfm: lastfm.client,
             listenbrainz: ListenBrainzClient(),
             resolver: resolver,
             credentials: {
-                Credentials(lastfmSessionKey: lastfmAuth?.sessionKey, listenbrainzToken: listenbrainzAuth.token)
+                Credentials(
+                    lastfmSessionKey: lastfmSessions.sessionKey, lastfmSessionAPIKey: lastfmSessions.apiKey,
+                    listenbrainzToken: listenbrainzAuth.token
+                )
             }
         )
 
         recentSync = RecentPlaysSync(poller: poller, queue: queue)
-        lastfmUser = lastfmAuth?.username
         listenbrainzUser = listenbrainzAuth.username
         musicAuthorized = MusicAuthorization.currentStatus == .authorized
         refreshCounts()
 
         monitor.onEvent = { [weak self] event in self?.handle(event) }
         monitor.onChange = { [weak self] track, playing in self?.trackChanged(track, playing: playing) }
+    }
+
+    var lastfmUser: String? { lastfm.username }
+
+    var lastfmStatus: AccountStatus {
+        AccountStatus.lastFM(user: lastfm.username, hasKey: lastfm.keys != nil, state: queue.status.lastfm)
+    }
+
+    var listenbrainzStatus: AccountStatus {
+        AccountStatus.listenBrainz(user: listenbrainzUser, state: queue.status.listenbrainz)
     }
 
     var summary: StatusSummary {
@@ -212,28 +219,52 @@ final class AppModel {
 
     // MARK: Accounts
 
+    /// Finishes the Last.fm web login from its `scrobblekit://lastfm-callback` redirect.
     func completeLastFMLogin(callbackURL: URL) async throws {
-        guard let lastfmAuth, let token = LastFMAuth.token(from: callbackURL) else { return }
+        let client = lastfm.client
         do {
-            lastfmUser = try await lastfmAuth.completeLogin(token: token).username
+            try await lastfm.completeLogin(callbackURL: callbackURL)
         } catch {
-            queue.lastfmLoginFailed(error)
+            if let client { queue.lastfmLoginFailed(error, client: client) }
             throw error
         }
         queue.credentialsChanged()
         await flush()
     }
 
+    /// Checks the user's own key with Last.fm, keeps it, and starts using it.
+    func saveLastFMKey(apiKey: String, sharedSecret: String) async throws {
+        try await lastfm.verifyAndSaveOwnKey(apiKey: apiKey, sharedSecret: sharedSecret)
+        queue.useLastFM(lastfm.client)
+        refreshCounts()
+    }
+
+    func removeLastFMKey() {
+        lastfm.removeOwnKey()
+        queue.useLastFM(lastfm.client)
+        refreshCounts()
+    }
+
     func logOutLastFM() {
-        lastfmAuth?.logOut()
-        lastfmUser = nil
+        lastfm.logOut()
         queue.credentialsChanged()
         refreshCounts()
     }
 
-    func resumeLastFM() {
+    /// After Last.fm refused the key: asks Last.fm whether it takes it now
+    /// (for example once the owner has Pro) and, if so, sends what waited.
+    func recheckLastFMKey() async throws {
+        guard let client = lastfm.client else { throw LastFMKeyError.noAPIKey }
+        do {
+            _ = try await client.getToken()
+        } catch {
+            queue.lastfmLoginFailed(error, client: client)
+            throw error
+        }
+        // Replaced while Last.fm answered: the new key already started fresh.
+        guard lastfm.client?.apiKey == client.apiKey else { return }
         queue.resumeLastFM()
-        Task { await flush() }
+        await flush()
     }
 
     func connectListenBrainz(token: String) async throws {
@@ -293,16 +324,8 @@ final class AppModel {
         ).match?.recordingMBID
         return await Love.send(
             target, recordingMBID: target.recordingMBID ?? mbid,
-            lastfm: lastfmClient, lastfmSession: lastfmAuth?.sessionKey,
+            lastfm: lastfm.client, lastfmSession: lastfm.sessionKey,
             listenbrainz: listenbrainzClient, listenbrainzToken: listenbrainzAuth.token
         )
-    }
-
-    /// Filled into Info.plist at build time from .env by scripts/inject-lastfm-keys.sh.
-    private static func lastfmKeysFromBundle() -> (apiKey: String, secret: String)? {
-        guard let key = Bundle.main.object(forInfoDictionaryKey: "LastFMAPIKey") as? String, !key.isEmpty,
-              let secret = Bundle.main.object(forInfoDictionaryKey: "LastFMSharedSecret") as? String, !secret.isEmpty
-        else { return nil }
-        return (key, secret)
     }
 }

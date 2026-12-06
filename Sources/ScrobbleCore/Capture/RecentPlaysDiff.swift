@@ -53,10 +53,18 @@ public enum RecentPlaysDiff {
     /// Duration assumed for an undated item with no length.
     public static let assumedDurationSec = 180
 
-    public static func newPlays(in items: [RecentPlay], lastSeen: [String: Double]?, now: Date) -> Result {
+    /// - Parameter previousCheck: when `lastSeen` was recorded. An item seen
+    ///   then without a date that now has one is only a new play if that
+    ///   date is after the check (otherwise it's the play already counted).
+    public static func newPlays(
+        in items: [RecentPlay], lastSeen: [String: Double]?, previousCheck: Date? = nil, now: Date
+    ) -> Result {
         var updated: [String: Double] = [:]
         for item in items {
-            updated[item.id] = max(updated[item.id] ?? 0, item.lastPlayedDate?.timeIntervalSince1970 ?? 0)
+            // Dates only move forward. An item that comes back without one
+            // (the dated request failed) keeps the date it had.
+            updated[item.id] = max(updated[item.id] ?? 0, item.lastPlayedDate?.timeIntervalSince1970 ?? 0,
+                                   lastSeen?[item.id] ?? 0)
         }
         guard let lastSeen else { return Result(plays: [], lastSeen: updated) }
 
@@ -64,9 +72,12 @@ public enum RecentPlaysDiff {
         var cursor = now
         for item in items {
             if let date = item.lastPlayedDate {
-                if let previous = lastSeen[item.id], date.timeIntervalSince1970 <= previous {
-                    // Unchanged.
-                } else {
+                let isNew: Bool = switch lastSeen[item.id] {
+                case nil: true
+                case 0?: previousCheck.map { date > $0 } ?? false
+                case let previous?: date.timeIntervalSince1970 > previous
+                }
+                if isNew {
                     plays.append(DetectedPlay(scrobble: scrobble(item, at: date), source: .poll))
                 }
                 cursor = min(cursor, date)

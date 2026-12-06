@@ -1,21 +1,34 @@
 import ScrobbleCore
 import SwiftUI
 
+/// The Preferences tabs. The selection is kept in user defaults, so the menu
+/// can open Preferences on a given tab (and account).
+enum PreferencesTab: String {
+    case general, accounts, week, scrobbles
+
+    static let storageKey = "preferencesTab"
+    static let accountStorageKey = "preferencesAccount"
+}
+
 struct PreferencesView: View {
+    @AppStorage(PreferencesTab.storageKey) private var tab: PreferencesTab = .general
+
     var body: some View {
-        TabView {
+        TabView(selection: $tab) {
             GeneralPane()
                 .tabItem { Label("General", systemImage: "gearshape") }
-            ListenBrainzPane()
-                .tabItem { Label("ListenBrainz", systemImage: "headphones") }
-            LastFMPane()
-                .tabItem { Label("Last.fm", systemImage: "dot.radiowaves.left.and.right") }
+                .tag(PreferencesTab.general)
+            AccountsPane()
+                .tabItem { Label("Accounts", systemImage: "person.crop.circle") }
+                .tag(PreferencesTab.accounts)
             WeekPane()
                 .tabItem { Label("This Week", systemImage: "chart.bar") }
+                .tag(PreferencesTab.week)
             RecentScrobblesView()
                 .tabItem { Label("Scrobbles", systemImage: "list.bullet.rectangle") }
+                .tag(PreferencesTab.scrobbles)
         }
-        .frame(width: 580, height: 520)
+        .frame(width: 700, height: 580)
     }
 }
 
@@ -49,118 +62,6 @@ private struct GeneralPane: View {
         let short = info?["CFBundleShortVersionString"] as? String ?? "?"
         let build = info?["CFBundleVersion"] as? String ?? "?"
         return "\(short) (\(build))"
-    }
-}
-
-private struct LastFMPane: View {
-    @Environment(MenuBarController.self) private var controller
-
-    var body: some View {
-        Form {
-            if controller.lastfmAPIKey == nil {
-                Section {
-                    Label("This build has no Last.fm API key", systemImage: "key.slash")
-                        .foregroundStyle(.orange)
-                    Text("Add LASTFM_API_KEY and LASTFM_SHARED_SECRET to the .env file at the root of the repository, then build again. Since December 1, 2026, the Last.fm account that owns the key needs Last.fm Pro. ListenBrainz works without any of this.")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                }
-            } else {
-                if case .keyRejected(let code) = controller.queue.status.lastfm {
-                    Section {
-                        Label("Last.fm stopped accepting this app's API key", systemImage: "exclamationmark.octagon.fill")
-                            .foregroundStyle(.red)
-                            .font(.headline)
-                        Text("Last.fm answered with error \(code), so scrobbling to Last.fm has stopped. Since December 1, 2026, Last.fm only accepts an API key whose owner has Last.fm Pro. Plays are still saved and still go to ListenBrainz. If you built ScrobbleKit yourself, the key in .env is yours: once its account has Pro (or the key is replaced), turn Last.fm back on.")
-                            .font(.callout)
-                            .foregroundStyle(.secondary)
-                        Button("Turn Last.fm Back On") { controller.resumeLastFM() }
-                    }
-                }
-                Section {
-                    if let user = controller.lastfmUser {
-                        LabeledContent("Account", value: user)
-                        LabeledContent("Status") {
-                            HStack(spacing: 6) {
-                                StatusDot(controller.queue.status.lastfm.level)
-                                Text(controller.queue.status.lastfm.label)
-                            }
-                        }
-                        Button("Log Out", role: .destructive) { controller.logOutLastFM() }
-                    } else {
-                        Button("Log In with Last.fm…") { controller.startLastFMLogin() }
-                            .buttonStyle(.borderedProminent)
-                        Text("Your browser opens Last.fm. Approve ScrobbleKit there and you come straight back here.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                    if let error = controller.lastfmLoginError {
-                        Text(error).font(.caption).foregroundStyle(.red)
-                    }
-                }
-            }
-        }
-        .formStyle(.grouped)
-    }
-}
-
-private struct ListenBrainzPane: View {
-    @Environment(MenuBarController.self) private var controller
-    @State private var token = ""
-    @State private var isConnecting = false
-    @State private var error: String?
-
-    var body: some View {
-        Form {
-            Section {
-                if let user = controller.listenbrainzUser {
-                    LabeledContent("Account", value: user)
-                    LabeledContent("Status") {
-                        HStack(spacing: 6) {
-                            StatusDot(controller.queue.status.listenbrainz.level)
-                            Text(controller.queue.status.listenbrainz.label)
-                        }
-                    }
-                    Button("Disconnect", role: .destructive) { controller.disconnectListenBrainz() }
-                } else {
-                    SecureField("User token", text: $token)
-                        .onSubmit(connect)
-                    HStack {
-                        Button("Connect", action: connect)
-                            .buttonStyle(.borderedProminent)
-                            .disabled(token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isConnecting)
-                        if isConnecting { ProgressView().controlSize(.small) }
-                    }
-                    Link("Copy your token from listenbrainz.org/settings",
-                         destination: URL(string: "https://listenbrainz.org/settings/")!)
-                        .font(.caption)
-                    if let error {
-                        Text(error).font(.caption).foregroundStyle(.red)
-                    }
-                }
-            } footer: {
-                Text("The token is checked with ListenBrainz, then kept in your Keychain.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-        }
-        .formStyle(.grouped)
-    }
-
-    private func connect() {
-        isConnecting = true
-        error = nil
-        Task {
-            do {
-                try await controller.connectListenBrainz(token: token)
-                token = ""
-            } catch ListenBrainzError.invalidToken {
-                error = "ListenBrainz didn't accept that token."
-            } catch {
-                self.error = "Couldn't reach ListenBrainz: \(error.localizedDescription)"
-            }
-            isConnecting = false
-        }
     }
 }
 
