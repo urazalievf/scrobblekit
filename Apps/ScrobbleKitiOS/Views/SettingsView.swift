@@ -1,22 +1,32 @@
-import AuthenticationServices
 import ScrobbleCore
 import SwiftUI
 
 struct SettingsView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.webAuthenticationSession) private var webAuthenticationSession
-    @State private var token = ""
-    @State private var isConnecting = false
-    @State private var listenbrainzError: String?
-    @State private var lastfmError: String?
+    @State private var path: [ServiceKind]
+
+    /// `account` opens straight to that account's screen.
+    init(account: ServiceKind? = nil) {
+        _path = State(initialValue: account.map { [$0] } ?? [])
+    }
 
     var body: some View {
         @Bindable var model = model
-        NavigationStack {
+        NavigationStack(path: $path) {
             Form {
-                listenbrainzSection
-                lastfmSection
+                Section {
+                    NavigationLink(value: ServiceKind.listenbrainz) {
+                        AccountSummaryRow(kind: .listenbrainz, user: model.listenbrainzUser, status: model.listenbrainzStatus)
+                    }
+                    NavigationLink(value: ServiceKind.lastfm) {
+                        AccountSummaryRow(kind: .lastfm, user: model.lastfmUser, status: model.lastfmStatus)
+                    }
+                } header: {
+                    Text("Accounts")
+                } footer: {
+                    Text("Every play goes to each connected account. ListenBrainz alone is a complete setup.")
+                }
 
                 Section {
                     Toggle("Ignore other devices", isOn: $model.ignoreOtherDevices)
@@ -27,7 +37,13 @@ struct SettingsView: View {
                 }
 
                 Section {
-                    LabeledContent("Apple Music access", value: model.musicAuthorized ? "Allowed" : "Not allowed")
+                    LabeledContent("Apple Music access") {
+                        HStack(spacing: 5) {
+                            Image(systemName: model.musicAuthorized ? "checkmark.circle.fill" : "xmark.circle.fill")
+                            Text(model.musicAuthorized ? "Allowed" : "Not allowed")
+                        }
+                        .foregroundStyle(model.musicAuthorized ? .green : .red)
+                    }
                     if !model.musicAuthorized {
                         Button("Allow Apple Music Access") { Task { await model.requestMusicAccess() } }
                     }
@@ -40,8 +56,10 @@ struct SettingsView: View {
                 Section {
                     LabeledContent("Version", value: Self.version)
                     Link("ScrobbleKit on GitHub", destination: URL(string: "https://github.com/urazalievf/scrobblekit")!)
+                    Link("Privacy Policy", destination: URL(string: "https://github.com/urazalievf/scrobblekit/blob/main/PRIVACY.md")!)
                 }
             }
+            .accountDestinations()
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -49,107 +67,6 @@ struct SettingsView: View {
                     Button("Done") { dismiss() }
                 }
             }
-        }
-    }
-
-    @ViewBuilder
-    private var lastfmSection: some View {
-        Section {
-            if let key = model.lastfmAPIKey {
-                if case .keyRejected(let code) = model.queue.status.lastfm {
-                    Label("Last.fm stopped accepting this app's API key", systemImage: "exclamationmark.octagon.fill")
-                        .foregroundStyle(.red)
-                    Text("Last.fm answered with error \(code). Since December 1, 2026, Last.fm only accepts an API key whose owner has Last.fm Pro. Your plays are still saved and still go to ListenBrainz. When the key works again, turn Last.fm back on.")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                    Button("Turn Last.fm Back On") { model.resumeLastFM() }
-                }
-                if let user = model.lastfmUser {
-                    LabeledContent("Account", value: user)
-                    LabeledContent("Status", value: model.queue.status.lastfm.label)
-                    Button("Log Out", role: .destructive) { model.logOutLastFM() }
-                } else {
-                    Button("Log In with Last.fm") { logInToLastFM(apiKey: key) }
-                }
-                if let lastfmError {
-                    Text(lastfmError).font(.footnote).foregroundStyle(.red)
-                }
-            } else {
-                Label("This build has no Last.fm API key", systemImage: "key.slash")
-                    .foregroundStyle(.orange)
-                Text("Add LASTFM_API_KEY and LASTFM_SHARED_SECRET to .env and build again. Since December 1, 2026, the Last.fm account that owns the key needs Last.fm Pro. ListenBrainz works without any of this.")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-            }
-        } header: {
-            Text("Last.fm (optional)")
-        }
-    }
-
-    @ViewBuilder
-    private var listenbrainzSection: some View {
-        Section {
-            if let user = model.listenbrainzUser {
-                LabeledContent("Account", value: user)
-                LabeledContent("Status", value: model.queue.status.listenbrainz.label)
-                Button("Disconnect", role: .destructive) { model.disconnectListenBrainz() }
-            } else {
-                SecureField("User token", text: $token)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                Button {
-                    connectListenBrainz()
-                } label: {
-                    HStack {
-                        Text("Connect")
-                        if isConnecting { Spacer(); ProgressView() }
-                    }
-                }
-                .disabled(token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isConnecting)
-                Link("Copy your token from listenbrainz.org/settings",
-                     destination: URL(string: "https://listenbrainz.org/settings/")!)
-                    .font(.footnote)
-                if let listenbrainzError {
-                    Text(listenbrainzError).font(.footnote).foregroundStyle(.red)
-                }
-            }
-        } header: {
-            Text("ListenBrainz")
-        } footer: {
-            Text("Tokens and session keys are kept in the Keychain.")
-        }
-    }
-
-    private func logInToLastFM(apiKey: String) {
-        lastfmError = nil
-        Task {
-            do {
-                let callback = try await webAuthenticationSession.authenticate(
-                    using: LastFMAuth.authorizationURL(apiKey: apiKey),
-                    callbackURLScheme: LastFMAuth.callbackScheme
-                )
-                try await model.completeLastFMLogin(callbackURL: callback)
-            } catch ASWebAuthenticationSessionError.canceledLogin {
-                // The user closed the sheet.
-            } catch {
-                lastfmError = "Last.fm login failed: \(error.localizedDescription)"
-            }
-        }
-    }
-
-    private func connectListenBrainz() {
-        isConnecting = true
-        listenbrainzError = nil
-        Task {
-            do {
-                try await model.connectListenBrainz(token: token)
-                token = ""
-            } catch ListenBrainzError.invalidToken {
-                listenbrainzError = "ListenBrainz didn't accept that token."
-            } catch {
-                listenbrainzError = "Couldn't reach ListenBrainz: \(error.localizedDescription)"
-            }
-            isConnecting = false
         }
     }
 

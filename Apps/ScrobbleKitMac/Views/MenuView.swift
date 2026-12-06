@@ -163,9 +163,13 @@ private struct NowPlayingCard: View {
 
 private struct StatusSection: View {
     @Environment(MenuBarController.self) private var controller
+    @Environment(\.openSettings) private var openSettings
+    @AppStorage(PreferencesTab.storageKey) private var tab: PreferencesTab = .general
+    @AppStorage(PreferencesTab.accountStorageKey) private var account: ServiceKind = .listenbrainz
 
     var body: some View {
         let summary = controller.summary
+        let nothingConnected = controller.lastfmUser == nil && controller.listenbrainzUser == nil
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 StatusDot(summary.level)
@@ -175,47 +179,72 @@ private struct StatusSection: View {
                     .contentTransition(.opacity)
                 Spacer()
             }
-            HStack(spacing: 6) {
-                ServicePill(
-                    name: "Last.fm",
-                    connected: controller.lastfmUser != nil,
-                    state: controller.queue.status.lastfm
-                )
-                ServicePill(
-                    name: "ListenBrainz",
-                    connected: controller.listenbrainzUser != nil,
-                    state: controller.queue.status.listenbrainz
-                )
-                Spacer()
-                if controller.pendingCount > 0 {
-                    Text("\(controller.pendingCount) queued")
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                        .contentTransition(.numericText())
+            if nothingConnected {
+                Text("Plays are saved here until an account is connected.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Button {
+                    open(.listenbrainz)
+                } label: {
+                    Label("Connect an Account…", systemImage: "person.crop.circle.badge.plus")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+            } else {
+                HStack(spacing: 6) {
+                    ServicePill(kind: .listenbrainz, status: controller.listenbrainzStatus) { open(.listenbrainz) }
+                    ServicePill(kind: .lastfm, status: controller.lastfmStatus) { open(.lastfm) }
+                    Spacer()
+                    if controller.pendingCount > 0 {
+                        Text("\(controller.pendingCount) queued")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                            .contentTransition(.numericText())
+                    }
                 }
             }
         }
         .animation(.smooth, value: summary)
         .animation(.smooth, value: controller.pendingCount)
     }
+
+    /// Opens Preferences on the Accounts tab with this account selected.
+    private func open(_ kind: ServiceKind) {
+        account = kind
+        tab = .accounts
+        NSApp.activate()
+        openSettings()
+    }
 }
 
+/// A service's name and status dot; opens its account in Preferences.
 private struct ServicePill: View {
-    let name: String
-    let connected: Bool
-    let state: ServiceState
+    let kind: ServiceKind
+    let status: AccountStatus
+    let action: () -> Void
+    @State private var hovering = false
 
     var body: some View {
-        HStack(spacing: 5) {
-            Circle()
-                .fill(connected ? state.level.color : Color.secondary.opacity(0.5))
-                .frame(width: 6, height: 6)
-            Text(name)
-                .font(.caption.weight(.medium))
+        Button(action: action) {
+            HStack(spacing: 5) {
+                ServiceIcon(kind, size: 14)
+                Text(kind.name)
+                    .font(.caption.weight(.medium))
+                Circle()
+                    .fill(status.tone.color)
+                    .frame(width: 6, height: 6)
+            }
+            .padding(.leading, 4)
+            .padding(.trailing, 8)
+            .padding(.vertical, 3)
+            .background(.quaternary.opacity(hovering ? 1 : 0.6), in: Capsule())
+            .contentShape(Capsule())
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 3)
-        .background(.quaternary.opacity(0.6), in: Capsule())
-        .help(connected ? "\(name): \(state.label)" : "\(name): not connected")
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .help("\(kind.name): \(status.text). Click to open its account.")
+        .accessibilityLabel("\(kind.name): \(status.text)")
+        .accessibilityHint("Opens the account in Preferences")
     }
 }

@@ -2,13 +2,14 @@ import ScrobbleCore
 import SwiftUI
 
 /// First launch: what ScrobbleKit does, what iOS lets it catch (honestly),
-/// and the Apple Music permission.
+/// the Apple Music permission, and where plays go.
 struct OnboardingView: View {
     @Environment(AppModel.self) private var model
     @State private var page = 0
+    @State private var account: ServiceKind?
     let onFinish: () -> Void
 
-    private let pageCount = 3
+    private let pageCount = 4
 
     var body: some View {
         VStack(spacing: 0) {
@@ -16,10 +17,17 @@ struct OnboardingView: View {
                 welcome.tag(0)
                 limits.tag(1)
                 permission.tag(2)
+                connect.tag(3)
             }
             .tabViewStyle(.page(indexDisplayMode: .always))
             .indexViewStyle(.page(backgroundDisplayMode: .always))
             .animation(.smooth, value: page)
+            #if DEBUG
+            .task {
+                let start = UserDefaults.standard.integer(forKey: "ScrobbleKitOnboardingPage")
+                if (1..<pageCount).contains(start) { page = start }
+            }
+            #endif
 
             Button {
                 if page < pageCount - 1 {
@@ -28,7 +36,7 @@ struct OnboardingView: View {
                     onFinish()
                 }
             } label: {
-                Text(page < pageCount - 1 ? "Continue" : "Get Started")
+                Text(page < pageCount - 1 ? "Continue" : (anyConnected ? "Get Started" : "Skip for Now"))
                     .font(.headline)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 6)
@@ -38,6 +46,21 @@ struct OnboardingView: View {
             .padding(.horizontal, 24)
             .padding(.bottom, 24)
         }
+        .sheet(item: $account) { kind in
+            NavigationStack {
+                AccountScreen(kind: kind)
+                    .accountDestinations()
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("Done") { account = nil }
+                        }
+                    }
+            }
+        }
+    }
+
+    private var anyConnected: Bool {
+        model.listenbrainzUser != nil || model.lastfmUser != nil
     }
 
     private var welcome: some View {
@@ -84,13 +107,43 @@ struct OnboardingView: View {
                         .buttonStyle(.bordered)
                         .buttonBorderShape(.capsule)
                 }
-                Text("Connect ListenBrainz next (and Last.fm, if you use it) from Settings, the gear on the home screen.")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
             }
             .animation(.smooth, value: model.musicAuthorized)
         }
+    }
+
+    private var connect: some View {
+        OnboardingPage(symbol: "paperplane.fill", title: "Where should plays go?") {
+            VStack(spacing: 12) {
+                Text("Connect one or both. Until then, plays wait safely on this iPhone.")
+                    .multilineTextAlignment(.center)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.bottom, 4)
+                accountButton(.listenbrainz, user: model.listenbrainzUser, status: model.listenbrainzStatus)
+                accountButton(.lastfm, user: model.lastfmUser, status: model.lastfmStatus)
+                Text("You can change this any time in Settings.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func accountButton(_ kind: ServiceKind, user: String?, status: AccountStatus) -> some View {
+        Button {
+            account = kind
+        } label: {
+            HStack {
+                AccountSummaryRow(kind: kind, user: user, status: status, iconSize: 40, showsTagline: true)
+                Image(systemName: "chevron.right")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.tertiary)
+            }
+            .padding(14)
+            .background(.background.secondary, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        }
+        .buttonStyle(.plain)
     }
 }
 
@@ -122,6 +175,8 @@ private struct OnboardingPage<Content: View>: View {
                 .shadow(color: .pink.opacity(0.3), radius: 16, y: 8)
             Text(title)
                 .font(.largeTitle.bold())
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
             content
             Spacer()
             Spacer()

@@ -26,6 +26,25 @@ public enum ListenBrainzError: Error, Equatable {
     case invalidListenCount(ListenType, Int)
 }
 
+extension ListenBrainzError: LocalizedError {
+    public var errorDescription: String? {
+        switch self {
+        case .invalidToken:
+            "ListenBrainz didn't accept that token. Copy your user token again from listenbrainz.org/settings."
+        case .rateLimited:
+            "ListenBrainz is limiting requests right now. Try again in a minute."
+        case .badRequest(let message):
+            message.isEmpty ? "ListenBrainz refused the request." : "ListenBrainz refused the request: \(message)"
+        case .httpStatus(let status):
+            "ListenBrainz answered with HTTP \(status). Try again later."
+        case .unexpectedResponse:
+            "ListenBrainz sent an answer ScrobbleKit couldn't read."
+        case .invalidListenCount(let type, let count):
+            "ListenBrainz can't take \(count) listens as \(type.rawValue)."
+        }
+    }
+}
+
 /// ListenBrainz API client for submitting listens and validating user tokens.
 ///
 /// The client doesn't sleep and retry on 429. It throws `rateLimited` with the

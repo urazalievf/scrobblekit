@@ -178,7 +178,7 @@ final class LastFMClientTests: XCTestCase {
             (16, 500, .temporaryError),
             (29, 429, .rateLimitExceeded),
             (26, 403, .apiKeySuspended),
-            (13, 403, .api(code: 13, message: "Invalid method signature supplied")),
+            (13, 403, .invalidSignature),
             (9, 200, .invalidSession), // error body on HTTP 200 still counts
         ]
         for (code, status, expected) in cases {
@@ -190,11 +190,23 @@ final class LastFMClientTests: XCTestCase {
         }
     }
 
-    func testKeyRejectionCoversInvalidAndSuspendedKeys() {
+    func testKeyRejectionCoversInvalidSuspendedAndMismatchedKeys() {
         XCTAssertTrue(LastFMError.invalidAPIKey.rejectsAPIKey)
         XCTAssertTrue(LastFMError.apiKeySuspended.rejectsAPIKey)
+        // Error 13: the shared secret doesn't match the key, so every signed
+        // request fails the same way.
+        XCTAssertTrue(LastFMError.invalidSignature.rejectsAPIKey)
         XCTAssertFalse(LastFMError.invalidSession.rejectsAPIKey)
-        XCTAssertFalse(LastFMError.api(code: 13, message: "").rejectsAPIKey)
+        XCTAssertFalse(LastFMError.api(code: 6, message: "").rejectsAPIKey)
+    }
+
+    func testGetTokenIsASignedAuthGetToken() async throws {
+        let transport = StubTransport(.json(#"{"token":"abc"}"#))
+        let token = try await client(transport).getToken()
+        XCTAssertEqual(token, "abc")
+        var parameters = try XCTUnwrap(transport.requests.first).formParameters
+        XCTAssertNotNil(parameters.removeValue(forKey: "api_sig"))
+        XCTAssertEqual(parameters, ["method": "auth.getToken", "api_key": "testapikey", "format": "json"])
     }
 
     func testLoveIsASignedTrackLove() async throws {

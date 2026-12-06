@@ -14,8 +14,9 @@ developer. There are no accounts, no analytics, no ads and no tracking.
   - on both, from your Apple Music account's Recently Played, read through
     Apple's MusicKit. On the Mac this happens only when you turn on "Catch
     plays from my other devices".
-- **Your ListenBrainz token and Last.fm login**, which you enter yourself.
-  They're kept in your device's Keychain.
+- **Your ListenBrainz token, your Last.fm login and, if you add one, your
+  own Last.fm API key and shared secret**, which you enter yourself. They're
+  kept in your device's Keychain.
 
 ## What ScrobbleKit stores
 

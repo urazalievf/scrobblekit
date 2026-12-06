@@ -25,7 +25,7 @@ public struct StatusSummary: Sendable, Equatable {
         status: QueueStatus, lastfmConnected: Bool, listenbrainzConnected: Bool, pending: Int, failed: Int
     ) -> StatusSummary {
         if status.lastfm.isKeyRejected {
-            return StatusSummary(level: .problem, headline: "Last.fm stopped accepting this app's API key")
+            return StatusSummary(level: .problem, headline: "Last.fm refused the API key")
         }
         if status.lastfm == .needsLogin {
             return StatusSummary(level: .problem, headline: "Log in to Last.fm again")

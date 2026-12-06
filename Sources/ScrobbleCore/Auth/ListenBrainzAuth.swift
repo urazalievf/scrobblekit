@@ -13,10 +13,12 @@ public struct ListenBrainzAuth: Sendable {
     }
 
     /// Validates and stores the token. Throws `ListenBrainzError.invalidToken`
-    /// when ListenBrainz rejects it. Returns the user name.
+    /// when ListenBrainz rejects it (or nothing was pasted). Returns the user
+    /// name.
     @discardableResult
     public func connect(token rawToken: String) async throws -> String {
-        let token = rawToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        let token = Self.normalizedToken(rawToken)
+        guard !token.isEmpty else { throw ListenBrainzError.invalidToken }
         guard let username = try await client.validateToken(token) else {
             throw ListenBrainzError.invalidToken
         }
@@ -24,6 +26,21 @@ public struct ListenBrainzAuth: Sendable {
         try keychain.setString(username, service: .listenbrainz, account: Account.username)
         Log.auth.info("Connected ListenBrainz as \(username, privacy: .public)")
         return username
+    }
+
+    /// ListenBrainz user tokens are UUIDs. When the pasted text contains one
+    /// (with "Token " in front, in quotes, inside a sentence), that is the
+    /// token; otherwise the text is used trimmed.
+    public static func normalizedToken(_ raw: String) -> String {
+        let pattern = "[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}"
+        if let range = raw.range(of: pattern, options: .regularExpression) {
+            return String(raw[range])
+        }
+        var token = raw.trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: "\"'“”‘’")))
+        if token.lowercased().hasPrefix("token") {
+            token = String(token.dropFirst(5)).trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: ":")))
+        }
+        return token
     }
 
     public var token: String? { try? keychain.getString(service: .listenbrainz, account: Account.token) }

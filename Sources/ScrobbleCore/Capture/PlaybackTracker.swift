@@ -43,7 +43,11 @@ public enum PlayerState: Sendable {
 /// counts as played. A track scrobbles once, as soon as it qualifies:
 /// longer than 30 seconds and played for half its length or 4 minutes,
 /// whichever comes first. With no known length, 4 minutes. Podcasts never
-/// scrobble. The scrobble's time is when the track started.
+/// scrobble. The scrobble's time is when the track started playing: a track
+/// first seen mid-way started `position` seconds earlier, and a track loaded
+/// while paused starts when playback begins. The same track playing again
+/// after a full play (Repeat One, or the playhead jumping back from the end)
+/// is a new play.
 public struct PlaybackTracker: Sendable {
     public enum Event: Sendable, Equatable {
         /// The track that just started playing.
@@ -82,16 +86,27 @@ public struct PlaybackTracker: Sendable {
         if track?.id != current?.id {
             events += finish(at: now)
             if let track, state != .stopped {
-                begin(track, playing: state == .playing, at: now)
+                begin(track, playing: state == .playing, position: position, at: now)
                 events += announceIfNeeded()
             }
             return events
         }
-        guard current != nil else { return [] }
+        guard let track = current else { return [] }
+
+        if state == .playing, let restarted = restartIfLooped(track, position: position, at: now) {
+            return restarted
+        }
 
         switch state {
         case .playing:
-            if playingSince == nil { playingSince = now }
+            if playingSince == nil {
+                if !announced && accumulated == 0 {
+                    // Loaded while paused and never played: it starts now,
+                    // from wherever the playhead is.
+                    startedAt = now.addingTimeInterval(-(position ?? furthestPosition))
+                }
+                playingSince = now
+            }
             events += announceIfNeeded()
         case .paused:
             pause(at: now)
@@ -105,14 +120,45 @@ public struct PlaybackTracker: Sendable {
     /// Call periodically while playing so a scrobble fires as soon as the
     /// track qualifies rather than when it ends.
     public mutating func tick(position: TimeInterval? = nil, at now: Date) -> [Event] {
-        guard current != nil else { return [] }
+        guard let track = current else { return [] }
+        if playingSince != nil, let restarted = restartIfLooped(track, position: position, at: now) {
+            return restarted
+        }
         if let position { furthestPosition = max(furthestPosition, position) }
         return evaluate(at: now)
     }
 
-    private mutating func begin(_ track: PlayingTrack, playing: Bool, at now: Date) {
+    /// Stops counting wall-clock time without ending the play, for when the
+    /// app stops hearing about the player (iOS suspends it, the Mac sleeps).
+    /// The next `handle` call says what the player is doing by then.
+    public mutating func pauseClock(at now: Date) -> [Event] {
+        guard let track = current else { return [] }
+        return handle(track: track, state: .paused, at: now)
+    }
+
+    /// The same track again after it played through: Repeat One reports the
+    /// track as playing once more, and on iOS the playhead jumps back from
+    /// the end. Ends the finished play and starts a new one.
+    private mutating func restartIfLooped(_ track: PlayingTrack, position: TimeInterval?, at now: Date) -> [Event]? {
+        guard scrobbled, let duration = track.durationSec, duration > Self.minimumDuration else { return nil }
+        let length = Double(duration)
+        let wallClock = accumulated + (playingSince.map { max(0, now.timeIntervalSince($0)) } ?? 0)
+        let playedThrough = playingSince != nil && wallClock >= length
+        let jumpedBack = position.map { furthestPosition >= length - 15 && $0 + 30 < furthestPosition } ?? false
+        guard playedThrough || jumpedBack else { return nil }
+
+        var events = finish(at: now)
+        begin(track, playing: true, position: position, at: now)
+        events += announceIfNeeded()
+        return events
+    }
+
+    /// `position` only moves the start time back. It doesn't count as played
+    /// time until a later report confirms it.
+    private mutating func begin(_ track: PlayingTrack, playing: Bool, position: TimeInterval? = nil, at now: Date) {
         current = track
-        startedAt = now
+        let offset = min(max(0, position ?? 0), track.durationSec.map(Double.init) ?? .infinity)
+        startedAt = now.addingTimeInterval(-offset)
         accumulated = 0
         furthestPosition = 0
         playingSince = playing ? now : nil
