@@ -7,7 +7,8 @@ public struct RecentPlaysSync {
     public struct Outcome: Sendable, Equatable {
         /// New plays Recently Played listed since the previous check.
         public var found: Int
-        /// How many of them were stored (the rest were already scrobbled).
+        /// How many of them were stored (the rest were already scrobbled, or
+        /// seen here).
         public var stored: Int
     }
 
@@ -25,8 +26,13 @@ public struct RecentPlaysSync {
     ///   - listenbrainzUser: when set and `checkListenBrainz` is on, plays in
     ///     the user's ListenBrainz history (sent by another device) are skipped.
     ///   - captureCheck: notes which of this Mac's exact plays were listed.
+    ///   - extra: plays to treat as already in history: the live tracker's
+    ///     current track and ones it saw recently (even if skipped before they
+    ///     counted), and plays the user deleted. See
+    ///     `OtherDeviceFilter.isSeenHere` for how they match.
     public func run(
-        listenbrainzUser: String?, checkListenBrainz: Bool, captureCheck: CaptureCheck? = nil, now: Date = Date()
+        listenbrainzUser: String?, checkListenBrainz: Bool, captureCheck: CaptureCheck? = nil,
+        skipping extra: [Scrobble] = [], now: Date = Date()
     ) async throws -> Outcome {
         var records: [ScrobbleRecord] = []
         var saveError: Error?
@@ -48,7 +54,7 @@ public struct RecentPlaysSync {
             }
             let plays = OtherDeviceFilter.removingAlreadyScrobbled(
                 result.plays, history: history, previousCheck: result.previousCheck, now: now
-            )
+            ).filter { !OtherDeviceFilter.isSeenHere($0, seen: extra, previousCheck: result.previousCheck, now: now) }
 
             // Store every play first, then look up MusicBrainz, which takes a
             // second per new track. Plays that fail to store are found again

@@ -206,6 +206,26 @@ public enum OtherDeviceFilter {
         }
     }
 
+    /// Whether `play` is one of `seen`: plays this device saw live (the
+    /// track playing now, or one skipped before it counted) or that the
+    /// user deleted. Matched like `isAlreadyScrobbled`, except that a dated
+    /// play also matches one that started up to the track's length further
+    /// from Apple's date: for the track playing now, Apple's date and the
+    /// live start time needn't agree.
+    public static func isSeenHere(_ play: DetectedPlay, seen: [Scrobble], previousCheck: Date?, now: Date) -> Bool {
+        guard play.source != .inferred else {
+            return isAlreadyScrobbled(play, history: seen, previousCheck: previousCheck, now: now)
+        }
+        let artist = MusicBrainzClient.normalize(play.scrobble.artist)
+        let track = MusicBrainzClient.normalize(play.scrobble.track)
+        return seen.contains { other in
+            let slack = window + TimeInterval(other.durationSec ?? play.scrobble.durationSec ?? 0)
+            return abs(other.listenedAt.timeIntervalSince(play.scrobble.listenedAt)) <= slack
+                && MusicBrainzClient.normalize(other.artist) == artist
+                && MusicBrainzClient.normalize(other.track) == track
+        }
+    }
+
     private static func earliestMatch(for play: DetectedPlay, previousCheck: Date?) -> Date {
         guard play.source == .inferred else { return play.scrobble.listenedAt.addingTimeInterval(-window) }
         let anchor = min(previousCheck ?? play.scrobble.listenedAt, play.scrobble.listenedAt)

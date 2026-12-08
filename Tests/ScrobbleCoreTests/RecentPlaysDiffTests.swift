@@ -164,6 +164,25 @@ final class UncertaintyAwareFilterTests: XCTestCase {
                                                             previousCheck: previous, now: now))
     }
 
+    // Plays this device saw live (or the user deleted) are matched like
+    // history, but a dated play also matches a live start up to the track's
+    // length from Apple's date.
+    func testPlaysSeenHereMatchWithinTheTracksLength() {
+        let dated = play("Words", at: now - 600, .poll)
+        let liveLongTrack = Scrobble(artist: "Low", track: "Words", durationSec: 1800, listenedAt: now - 600 - 1700)
+        XCTAssertTrue(OtherDeviceFilter.isSeenHere(dated, seen: [liveLongTrack], previousCheck: now - 180, now: now))
+        XCTAssertFalse(OtherDeviceFilter.isAlreadyScrobbled(dated, history: [liveLongTrack], previousCheck: now - 180, now: now))
+
+        let anHourBefore = Scrobble(artist: "Low", track: "Words", durationSec: 200, listenedAt: now - 600 - 3600)
+        XCTAssertFalse(OtherDeviceFilter.isSeenHere(dated, seen: [anHourBefore], previousCheck: now - 180, now: now))
+
+        let inferred = play("Words", at: now - 200, .inferred)
+        let playingNow = Scrobble(artist: "LOW", track: "words", durationSec: 200, listenedAt: now - 30)
+        XCTAssertTrue(OtherDeviceFilter.isSeenHere(inferred, seen: [playingNow], previousCheck: now - 180, now: now))
+        XCTAssertFalse(OtherDeviceFilter.isSeenHere(play("Lullaby", at: now - 200, .inferred), seen: [playingNow],
+                                                    previousCheck: now - 180, now: now))
+    }
+
     func testHistoryStartIsTheEarliestPossibleMatch() {
         let previous = now - 600
         let plays = [play("A", at: now - 100, .inferred), play("B", at: now - 5000, .poll)]

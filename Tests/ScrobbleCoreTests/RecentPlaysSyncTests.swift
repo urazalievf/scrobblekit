@@ -69,6 +69,26 @@ final class RecentPlaysSyncTests: XCTestCase {
         XCTAssertEqual(outcome, .init(found: 1, stored: 0))
     }
 
+    // The song playing right now is already in Recently Played, and one
+    // skipped after 15 seconds is too; the live tracker has them.
+    func testSkipsPlaysTheCallerSawLive() async throws {
+        let feed = Feed()
+        feed.tracks = ["Old"]
+        let queue = makeQueue()
+        let poller = RecentPlaysPoller(pages: 1, defaults: defaults, fetchPage: { _ in feed.page() }, fetchDated: { [] })
+        let sync = RecentPlaysSync(poller: poller, queue: queue, listenbrainz: ListenBrainzClient(transport: StubTransport()))
+        _ = try await sync.run(listenbrainzUser: nil, checkListenBrainz: false, now: now)
+
+        feed.tracks = ["Words", "Skipped", "Sunflower", "Old"]
+        let playing = Scrobble(artist: "Low", track: "Words", durationSec: 200, listenedAt: now + 550)
+        let skipped = Scrobble(artist: "Low", track: "Skipped", durationSec: 200, listenedAt: now + 530)
+        let outcome = try await sync.run(listenbrainzUser: nil, checkListenBrainz: false,
+                                         skipping: [playing, skipped], now: now + 600)
+
+        XCTAssertEqual(outcome, .init(found: 3, stored: 1))
+        XCTAssertEqual(queue.scrobbles(from: .distantPast, to: .distantFuture).map(\.track), ["Sunflower"])
+    }
+
     // A song this device found in an earlier check and sent is in
     // ListenBrainz too; that listen must not hide a later replay.
     func testOwnEarlierFindsInListenBrainzDontHideAReplay() {
