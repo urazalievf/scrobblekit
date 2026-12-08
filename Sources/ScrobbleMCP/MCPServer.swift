@@ -52,13 +52,26 @@ public final class MCPServer {
 
     /// Handles one line and returns the reply line, or nil for notifications.
     public func handle(_ line: String) async -> String? {
-        guard let object = try? JSONSerialization.jsonObject(with: Data(line.utf8)),
-              let message = object as? [String: Any]
-        else {
+        guard let object = try? JSONSerialization.jsonObject(with: Data(line.utf8), options: .fragmentsAllowed) else {
             return Self.encode(Self.error(id: NSNull(), code: -32700, message: "Parse error"))
         }
+        guard let batch = object as? [Any] else {
+            return await reply(to: object).map(Self.encode)
+        }
+        // A JSON-RPC batch (MCP 2025-03-26 allowed them; later versions
+        // dropped them): one reply per request, in one array.
+        guard !batch.isEmpty else { return Self.encode(Self.invalidRequest(id: NSNull())) }
+        var replies: [[String: Any]] = []
+        for item in batch {
+            if let reply = await reply(to: item) { replies.append(reply) }
+        }
+        return replies.isEmpty ? nil : Self.encode(replies)
+    }
+
+    private func reply(to object: Any) async -> [String: Any]? {
+        guard let message = object as? [String: Any] else { return Self.invalidRequest(id: NSNull()) }
         guard let method = message["method"] as? String else {
-            return Self.encode(Self.error(id: message["id"] ?? NSNull(), code: -32600, message: "Invalid request"))
+            return Self.invalidRequest(id: message["id"] ?? NSNull())
         }
         // A message without an id is a notification: never answered.
         guard let id = message["id"] else { return nil }
@@ -81,7 +94,7 @@ public final class MCPServer {
         default:
             reply = Self.error(id: id, code: -32601, message: "Method not found: \(method)")
         }
-        return Self.encode(reply)
+        return reply
     }
 
     private func initialize(_ params: [String: Any]) -> [String: Any] {
@@ -228,9 +241,10 @@ public final class MCPServer {
             case .topArtists, .topTracks:
                 let range = try statsRange(arguments["range"])
                 let count = min(50, max(1, arguments["count"] as? Int ?? 10))
+                let calendar = configuration.calendar
                 let text = tool == .topArtists
-                    ? try await history.topArtists(range, count: count, now: now).sentence(range: range)
-                    : try await history.topTracks(range, count: count, now: now).sentence(range: range)
+                    ? try await history.topArtistList(range, count: count, now: now, calendar: calendar).sentence(naming: count)
+                    : try await history.topTrackList(range, count: count, now: now, calendar: calendar).sentence(naming: count)
                 return Self.toolResult(text)
 
             case .listenCount:
@@ -239,8 +253,10 @@ public final class MCPServer {
             }
         } catch let error as ArgumentError {
             return Self.toolResult(error.message, isError: true)
+        } catch ListenBrainzError.httpStatus(404) {
+            return Self.toolResult("No ListenBrainz user named \(user).", isError: true)
         } catch {
-            return Self.toolResult("ListenBrainz didn't answer: \(error)", isError: true)
+            return Self.toolResult(ConnectionMessage.text(for: error, service: "ListenBrainz"), isError: true)
         }
     }
 
@@ -317,7 +333,11 @@ public final class MCPServer {
         ["jsonrpc": "2.0", "id": id, "error": ["code": code, "message": message]]
     }
 
-    private static func encode(_ object: [String: Any]) -> String {
+    private static func invalidRequest(id: Any) -> [String: Any] {
+        error(id: id, code: -32600, message: "Invalid Request")
+    }
+
+    private static func encode(_ object: Any) -> String {
         let data = (try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys, .withoutEscapingSlashes])) ?? Data()
         return String(decoding: data, as: UTF8.self)
     }

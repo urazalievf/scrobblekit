@@ -67,4 +67,13 @@ final class RetryPolicyTests: XCTestCase {
         record.lastfmSent = true
         XCTAssertTrue(RetryPolicy.isDue(record, now: now))
     }
+
+    // A listen ListenBrainz refused leaves only Last.fm to send to.
+    func testRefusedListenIsDueOnlyForLastFM() {
+        let record = record()
+        record.listenbrainzRefusal = "ListenBrainz rejected the listen"
+        XCTAssertTrue(RetryPolicy.isDue(record, now: now), "Last.fm still owed")
+        record.lastfmSent = true
+        XCTAssertFalse(RetryPolicy.isDue(record, now: now), "nothing left to send")
+    }
 }

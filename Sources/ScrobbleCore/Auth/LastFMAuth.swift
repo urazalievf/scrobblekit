@@ -77,7 +77,12 @@ public struct LastFMSessionStore: Sendable {
     }
 
     public var sessionKey: String? { try? keychain.getString(service: .lastfm, account: Account.sessionKey) }
-    public var username: String? { try? keychain.getString(service: .lastfm, account: Account.username) }
+    /// Nil without a session: a name left behind by a removal that stopped
+    /// halfway isn't a login.
+    public var username: String? {
+        guard sessionKey != nil else { return nil }
+        return try? keychain.getString(service: .lastfm, account: Account.username)
+    }
     /// The API key the session was made with; nil for a session saved before
     /// ScrobbleKit recorded it.
     public var apiKey: String? { try? keychain.getString(service: .lastfm, account: Account.apiKey) }
@@ -88,10 +93,19 @@ public struct LastFMSessionStore: Sendable {
         self.apiKey.map { $0 == apiKey } ?? true
     }
 
+    /// Saves the login. The session key, which the queue sends with, is
+    /// written last. If a write fails, the error is thrown and the saved
+    /// login, an older one included, is removed, so one login's name never
+    /// sits beside another's session.
     public func save(_ session: LastFMSession, apiKey: String) throws {
-        try keychain.setString(session.key, service: .lastfm, account: Account.sessionKey)
-        try keychain.setString(session.username, service: .lastfm, account: Account.username)
-        try keychain.setString(apiKey, service: .lastfm, account: Account.apiKey)
+        do {
+            try keychain.setString(apiKey, service: .lastfm, account: Account.apiKey)
+            try keychain.setString(session.username, service: .lastfm, account: Account.username)
+            try keychain.setString(session.key, service: .lastfm, account: Account.sessionKey)
+        } catch {
+            try? clear()
+            throw error
+        }
     }
 
     /// Records which key an older session was made with.
@@ -99,10 +113,13 @@ public struct LastFMSessionStore: Sendable {
         try? keychain.setString(apiKey, service: .lastfm, account: Account.apiKey)
     }
 
-    public func clear() {
-        try? keychain.delete(service: .lastfm, account: Account.sessionKey)
-        try? keychain.delete(service: .lastfm, account: Account.username)
-        try? keychain.delete(service: .lastfm, account: Account.apiKey)
+    /// Removes the login, the session key first: once it's gone nothing more
+    /// is sent to the account. Throws the Keychain's error and stops there;
+    /// what couldn't be removed is still saved.
+    public func clear() throws {
+        try keychain.delete(service: .lastfm, account: Account.sessionKey)
+        try keychain.delete(service: .lastfm, account: Account.username)
+        try keychain.delete(service: .lastfm, account: Account.apiKey)
     }
 
     private enum Account {
@@ -154,8 +171,9 @@ public struct LastFMAuth: Sendable {
     public var sessionKey: String? { sessions.sessionKey }
     public var username: String? { sessions.username }
 
-    public func logOut() {
-        sessions.clear()
+    /// Throws when the Keychain won't remove the login; it is then still saved.
+    public func logOut() throws {
+        try sessions.clear()
     }
 }
 
@@ -193,8 +211,13 @@ public final class LastFMAccount {
         if let builtIn, sessions.sessionKey != nil, sessions.apiKey == nil {
             sessions.stamp(apiKey: builtIn.apiKey)
         }
-        // A login is only usable with the key that made it.
-        username = keys.flatMap { sessions.belongs(to: $0.apiKey) ? sessions.username : nil }
+        username = Self.login(for: keys, in: sessions)
+    }
+
+    /// The saved login's user name, if that login works with `keys`: a
+    /// login is only usable with the key that made it.
+    private static func login(for keys: LastFMAPIKeys?, in sessions: LastFMSessionStore) -> String? {
+        keys.flatMap { sessions.belongs(to: $0.apiKey) ? sessions.username : nil }
     }
 
     public var isConnected: Bool { username != nil && client != nil }
@@ -229,16 +252,34 @@ public final class LastFMAccount {
         let changed = keys?.apiKey != apiKey || keys?.sharedSecret != secret
         keys = LastFMAPIKeys(apiKey: apiKey, sharedSecret: secret, source: .own)
         client = candidate
-        if changed { logOut() }
+        if changed { endLoginOfOldKey() }
         Log.auth.info("Saved the user's own Last.fm API key")
     }
 
     /// Forgets the user's own key. The build's key, if any, takes over.
-    public func removeOwnKey() {
-        try? keychain.delete(service: .lastfm, account: Account.ownKeys)
+    ///
+    /// Returns the Keychain's error when the key couldn't be removed. Nothing
+    /// changes then: the key would be back on the next launch, so it stays in
+    /// use. `try removeOwnKey().get()` throws it.
+    @discardableResult
+    public func removeOwnKey() -> Result<Void, Error> {
+        do {
+            try keychain.delete(service: .lastfm, account: Account.ownKeys)
+        } catch {
+            Log.auth.error("Couldn't remove the saved Last.fm key: \(error.localizedDescription, privacy: .public)")
+            return .failure(error)
+        }
         keys = builtIn
         client = builtIn.map { LastFMClient(apiKey: $0.apiKey, sharedSecret: $0.sharedSecret, transport: transport) }
+        endLoginOfOldKey()
+        return .success(())
+    }
+
+    /// After a key change. If the Keychain won't remove the old login, it
+    /// stays saved but isn't used: it belongs to the old key.
+    private func endLoginOfOldKey() {
         logOut()
+        username = Self.login(for: keys, in: sessions)
     }
 
     /// Finishes the web login from Last.fm's `scrobblekit://lastfm-callback`
@@ -257,9 +298,22 @@ public final class LastFMAccount {
         return session.username
     }
 
-    public func logOut() {
-        sessions.clear()
+    /// Forgets the login.
+    ///
+    /// Returns the Keychain's error when the session couldn't be removed. It
+    /// is then still saved, the queue still sends with it and it would be back
+    /// on the next launch, so the account stays shown as logged in.
+    /// `try logOut().get()` throws it.
+    @discardableResult
+    public func logOut() -> Result<Void, Error> {
+        do {
+            try sessions.clear()
+        } catch {
+            Log.auth.error("Couldn't remove the Last.fm login: \(error.localizedDescription, privacy: .public)")
+            return .failure(error)
+        }
         username = nil
+        return .success(())
     }
 
     /// The user's own key, or nil when there is none. A Keychain error is

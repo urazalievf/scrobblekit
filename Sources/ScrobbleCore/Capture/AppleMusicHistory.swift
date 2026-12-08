@@ -31,6 +31,9 @@ public enum AppleMusicHistory {
         public var items: [RecentPlay]
         /// Apple sent a `next` link: there is more history after this page.
         public var hasMore: Bool
+        /// Every track ID listed, in order, including the ones `items`
+        /// leaves out for having no name or artist.
+        public var listedIDs: [String] = []
     }
 
     public enum ParseError: Error, Equatable {
@@ -58,7 +61,7 @@ public enum AppleMusicHistory {
                 catalogID: attributes.playParams?.catalogId
             )
         }
-        return Page(items: items, hasMore: response.next != nil)
+        return Page(items: items, hasMore: response.next != nil, listedIDs: response.data.map(\.id))
     }
 
     /// Copies play dates from MusicKit's Recently Played (which has them for

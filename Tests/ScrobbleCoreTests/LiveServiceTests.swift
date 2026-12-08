@@ -29,7 +29,11 @@ final class LiveServiceTests: XCTestCase {
             try await account.verifyAndSaveOwnKey(apiKey: "0123456789abcdef0123456789abcdef", sharedSecret: "x")
             XCTFail("Last.fm accepted a made-up key")
         } catch {
-            XCTAssertTrue(ConnectionMessage.text(for: error, service: "Last.fm").contains("Pro"))
+            // Since November 26, 2026 any key can log in and scrobble, so the
+            // message is about the key itself, not Last.fm Pro.
+            XCTAssertEqual(error as? LastFMError, .invalidAPIKey, "\(error)")
+            XCTAssertEqual(ConnectionMessage.text(for: error, service: "Last.fm"),
+                           LastFMError.invalidAPIKey.errorDescription)
         }
         XCTAssertNil(account.keys)
     }

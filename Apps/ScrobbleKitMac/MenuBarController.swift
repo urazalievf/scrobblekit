@@ -29,7 +29,16 @@ final class MenuBarController {
     private(set) var pendingCount = 0
     private(set) var failedCount = 0
     private(set) var listenbrainzUser: String?
-    private(set) var isSyncing = false
+    /// Sends started and not yet finished (see `syncNow`).
+    private var syncsInFlight = 0
+    var isSyncing: Bool { syncsInFlight > 0 }
+    /// Bumped when plays are stored, sent or deleted; `today` moves on at
+    /// midnight. Either one makes open Charts load again.
+    private(set) var historyVersion = 0
+    private(set) var today = Calendar.current.startOfDay(for: Date())
+    /// False once Music refused the current-track read because Automation
+    /// access is off (System Settings > Privacy & Security > Automation).
+    private(set) var musicAutomationAllowed = true
 
     /// Read Apple Music's account-wide Recently Played for plays from the
     /// iPhone, CarPlay, iPad or HomePod. Off until the user turns it on.
@@ -46,12 +55,21 @@ final class MenuBarController {
     @ObservationIgnored private let resolver: MBIDResolver
     @ObservationIgnored private var watcher: MusicWatcher?
     @ObservationIgnored private var flushTask: Task<Void, Never>?
+    /// The send started last; each one waits for the one before it.
+    @ObservationIgnored private var latestSync: Task<Void, Never>?
     @ObservationIgnored private let listenbrainzClient = ListenBrainzClient()
     /// 2 pages = the last 60 tracks, plenty for a check every 3 minutes.
-    @ObservationIgnored private let poller = RecentPlaysPoller(pages: 2)
+    @ObservationIgnored private let poller: RecentPlaysPoller
     @ObservationIgnored private let recentSync: RecentPlaysSync
-    @ObservationIgnored private let captureCheck = CaptureCheck()
+    /// Plays the Music watcher saw start in the last few hours, so the
+    /// other-devices check doesn't store them a second time.
+    @ObservationIgnored private var seenLive: [Scrobble] = []
+    @ObservationIgnored private let captureCheck: CaptureCheck
     @ObservationIgnored private var otherDevicesTask: Task<Void, Never>?
+    /// Where the app's own settings and the queue's, poller's and capture
+    /// check's state live: apart from the real app's in a preview run.
+    @ObservationIgnored private let defaults: UserDefaults
+    @ObservationIgnored private let isPreview: Bool
 
     private enum Keys {
         static let catchOtherDevices = "catchOtherDevices"
@@ -61,12 +79,16 @@ final class MenuBarController {
         #if DEBUG
         let preview = PreviewMode.isOn
         let keychain = preview ? PreviewMode.keychain() : KeychainStore()
-        let queueDefaults = preview ? PreviewMode.defaults() : .standard
+        let defaults = preview ? PreviewMode.defaults() : .standard
         #else
         let preview = false
         let keychain = KeychainStore()
-        let queueDefaults = UserDefaults.standard
+        let defaults = UserDefaults.standard
         #endif
+        self.defaults = defaults
+        isPreview = preview
+        poller = RecentPlaysPoller(pages: 2, defaults: defaults)
+        captureCheck = CaptureCheck(defaults: defaults)
         do {
             container = try ModelContainer(
                 for: ScrobbleRecord.self, MBIDCache.self,
@@ -97,11 +119,11 @@ final class MenuBarController {
                     listenbrainzToken: listenbrainzAuth.token
                 )
             },
-            defaults: queueDefaults
+            defaults: defaults
         )
 
         recentSync = RecentPlaysSync(poller: poller, queue: queue)
-        catchOtherDevices = UserDefaults.standard.bool(forKey: Keys.catchOtherDevices)
+        catchOtherDevices = defaults.bool(forKey: Keys.catchOtherDevices)
         musicAuthorized = MusicAuthorization.currentStatus == .authorized
         listenbrainzUser = listenbrainzAuth.username
         refreshCounts()
@@ -109,7 +131,8 @@ final class MenuBarController {
 
         watcher = MusicWatcher(
             onEvent: { [weak self] event in self?.handle(event) },
-            onChange: { [weak self] track, playing in self?.trackChanged(track, playing: playing) }
+            onChange: { [weak self] track, playing in self?.trackChanged(track, playing: playing) },
+            onAutomationAllowed: { [weak self] allowed in self?.musicAutomationAllowed = allowed }
         )
         startFlushLoop()
         if catchOtherDevices { startOtherDevicesLoop() }
@@ -118,6 +141,14 @@ final class MenuBarController {
     // MARK: Status
 
     var lastfmUser: String? { lastfm.username }
+
+    /// The services plays go to now: the ones logged in or connected.
+    var connectedServices: Set<ServiceKind> {
+        var services: Set<ServiceKind> = []
+        if lastfmUser != nil { services.insert(.lastfm) }
+        if listenbrainzUser != nil { services.insert(.listenbrainz) }
+        return services
+    }
 
     var lastfmStatus: AccountStatus {
         AccountStatus.lastFM(user: lastfm.username, hasKey: lastfm.keys != nil, state: queue.status.lastfm)
@@ -159,6 +190,7 @@ final class MenuBarController {
     private func handle(_ event: PlaybackTracker.Event) {
         switch event {
         case .nowPlaying(let scrobble):
+            seenLive.append(scrobble)
             Task {
                 await queue.sendNowPlaying(scrobble)
                 // Looked up now for the artwork; the scrobble later hits the cache.
@@ -166,25 +198,41 @@ final class MenuBarController {
                     artist: scrobble.artist, track: scrobble.track, album: scrobble.album,
                     durationSec: scrobble.durationSec
                 )
-                if nowPlaying?.title == scrobble.track {
+                if isNowPlaying(scrobble) {
                     nowPlayingReleaseMBID = lookup?.match?.releaseMBID
                 }
             }
         case .scrobble(let scrobble):
-            if nowPlaying?.title == scrobble.track { nowPlayingScrobbled = true }
+            if isNowPlaying(scrobble) { nowPlayingScrobbled = true }
             Task {
                 do {
                     try await queue.enqueue(scrobble, source: .mac)
+                    historyVersion += 1
                 } catch {
                     Log.queue.error("Couldn't store a scrobble: \(error.localizedDescription, privacy: .public)")
                 }
                 await syncNow()
             }
         case .finished(let scrobble):
+            // The play that scrobbled is over. If the same track goes on
+            // (Repeat One), that's a new play that hasn't counted yet, and
+            // `trackChanged` doesn't reset this because the ID is the same.
+            if isNowPlaying(scrobble) { nowPlayingScrobbled = false }
             // ListenBrainz gets the play now, with how long it played.
             queue.recordPlayedTime(scrobble)
             Task { await syncNow() }
         }
+    }
+
+    private func isNowPlaying(_ scrobble: Scrobble) -> Bool {
+        nowPlaying?.title == scrobble.track && nowPlaying?.artist == scrobble.artist
+    }
+
+    /// After the user comes back from System Settings: if Music refused the
+    /// current-track read, tries it again (which also clears the hint).
+    func recheckMusicAutomation() {
+        guard !musicAutomationAllowed else { return }
+        watcher?.readCurrentTrack()
     }
 
     // MARK: Other devices
@@ -193,6 +241,12 @@ final class MenuBarController {
     /// from a fresh baseline, so plays from before it was on aren't sent.
     func setCatchOtherDevices(_ on: Bool) async {
         otherDevicesError = nil
+        if isPreview {
+            // Only the setting flips: no Apple Music prompt, no polling.
+            catchOtherDevices = on
+            defaults.set(on, forKey: Keys.catchOtherDevices)
+            return
+        }
         if on {
             if MusicAuthorization.currentStatus != .authorized {
                 _ = await MusicAuthorization.request()
@@ -212,7 +266,7 @@ final class MenuBarController {
             lastOtherDevicesCheck = nil
         }
         catchOtherDevices = on
-        UserDefaults.standard.set(on, forKey: Keys.catchOtherDevices)
+        defaults.set(on, forKey: Keys.catchOtherDevices)
         if on { startOtherDevicesLoop() }
     }
 
@@ -227,25 +281,41 @@ final class MenuBarController {
     }
 
     /// One Recently Played check. Plays this Mac caught itself, and plays
-    /// already in the user's ListenBrainz history, are skipped.
-    func checkOtherDevices() async {
-        guard catchOtherDevices else { return }
+    /// already in the user's ListenBrainz history, are skipped. Returns
+    /// false when the check failed; `otherDevicesError` says why.
+    @discardableResult
+    func checkOtherDevices() async -> Bool {
+        guard catchOtherDevices, !isPreview else { return true }
         musicAuthorized = MusicAuthorization.currentStatus == .authorized
         guard musicAuthorized else {
             otherDevicesError = "ScrobbleKit lost access to Apple Music. Allow it in System Settings → Privacy & Security → Media & Apple Music."
-            return
+            return false
         }
         do {
+            // Plays this Mac saw live (even ones skipped before they counted)
+            // or the user deleted aren't stored again.
+            let cutoff = Date().addingTimeInterval(-6 * 3600)
+            seenLive.removeAll { $0.listenedAt < cutoff }
             let outcome = try await recentSync.run(
-                listenbrainzUser: listenbrainzUser, checkListenBrainz: true, captureCheck: captureCheck
+                listenbrainzUser: listenbrainzUser, checkListenBrainz: true, captureCheck: captureCheck,
+                skipping: seenLive + queue.recentlyDeleted()
             )
+            // Turned off while Recently Played answered: leave it at that.
+            guard catchOtherDevices, !Task.isCancelled else { return true }
             lastOtherDevicesCheck = Date()
             otherDevicesError = nil
             refreshCaptureReport()
-            if outcome.stored > 0 { await syncNow() }
+            if outcome.stored > 0 {
+                historyVersion += 1
+                await syncNow()
+            }
+            return true
         } catch {
+            // Turning the check off cancels it; that's not a failure.
+            guard catchOtherDevices, !Task.isCancelled, !(error is CancellationError) else { return true }
             otherDevicesError = "Apple Music's Recently Played didn't answer: \(error.localizedDescription)"
             Log.capture.error("Other-devices check failed: \(error.localizedDescription, privacy: .public)")
+            return false
         }
     }
 
@@ -257,20 +327,38 @@ final class MenuBarController {
 
     // MARK: Sending
 
+    /// Sends what's waiting. Sends run one after another (`queue.flush()`
+    /// returns at once while another flush runs), so this returns once a
+    /// send that started after the call has finished: counts read then are
+    /// current, and `isSyncing` stays on until the last send ends.
     func syncNow() async {
-        isSyncing = true
-        await queue.flush()
-        refreshCounts()
-        isSyncing = false
+        syncsInFlight += 1
+        let previous = latestSync
+        let sync = Task {
+            await previous?.value
+            let report = await queue.flush()
+            if report.lastfmSent + report.listenbrainzSent > 0 { historyVersion += 1 }
+            refreshCounts()
+            syncsInFlight -= 1
+        }
+        latestSync = sync
+        await sync.value
     }
 
     private func startFlushLoop() {
         flushTask = Task { [weak self] in
             while !Task.isCancelled {
                 await self?.syncNow()
+                self?.noteDay()
                 try? await Task.sleep(for: Self.flushInterval)
             }
         }
+    }
+
+    /// Moves `today` on after midnight, so open Charts show the new day.
+    private func noteDay() {
+        let day = Calendar.current.startOfDay(for: Date())
+        if day != today { today = day }
     }
 
     func refreshCounts() {
@@ -283,8 +371,21 @@ final class MenuBarController {
         Task { await syncNow() }
     }
 
+    /// Every delete goes through here. Deleting a play while a send has it
+    /// in hand can crash SwiftData, so during a send this waits for it.
     func delete(_ record: ScrobbleRecord) {
+        guard isSyncing else { return remove(record) }
+        Task {
+            // A send that starts meanwhile is chained after `latestSync`.
+            while isSyncing, let sync = latestSync { await sync.value }
+            remove(record)
+        }
+    }
+
+    private func remove(_ record: ScrobbleRecord) {
+        guard record.modelContext != nil, !record.isDeleted else { return } // deleted twice
         queue.delete(record)
+        historyVersion += 1
         refreshCounts()
     }
 
@@ -310,14 +411,16 @@ final class MenuBarController {
         refreshCounts()
     }
 
-    func removeLastFMKey() {
-        lastfm.removeOwnKey()
+    /// Throws when the Keychain wouldn't remove the key; then nothing changed.
+    func removeLastFMKey() throws {
+        try lastfm.removeOwnKey().get()
         queue.useLastFM(lastfm.client)
         refreshCounts()
     }
 
-    func logOutLastFM() {
-        lastfm.logOut()
+    /// Throws when the Keychain wouldn't remove the login; then the account stays logged in.
+    func logOutLastFM() throws {
+        try lastfm.logOut().get()
         queue.credentialsChanged()
         refreshCounts()
     }
@@ -346,8 +449,9 @@ final class MenuBarController {
         await syncNow()
     }
 
-    func disconnectListenBrainz() {
-        listenbrainzAuth.disconnect()
+    /// Throws when the Keychain wouldn't remove the token; then the account stays connected.
+    func disconnectListenBrainz() throws {
+        try listenbrainzAuth.disconnect().get()
         listenbrainzUser = nil
         queue.credentialsChanged()
         refreshCounts()
@@ -364,6 +468,16 @@ final class MenuBarController {
 
     var historySourceLabel: String {
         listenbrainzUser.map { "From ListenBrainz (\($0)), every device" } ?? "From this Mac's scrobbles"
+    }
+
+    /// Changes when the history the charts show may have: new, sent or
+    /// deleted plays, another day, or ListenBrainz connected or removed.
+    var chartsRefreshID: Int {
+        var hasher = Hasher()
+        hasher.combine(listenbrainzUser)
+        hasher.combine(historyVersion)
+        hasher.combine(today)
+        return hasher.finalize()
     }
 
     func refreshRecap() async {
@@ -398,14 +512,35 @@ final class MenuBarController {
 
     // MARK: Launch at login
 
-    var launchesAtLogin: Bool {
-        get { SMAppService.mainApp.status == .enabled }
-        set {
-            do {
-                if newValue { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
-            } catch {
-                Log.auth.error("Launch at login change failed: \(error.localizedDescription, privacy: .public)")
-            }
+    /// Read back from the system after every change and when General
+    /// appears: Login Items in System Settings can switch it off.
+    private(set) var launchAtLoginStatus = SMAppService.mainApp.status
+    private(set) var launchAtLoginError: String?
+
+    /// On while registered, including while System Settings holds it for
+    /// approval; `launchAtLoginNeedsApproval` explains that case.
+    var launchesAtLogin: Bool { launchAtLoginStatus == .enabled || launchAtLoginNeedsApproval }
+    var launchAtLoginNeedsApproval: Bool { launchAtLoginStatus == .requiresApproval }
+
+    func refreshLaunchAtLogin() {
+        launchAtLoginStatus = SMAppService.mainApp.status
+    }
+
+    func setLaunchesAtLogin(_ on: Bool) {
+        launchAtLoginError = nil
+        do {
+            if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
+        } catch {
+            Log.auth.error("Launch at login change failed: \(error.localizedDescription, privacy: .public)")
+            launchAtLoginError = "Couldn't change this: \(error.localizedDescription)"
         }
+        refreshLaunchAtLogin()
+        // Registering while Login Items has it switched off fails; the
+        // approval note says what to do, so no error on top of it.
+        if launchAtLoginNeedsApproval { launchAtLoginError = nil }
+    }
+
+    func openLoginItemsSettings() {
+        SMAppService.openSystemSettingsLoginItems()
     }
 }

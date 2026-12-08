@@ -18,8 +18,10 @@ import SwiftUI
 enum PreviewMode {
     static let isOn = UserDefaults.standard.bool(forKey: "ScrobbleKitPreview")
 
-    /// Settings the queue keeps (such as a refused key), apart from the real
-    /// app's and emptied at each launch.
+    /// Settings the app and its queue, Recently Played poller and capture
+    /// check keep (such as a refused key or "Catch plays from my other
+    /// devices"), apart from the real app's and emptied at each launch.
+    /// Call it once: each call empties it again.
     static func defaults() -> UserDefaults {
         let name = "ScrobbleKitPreview"
         let defaults = UserDefaults(suiteName: name)!

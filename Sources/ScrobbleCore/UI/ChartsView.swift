@@ -30,9 +30,20 @@ public struct ChartsView: View {
 
     @AppStorage("chartsRange") private var range: ReportRange = .week
     @AppStorage("chartsTopKind") private var kind: TopKind = .artists
-    @State private var reports: [ReportRange: ListeningReport] = [:]
-    @State private var failures: [ReportRange: String] = [:]
-    @State private var loading: Set<ReportRange> = []
+    // Kept per source too, so plays counted from one source never show
+    // under another's label after connecting or disconnecting ListenBrainz.
+    @State private var reports: [Key: ListeningReport] = [:]
+    @State private var failures: [Key: String] = [:]
+    @State private var loading: Set<Key> = []
+
+    private struct Key: Hashable {
+        let range: ReportRange
+        let source: String
+    }
+
+    private func key(_ range: ReportRange) -> Key {
+        Key(range: range, source: sourceLabel)
+    }
 
     /// `sourceLabel` says where counted plays come from; `weekNote` is an
     /// optional sentence about this week; a new `refreshID` (for example
@@ -58,16 +69,20 @@ public struct ChartsView: View {
                         Image(systemName: "arrow.clockwise")
                     }
                     .buttonStyle(.borderless)
-                    .disabled(loading.contains(range))
+                    .disabled(loading.contains(key(range)))
                     .help("Load again")
                     .keyboardShortcut("r", modifiers: .command)
                     #endif
                 }
 
-                if let report = reports[range] {
+                if let report = reports[key(range)] {
+                    // The last good report stays, with what went wrong loading it again.
+                    if let failure = failures[key(range)] {
+                        failureNote(failure)
+                    }
                     content(report)
                         .transition(.opacity)
-                } else if let failure = failures[range] {
+                } else if let failure = failures[key(range)] {
                     ContentUnavailableView {
                         Label("Couldn't Load Charts", systemImage: "chart.bar.xaxis")
                     } description: {
@@ -85,8 +100,12 @@ public struct ChartsView: View {
             .frame(maxWidth: .infinity)
         }
         .animation(.smooth, value: range)
-        .animation(.smooth, value: reports[range])
-        .task(id: TaskKey(range: range, refreshID: refreshID)) { await refresh(range) }
+        .animation(.smooth, value: reports[key(range)])
+        .task(id: TaskKey(range: range, refreshID: refreshID, source: sourceLabel)) { await refresh(range) }
+        .onChange(of: sourceLabel) {
+            reports = reports.filter { $0.key.source == sourceLabel }
+            failures = failures.filter { $0.key.source == sourceLabel }
+        }
         #if os(iOS)
         .refreshable { await refresh(range) }
         #endif
@@ -95,6 +114,23 @@ public struct ChartsView: View {
     private struct TaskKey: Hashable {
         let range: ReportRange
         let refreshID: Int
+        let source: String
+    }
+
+    private func failureNote(_ failure: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Label(failure, systemImage: "exclamationmark.triangle.fill")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 8)
+            Button("Try Again") { Task { await refresh(range) } }
+                .font(.callout)
+                .buttonStyle(.borderless)
+                .disabled(loading.contains(key(range)))
+        }
+        .padding(10)
+        .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
     }
 
     @ViewBuilder
@@ -124,30 +160,26 @@ public struct ChartsView: View {
     private func headline(_ report: ListeningReport) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(report.plays, format: .number)
-                    .font(.system(size: 42, weight: .bold, design: .rounded))
-                    .monospacedDigit()
-                    .contentTransition(.numericText(value: Double(report.plays)))
+                HStack(alignment: .firstTextBaseline, spacing: 0) {
+                    Text(report.plays, format: .number)
+                        .contentTransition(.numericText(value: Double(report.plays)))
+                    // Only the newest plays could be counted; there are more.
+                    if report.playsAreLowerBound {
+                        Text("+")
+                    }
+                }
+                .font(.system(size: 42, weight: .bold, design: .rounded))
+                .monospacedDigit()
                 Text(report.plays == 1 ? "scrobble" : "scrobbles")
                     .font(.title3.weight(.semibold))
                     .foregroundStyle(.secondary)
                 Spacer()
-                if loading.contains(report.range) {
+                if loading.contains(key(report.range)) {
                     ProgressView().controlSize(.small)
                 }
             }
-            HStack(spacing: 8) {
-                Text(DayLabel.period(report))
-                    .font(.subheadline.weight(.medium))
-                ForEach(facts(report), id: \.self) { fact in
-                    Text(fact)
-                        .font(.caption.weight(.medium))
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
-                        .background(.quaternary.opacity(0.6), in: Capsule())
-                }
-            }
-            .foregroundStyle(.secondary)
+            FactsRow(period: DayLabel.period(report, calendar: .reports), facts: facts(report))
+                .foregroundStyle(.secondary)
         }
         .accessibilityElement(children: .combine)
     }
@@ -156,32 +188,46 @@ public struct ChartsView: View {
     private func facts(_ report: ListeningReport) -> [String] {
         guard report.plays > 0 else { return [] }
         var facts: [String] = []
-        if report.range != .day {
-            let end = min(Date(), report.period.end)
-            let days = max(1, Int((end.timeIntervalSince(report.period.start) / 86_400).rounded(.up)))
-            let perDay = Double(report.plays) / Double(days)
+        if let perDay = report.averagePerDay(now: Date(), calendar: .reports) {
             facts.append(perDay >= 10 ? "\(Int(perDay.rounded())) a day" : "\(perDay.formatted(.number.precision(.fractionLength(0...1)))) a day")
         }
-        if let busiest = report.activity.max(by: { $0.plays < $1.plays }), busiest.plays > 0, report.activity.count > 1 {
+        // The busiest slice of a sample says little about the whole period.
+        if report.sampleSize == nil, let busiest = report.activity.max(by: { $0.plays < $1.plays }),
+           busiest.plays > 0, report.activity.count > 1 {
             facts.append("Busiest: \(busiestName(busiest.start, report.range))")
         }
         return facts
     }
 
     private func busiestName(_ date: Date, _ range: ReportRange) -> String {
-        switch range {
-        case .day: date.formatted(.dateTime.hour())
-        case .week: date.formatted(.dateTime.weekday(.wide))
-        case .month: date.formatted(.dateTime.month(.abbreviated).day())
-        case .year: date.formatted(.dateTime.month(.wide))
-        case .allTime: date.formatted(.dateTime.year())
+        let style = Self.reportStyle
+        return switch range {
+        case .day: date.formatted(style.hour())
+        case .week: date.formatted(style.weekday(.wide))
+        case .month: date.formatted(style.month(.abbreviated).day())
+        case .year: date.formatted(style.month(.wide))
+        case .allTime: date.formatted(style.year())
         }
+    }
+
+    /// Dates in the reports' calendar, so a month or year reads as the one
+    /// that was counted.
+    static var reportStyle: Date.FormatStyle {
+        let calendar = Calendar.reports
+        return Date.FormatStyle(locale: calendar.locale ?? .current, calendar: calendar, timeZone: calendar.timeZone)
     }
 
     @ViewBuilder
     private func note(_ report: ListeningReport) -> some View {
         if report.range == .week, let weekNote {
             Text(weekNote)
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        if let sample = report.sampleSize {
+            let wait = report.range == .year || report.range == .allTime ? ", until ListenBrainz's statistics are ready" : ""
+            Text("The chart and top lists count your latest \(sample.formatted()) listens\(wait).")
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -198,7 +244,7 @@ public struct ChartsView: View {
 
             let rows = topRows(report)
             if rows.isEmpty {
-                Text(report.plays == 0 ? "Nothing scrobbled yet." : "No albums in these plays.")
+                Text(emptyTopMessage(report))
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, minHeight: 80)
@@ -225,18 +271,75 @@ public struct ChartsView: View {
         }
     }
 
+    /// Why a top list is empty. Counted plays always have artists and
+    /// tracks but can lack albums; ListenBrainz may not have counted a list yet.
+    private func emptyTopMessage(_ report: ListeningReport) -> String {
+        guard report.plays > 0 else { return "Nothing scrobbled yet." }
+        let things = kind.name.lowercased()
+        if kind != .albums, report.fromStatistics {
+            return "ListenBrainz hasn't counted top \(things) for this period yet."
+        }
+        return "No \(things) in these plays."
+    }
+
     private func refresh(_ range: ReportRange) async {
-        loading.insert(range)
-        defer { loading.remove(range) }
+        // The source this load is for, even if it changes before it finishes.
+        let slot = key(range)
+        loading.insert(slot)
+        defer { loading.remove(slot) }
         do {
             let report = try await load(range)
-            reports[range] = report
-            failures[range] = nil
+            reports[slot] = report
+            failures[slot] = nil
         } catch is CancellationError {
         } catch {
             if (error as? URLError)?.code == .cancelled { return }
-            failures[range] = ConnectionMessage.text(for: error, service: "ListenBrainz")
+            failures[slot] = ConnectionMessage.text(for: error, service: "ListenBrainz")
         }
+    }
+}
+
+/// The period and its facts ("Dec 6 – 12", "23 a day", "Busiest: Saturday")
+/// in one row, or stacked when they don't fit (large text, a narrow
+/// window), so a pill never wraps inside its capsule.
+struct FactsRow: View {
+    let period: String
+    let facts: [String]
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    var body: some View {
+        if dynamicTypeSize.isAccessibilitySize {
+            stacked
+        } else {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    periodText
+                    ForEach(facts, id: \.self) { pill($0, stacked: false) }
+                }
+                stacked
+            }
+        }
+    }
+
+    private var periodText: some View {
+        Text(period).font(.subheadline.weight(.medium))
+    }
+
+    private var stacked: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            periodText.fixedSize(horizontal: false, vertical: true)
+            ForEach(facts, id: \.self) { pill($0, stacked: true) }
+        }
+    }
+
+    private func pill(_ fact: String, stacked: Bool) -> some View {
+        Text(fact)
+            .font(.caption.weight(.medium))
+            .fixedSize(horizontal: false, vertical: stacked)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3)
+            .background(.quaternary.opacity(0.6),
+                        in: stacked ? AnyShape(RoundedRectangle(cornerRadius: 8, style: .continuous)) : AnyShape(Capsule()))
     }
 }
 
@@ -247,8 +350,9 @@ struct ActivityChart: View {
     var body: some View {
         Chart(report.activity, id: \.start) { bucket in
             BarMark(
-                x: .value("When", bucket.start, unit: report.range.slice),
-                y: .value("Scrobbles", bucket.plays)
+                x: .value("When", bucket.start, unit: report.range.slice, calendar: .reports),
+                y: .value("Scrobbles", bucket.plays),
+                width: barWidth
             )
             .foregroundStyle(Color.accentColor.gradient)
             .cornerRadius(3)
@@ -268,22 +372,32 @@ struct ActivityChart: View {
     }
 
     private var axisValues: AxisMarkValues {
-        switch report.range {
-        case .day: .stride(by: .hour, count: 6)
-        case .week: .stride(by: .day)
-        case .month: .stride(by: .day, count: 7)
-        case .year: .stride(by: .month)
-        case .allTime: .automatic(desiredCount: 6)
+        let calendar = Calendar.reports
+        return switch report.range {
+        case .day: .stride(by: .hour, count: 6, calendar: calendar)
+        case .week: .stride(by: .day, calendar: calendar)
+        case .month: .stride(by: .day, count: 7, calendar: calendar)
+        case .year: .stride(by: .month, calendar: calendar)
+        // A label per year (every few years for a long history); automatic
+        // marks fall several to a year and all read the same year.
+        case .allTime: .stride(by: .year, count: max(1, Int((Double(report.activity.count) / 6).rounded(.up))),
+                               calendar: calendar)
         }
     }
 
+    /// A year or two of history would be one or two bars as wide as the chart.
+    private var barWidth: MarkDimension {
+        report.range == .allTime && report.activity.count < 3 ? .fixed(36) : .automatic
+    }
+
     private var axisFormat: Date.FormatStyle {
-        switch report.range {
-        case .day: .dateTime.hour()
-        case .week: .dateTime.weekday(.narrow)
-        case .month: .dateTime.day()
-        case .year: .dateTime.month(.narrow)
-        case .allTime: .dateTime.year()
+        let style = ChartsView.reportStyle
+        return switch report.range {
+        case .day: style.hour()
+        case .week: style.weekday(.narrow)
+        case .month: style.day()
+        case .year: style.month(.narrow)
+        case .allTime: style.year()
         }
     }
 }

@@ -69,6 +69,71 @@ final class RecentPlaysSyncTests: XCTestCase {
         XCTAssertEqual(outcome, .init(found: 1, stored: 0))
     }
 
+    // The song playing right now is already in Recently Played, and one
+    // skipped after 15 seconds is too; the live tracker has them.
+    func testSkipsPlaysTheCallerSawLive() async throws {
+        let feed = Feed()
+        feed.tracks = ["Old"]
+        let queue = makeQueue()
+        let poller = RecentPlaysPoller(pages: 1, defaults: defaults, fetchPage: { _ in feed.page() }, fetchDated: { [] })
+        let sync = RecentPlaysSync(poller: poller, queue: queue, listenbrainz: ListenBrainzClient(transport: StubTransport()))
+        _ = try await sync.run(listenbrainzUser: nil, checkListenBrainz: false, now: now)
+
+        feed.tracks = ["Words", "Skipped", "Sunflower", "Old"]
+        let playing = Scrobble(artist: "Low", track: "Words", durationSec: 200, listenedAt: now + 550)
+        let skipped = Scrobble(artist: "Low", track: "Skipped", durationSec: 200, listenedAt: now + 530)
+        let outcome = try await sync.run(listenbrainzUser: nil, checkListenBrainz: false,
+                                         skipping: [playing, skipped], now: now + 600)
+
+        XCTAssertEqual(outcome, .init(found: 3, stored: 1))
+        XCTAssertEqual(queue.scrobbles(from: .distantPast, to: .distantFuture).map(\.track), ["Sunflower"])
+    }
+
+    // A play caught live and then deleted is still in Recently Played; the
+    // next check must not store it again.
+    func testDeletedPlaysAreNotStoredAgain() async throws {
+        let feed = Feed()
+        feed.tracks = ["Old"]
+        let queue = makeQueue()
+        let poller = RecentPlaysPoller(pages: 1, defaults: defaults, fetchPage: { _ in feed.page() }, fetchDated: { [] })
+        let sync = RecentPlaysSync(poller: poller, queue: queue, listenbrainz: ListenBrainzClient(transport: StubTransport()))
+        _ = try await sync.run(listenbrainzUser: nil, checkListenBrainz: false, now: now)
+
+        let record = try await queue.enqueue(Scrobble(artist: "Low", track: "Words", durationSec: 200, listenedAt: now + 30),
+                                             source: .foreground, now: now + 30)
+        queue.delete(record, now: now + 300)
+        feed.tracks = ["Words", "Old"]
+        let outcome = try await sync.run(listenbrainzUser: nil, checkListenBrainz: false,
+                                         skipping: queue.recentlyDeleted(now: now + 600), now: now + 600)
+
+        XCTAssertEqual(outcome, .init(found: 1, stored: 0))
+        XCTAssertTrue(queue.scrobbles(from: .distantPast, to: .distantFuture).isEmpty)
+    }
+
+    // A check cancelled once it has the list (the app's time ran out, or the
+    // Mac's check was turned off) stores nothing; the next check finds the plays.
+    func testCancelledCheckStoresNothingAndTheNextFindsThePlays() async throws {
+        let feed = Feed()
+        feed.tracks = ["Old"]
+        let queue = makeQueue()
+        let poller = RecentPlaysPoller(pages: 1, defaults: defaults, fetchPage: { _ in feed.page() }, fetchDated: { [] })
+        let sync = RecentPlaysSync(poller: poller, queue: queue, listenbrainz: ListenBrainzClient(transport: StubTransport()))
+        _ = try await sync.run(listenbrainzUser: nil, checkListenBrainz: false, now: now)
+
+        feed.tracks = ["Sunflower", "Old"]
+        let now = now
+        let cancelled = Task { @MainActor in
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try await sync.run(listenbrainzUser: nil, checkListenBrainz: false, now: now + 600)
+        }
+        _ = try? await cancelled.value
+        XCTAssertTrue(queue.scrobbles(from: .distantPast, to: .distantFuture).isEmpty)
+
+        let outcome = try await sync.run(listenbrainzUser: nil, checkListenBrainz: false, now: now + 700)
+        XCTAssertEqual(outcome.stored, 1)
+        XCTAssertEqual(queue.scrobbles(from: .distantPast, to: .distantFuture).map(\.track), ["Sunflower"])
+    }
+
     // A song this device found in an earlier check and sent is in
     // ListenBrainz too; that listen must not hide a later replay.
     func testOwnEarlierFindsInListenBrainzDontHideAReplay() {

@@ -1,11 +1,20 @@
+import Combine
 import SwiftData
 import SwiftUI
 
 /// This device's scrobbles a day at a time: a week strip to pick the day,
 /// then that day's plays, newest first. Earlier weeks are a tap away
 /// instead of at the bottom of one long list.
+///
+/// Rows show send badges for `\.connectedServices`; set it on this view
+/// or above.
 public struct ScrobbleBrowser<Header: View, Actions: View>: View {
     @State private var day = Calendar.current.startOfDay(for: Date())
+    /// Today as of the last check. It moves on at midnight, when the time
+    /// zone changes and when the app comes back, taking `day` with it when
+    /// today was showing.
+    @State private var today = Calendar.current.startOfDay(for: Date())
+    @Environment(\.scenePhase) private var scenePhase
     private let header: Header
     private let actions: (ScrobbleRecord) -> Actions
 
@@ -18,10 +27,13 @@ public struct ScrobbleBrowser<Header: View, Actions: View>: View {
 
     public var body: some View {
         let calendar = Calendar.current
-        let week = calendar.dateInterval(of: .weekOfYear, for: day) ?? DateInterval(start: day, duration: 7 * 86_400)
+        // `day` is a stored midnight; after a time-zone change it's no
+        // longer midnight here, so the day it falls on is what's shown.
+        let shown = calendar.startOfDay(for: day)
+        let week = calendar.dateInterval(of: .weekOfYear, for: shown) ?? DateInterval(start: shown, duration: 7 * 86_400)
         List {
             header
-            WeekSections(week: week, day: $day, actions: actions)
+            WeekSections(week: week, day: $day, today: today, actions: actions)
                 .id(week.start)
         }
         #if os(iOS)
@@ -29,6 +41,65 @@ public struct ScrobbleBrowser<Header: View, Actions: View>: View {
         #else
         .listStyle(.inset)
         #endif
+        .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged).receive(on: RunLoop.main)) { _ in
+            catchUpWithToday()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .NSSystemTimeZoneDidChange).receive(on: RunLoop.main)) { _ in
+            catchUpWithToday()
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { catchUpWithToday() }
+        }
+    }
+
+    private func catchUpWithToday() {
+        let now = Calendar.current.startOfDay(for: Date())
+        guard now != today else { return }
+        day = BrowserDays.day(day, afterTodayMovedFrom: today, to: now)
+        today = now
+    }
+}
+
+/// The day and week arithmetic behind the browser, apart from the views.
+enum BrowserDays {
+    /// Whether `week` holds `date`. Weeks are half-open: last week's
+    /// interval ends at the first moment of this one, which belongs to this
+    /// week only (`DateInterval.contains` counts it in both).
+    static func week(_ week: DateInterval, holds date: Date) -> Bool {
+        week.start <= date && date < week.end
+    }
+
+    /// "This Week", "Last Week", or its days, "Nov 22 – 28".
+    static func title(of week: DateInterval, today: Date, calendar: Calendar, locale: Locale = .current) -> String {
+        if self.week(week, holds: today) { return "This Week" }
+        if let lastWeek = calendar.date(byAdding: .weekOfYear, value: -1, to: today), self.week(week, holds: lastWeek) {
+            return "Last Week"
+        }
+        return DayLabel.days(week, calendar: calendar, locale: locale)
+    }
+
+    /// The day to show after moving `weeks` from `week`: the most recent
+    /// day there that isn't in the future, its last day or today.
+    static func day(moving weeks: Int, from week: DateInterval, today: Date, calendar: Calendar) -> Date? {
+        guard let target = calendar.date(byAdding: .weekOfYear, value: weeks, to: week.start),
+              let lastDay = DayLabel.week(containing: target, calendar: calendar).last else { return nil }
+        return min(lastDay, today)
+    }
+
+    /// The day to show once today has moved on: the new today when the old
+    /// one was showing, else the day that was picked.
+    static func day(_ day: Date, afterTodayMovedFrom oldToday: Date, to newToday: Date) -> Date {
+        day == oldToday ? newToday : min(day, newToday)
+    }
+
+    /// What an empty day says: "Nothing scrobbled yesterday.",
+    /// "Nothing scrobbled on Thursday."
+    static func emptyMessage(for day: Date, today: Date, calendar: Calendar, locale: Locale = .current) -> String {
+        switch DayLabel.daysBetween(day, today, calendar: calendar) {
+        case ...0: "Nothing scrobbled yet today. Play something in Apple Music."
+        case 1: "Nothing scrobbled yesterday."
+        default: "Nothing scrobbled on \(DayLabel.title(for: day, now: today, calendar: calendar, locale: locale))."
+        }
     }
 }
 
@@ -37,31 +108,33 @@ private struct WeekSections<Actions: View>: View {
     @Query private var records: [ScrobbleRecord]
     @Binding var day: Date
     let week: DateInterval
+    let today: Date
     let actions: (ScrobbleRecord) -> Actions
 
-    init(week: DateInterval, day: Binding<Date>, actions: @escaping (ScrobbleRecord) -> Actions) {
+    init(week: DateInterval, day: Binding<Date>, today: Date, actions: @escaping (ScrobbleRecord) -> Actions) {
         let start = week.start
         let end = week.end
         _records = Query(filter: #Predicate<ScrobbleRecord> { $0.listenedAt >= start && $0.listenedAt < end },
                          sort: \.listenedAt, order: .reverse)
         _day = day
         self.week = week
+        self.today = today
         self.actions = actions
     }
 
     var body: some View {
         let calendar = Calendar.current
         let byDay = Dictionary(grouping: records) { calendar.startOfDay(for: $0.listenedAt) }
-        let plays = byDay[day] ?? []
+        let shown = calendar.startOfDay(for: day)
+        let plays = byDay[shown] ?? []
 
         Section {
-            WeekStrip(week: week, counts: byDay.mapValues(\.count), day: $day)
+            WeekStrip(week: week, counts: byDay.mapValues(\.count), day: $day, today: today)
         }
 
         Section {
             if plays.isEmpty {
-                Text(calendar.isDateInToday(day) ? "Nothing scrobbled yet today. Play something in Apple Music."
-                     : "Nothing scrobbled on \(DayLabel.title(for: day)).")
+                Text(BrowserDays.emptyMessage(for: shown, today: today, calendar: calendar))
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .padding(.vertical, 6)
@@ -74,7 +147,7 @@ private struct WeekSections<Actions: View>: View {
             }
         } header: {
             HStack(alignment: .firstTextBaseline) {
-                Text(DayLabel.title(for: day))
+                Text(DayLabel.title(for: shown, now: today))
                     .font(.headline)
                     .foregroundStyle(.primary)
                 Spacer()
@@ -97,12 +170,13 @@ struct WeekStrip: View {
     let week: DateInterval
     let counts: [Date: Int]
     @Binding var day: Date
+    let today: Date
 
     var body: some View {
         let calendar = Calendar.current
-        let today = calendar.startOfDay(for: Date())
+        let shown = calendar.startOfDay(for: day)
         let days = DayLabel.week(containing: week.start, calendar: calendar)
-        let isThisWeek = week.contains(today)
+        let isThisWeek = BrowserDays.week(week, holds: today)
         let most = max(1, counts.values.max() ?? 1)
 
         VStack(spacing: 12) {
@@ -113,7 +187,7 @@ struct WeekStrip: View {
                 .accessibilityLabel("Previous week")
                 Spacer()
                 VStack(spacing: 1) {
-                    Text(title(isThisWeek: isThisWeek, today: today)).font(.headline)
+                    Text(BrowserDays.title(of: week, today: today, calendar: calendar)).font(.headline)
                     let total = counts.values.reduce(0, +)
                     Text("\(total) \(total == 1 ? "scrobble" : "scrobbles")")
                         .font(.caption.monospacedDigit())
@@ -135,7 +209,7 @@ struct WeekStrip: View {
             HStack(spacing: 0) {
                 ForEach(days, id: \.self) { date in
                     DayCell(date: date, plays: counts[date] ?? 0, most: most,
-                            isSelected: date == day, isToday: date == today, isFuture: date > today) {
+                            isSelected: date == shown, isToday: date == today, isFuture: date > today) {
                         day = date
                     }
                     .frame(maxWidth: .infinity)
@@ -155,23 +229,12 @@ struct WeekStrip: View {
         .animation(.smooth, value: day)
     }
 
-    private func title(isThisWeek: Bool, today: Date) -> String {
-        if isThisWeek { return "This Week" }
-        let calendar = Calendar.current
-        if let lastWeek = calendar.date(byAdding: .weekOfYear, value: -1, to: today), week.contains(lastWeek) {
-            return "Last Week"
-        }
-        return DayLabel.days(week)
-    }
-
     /// Shows the most recent day of the week before or after that isn't in
     /// the future: its last day, or today in this week.
     private func move(by weeks: Int) {
-        let calendar = Calendar.current
-        let today = calendar.startOfDay(for: Date())
-        guard let target = calendar.date(byAdding: .weekOfYear, value: weeks, to: week.start),
-              let lastDay = DayLabel.week(containing: target, calendar: calendar).last else { return }
-        day = min(lastDay, today)
+        if let target = BrowserDays.day(moving: weeks, from: week, today: today, calendar: .current) {
+            day = target
+        }
     }
 }
 

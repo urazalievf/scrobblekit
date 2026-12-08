@@ -71,6 +71,7 @@ struct MenuView: View {
                     ScrobbleRowView(record: record, artworkSize: 30)
                         .transition(.move(edge: .top).combined(with: .opacity))
                 }
+                .environment(\.connectedServices, controller.connectedServices)
             }
         }
         .padding(.horizontal, 14)

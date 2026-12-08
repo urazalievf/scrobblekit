@@ -109,6 +109,41 @@ final class MCPServerTests: XCTestCase {
         XCTAssertEqual((garbage["error"] as? [String: Any])?["code"] as? Int, -32700)
     }
 
+    func testTopListsNameEveryResultAskedFor() async throws {
+        let artists = (1...7).map { #"{"artist_name":"A\#($0)","listen_count":\#(20 - $0)}"# }.joined(separator: ",")
+        let stub = Stub((200, #"{"payload":{"artists":[\#(artists)]}}"#))
+        let reply = try await call(server(stub), #"{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"top_artists","arguments":{"range":"all_time","count":7}}}"#)
+        XCTAssertEqual(text(reply), "Your top artists of all time: A1 (19 plays), A2 (18), A3 (17), A4 (16), A5 (15), A6 (14) and A7 (13).")
+    }
+
+    func testUnknownUserAndOtherFailuresReadAsSentences() async throws {
+        let missing = Stub((404, #"{"code":404,"error":"Cannot find user: nobody"}"#))
+        let reply = try await call(server(user: "nobody", missing), #"{"jsonrpc":"2.0","id":12,"method":"tools/call","params":{"name":"listen_count"}}"#)
+        XCTAssertEqual(text(reply), "No ListenBrainz user named nobody.")
+        XCTAssertEqual((reply["result"] as? [String: Any])?["isError"] as? Bool, true)
+
+        let down = Stub((503, ""))
+        let failed = try await call(server(down), #"{"jsonrpc":"2.0","id":13,"method":"tools/call","params":{"name":"listen_count"}}"#)
+        XCTAssertEqual(text(failed), "ListenBrainz answered with HTTP 503. Try again later.")
+    }
+
+    func testBatchesGetOneReplyPerRequest() async throws {
+        let server = server()
+        let line = await server.handle(#"[{"jsonrpc":"2.0","id":1,"method":"ping"},{"jsonrpc":"2.0","method":"notifications/initialized"},{"jsonrpc":"2.0","id":2,"method":"nope"}]"#)
+        let replies = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(try XCTUnwrap(line).utf8)) as? [[String: Any]])
+        XCTAssertEqual(replies.count, 2, "the notification gets no reply")
+        XCTAssertEqual(replies[0]["id"] as? Int, 1)
+        XCTAssertNotNil(replies[0]["result"])
+        XCTAssertEqual((replies[1]["error"] as? [String: Any])?["code"] as? Int, -32601)
+
+        let empty = try await call(server, "[]")
+        XCTAssertEqual((empty["error"] as? [String: Any])?["code"] as? Int, -32600)
+        let notifications = await server.handle(#"[{"jsonrpc":"2.0","method":"notifications/initialized"}]"#)
+        XCTAssertNil(notifications)
+        let scalar = try await call(server, "42")
+        XCTAssertEqual((scalar["error"] as? [String: Any])?["code"] as? Int, -32600, "valid JSON, but not a request")
+    }
+
     func testConfigurationFromEnvironmentOrArguments() {
         XCTAssertEqual(MCPServer.Configuration.fromEnvironment(["LISTENBRAINZ_USER": "rob"], arguments: []).listenbrainzUser, "rob")
         XCTAssertEqual(MCPServer.Configuration.fromEnvironment([:], arguments: ["x", "--user", "ann"]).listenbrainzUser, "ann")

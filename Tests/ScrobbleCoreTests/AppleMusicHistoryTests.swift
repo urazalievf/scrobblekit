@@ -20,6 +20,7 @@ final class AppleMusicHistoryTests: XCTestCase {
         """#
         let page = try AppleMusicHistory.parsePage(Data(json.utf8))
         XCTAssertTrue(page.hasMore)
+        XCTAssertEqual(page.listedIDs, ["1440818839", "i.abc", "gone", "bare"])
         XCTAssertEqual(page.items, [
             RecentPlay(id: "1440818839", artist: "Radiohead", title: "Reckoner", album: "In Rainbows",
                        durationSec: 290, lastPlayedDate: nil),
@@ -64,9 +65,10 @@ final class RecentPlaysPollerTests: XCTestCase {
         defaults = MemoryDefaults()
     }
 
-    private func page(_ ids: [String], more: Bool) -> Data {
+    private func page(_ ids: [String], more: Bool, unnamed: Set<String> = []) -> Data {
         let items = ids.map {
-            #"{"id":"\#($0)","type":"songs","attributes":{"name":"Song \#($0)","artistName":"Artist","durationInMillis":200000}}"#
+            let name = unnamed.contains($0) ? "" : "Song \($0)"
+            return #"{"id":"\#($0)","type":"songs","attributes":{"name":"\#(name)","artistName":"Artist","durationInMillis":200000}}"#
         }.joined(separator: ",")
         return Data(#"{\#(more ? #""next":"/next","# : "")"data":[\#(items)]}"#.utf8)
     }
@@ -144,5 +146,102 @@ final class RecentPlaysPollerTests: XCTestCase {
         defaults.set(["old": 0.0], forKey: RecentPlaysPoller.legacyStateKey)
         _ = try await poller(Pages([page(["a"], more: false)])).poll(now: now)
         XCTAssertNil(defaults.object(forKey: RecentPlaysPoller.legacyStateKey))
+    }
+
+    // An empty answer would otherwise wipe what was seen, and the next
+    // normal list would be all new plays.
+    func testAnEmptyListIsAFailedCheck() async throws {
+        let pages = Pages([page(["a", "b"], more: true), page(["c", "d"], more: false)])
+        let poller = poller(pages)
+        _ = try await poller.poll(now: now)
+
+        pages.pages = [page([], more: false)]
+        do {
+            _ = try await poller.poll(now: now + 180)
+            XCTFail("expected an empty list to fail the check")
+        } catch {}
+        XCTAssertEqual(poller.lastCheck, now)
+
+        pages.pages = [page(["a", "b"], more: true), page(["c", "d"], more: false)]
+        let next = try await poller.poll(now: now + 360)
+        XCTAssertTrue(next.plays.isEmpty)
+        XCTAssertEqual(next.previousCheck, now)
+    }
+
+    // A page without `next`, twice, then the full list again.
+    func testTracksLeftOutOfAShortListAreNotNewWhenTheyReturn() async throws {
+        let pages = Pages([page(["a", "b"], more: true), page(["c", "d"], more: false)])
+        let poller = poller(pages)
+        _ = try await poller.poll(now: now)
+
+        pages.pages = [page(["n", "a"], more: false)]
+        let short = try await poller.poll(now: now + 180)
+        XCTAssertEqual(short.plays.map(\.scrobble.track), ["Song n"])
+        let shortAgain = try await poller.poll(now: now + 360)
+        XCTAssertTrue(shortAgain.plays.isEmpty)
+
+        pages.pages = [page(["n", "a"], more: true), page(["b", "c"], more: false)]
+        let full = try await poller.poll(now: now + 540)
+        XCTAssertTrue(full.plays.isEmpty)
+    }
+
+    func testATrackListedWithoutANameIsStillThere() async throws {
+        let pages = Pages([page(["a", "b"], more: false)])
+        let poller = poller(pages, count: 1)
+        _ = try await poller.poll(now: now)
+
+        pages.pages = [page(["n", "a", "b"], more: false, unnamed: ["b"])]
+        let unnamed = try await poller.poll(now: now + 180)
+        XCTAssertEqual(unnamed.plays.map(\.scrobble.track), ["Song n"])
+        pages.pages = [page(["n", "a", "b"], more: false)]
+        let named = try await poller.poll(now: now + 360)
+        XCTAssertTrue(named.plays.isEmpty)
+    }
+
+    // A check the app doesn't finish (killed while looking up ListenBrainz)
+    // is redone: what was seen is saved only once the plays are stored.
+    func testWhatWasSeenIsSavedOnlyAfterThePlaysAreStored() async throws {
+        let pages = Pages([page(["b"], more: false)])
+        let poller = poller(pages, count: 1)
+        _ = try await poller.poll(now: now)
+
+        pages.pages = [page(["a", "b"], more: false)]
+        var checkDuringStore: Date?
+        let result = try await poller.poll(now: now + 180) { _ in
+            checkDuringStore = poller.lastCheck
+            return []
+        }
+        XCTAssertEqual(result.plays.map(\.scrobble.track), ["Song a"])
+        XCTAssertEqual(checkDuringStore, now)
+        XCTAssertEqual(poller.lastCheck, now + 180)
+        let next = try await poller.poll(now: now + 360)
+        XCTAssertTrue(next.plays.isEmpty)
+    }
+
+    func testPlaysThatCouldNotBeStoredAreFoundAgain() async throws {
+        let pages = Pages([page(["b"], more: false)])
+        let poller = poller(pages, count: 1)
+        _ = try await poller.poll(now: now)
+
+        pages.pages = [page(["a", "b"], more: false)]
+        _ = try await poller.poll(now: now + 180) { $0.plays }
+        let again = try await poller.poll(now: now + 360)
+        XCTAssertEqual(again.plays.map(\.scrobble.track), ["Song a"])
+        XCTAssertEqual(again.previousCheck, now + 180)
+    }
+
+    func testACheckWhileAnotherRunsFindsNothing() async throws {
+        let pages = Pages([page(["b"], more: false)])
+        let poller = poller(pages, count: 1)
+        _ = try await poller.poll(now: now)
+
+        pages.pages = [page(["a", "b"], more: false)]
+        var inner: RecentPlaysPoller.Result?
+        let outer = try await poller.poll(now: now + 180) { _ in
+            inner = try? await poller.poll(now: now + 181)
+            return []
+        }
+        XCTAssertEqual(outer.plays.count, 1)
+        XCTAssertEqual(inner?.plays, [])
     }
 }

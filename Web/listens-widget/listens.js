@@ -1,8 +1,9 @@
 // Recent ListenBrainz listens for any element with class "lb-widget".
 // Data: /1/user/<user>/listens?count=10 and /1/user/<user>/playing-now.
-// A fresh result is reused for 60 s (sessionStorage). If ListenBrainz can't be
-// reached, the last good result is shown from localStorage. The widget
-// refreshes every 60 s while the tab is visible.
+// A fresh result is reused for 60 s (sessionStorage) when the page loads or
+// comes back into view. If ListenBrainz can't be reached, the last good
+// listens are shown from localStorage. The widget refreshes every 60 s while
+// the tab is visible, always from ListenBrainz.
 (() => {
   'use strict';
 
@@ -34,30 +35,35 @@
     return response.json();
   }
 
-  async function load(user) {
+  // `useCache` is off for the 60 s timer: the cached result is stamped when
+  // its fetch finished, so at the next tick it's a little under 60 s old and
+  // would be reused, leaving "Playing now" a minute behind.
+  async function load(user, useCache) {
     const key = `lb-widget:${user}`;
-    const fresh = readStore(sessionStorage, key);
+    const fresh = useCache ? readStore(sessionStorage, key) : null;
     if (fresh && Date.now() - fresh.at < CACHE_MS) return { ...fresh, offline: false };
 
-    try {
-      const base = API + encodeURIComponent(user);
-      const [listens, playing] = await Promise.all([
-        fetchJSON(`${base}/listens?count=10`),
-        fetchJSON(`${base}/playing-now`),
-      ]);
+    const base = API + encodeURIComponent(user);
+    // Each request on its own: a failed /playing-now shouldn't throw away
+    // good listens.
+    const [listens, playing] = await Promise.allSettled([
+      fetchJSON(`${base}/listens?count=10`),
+      fetchJSON(`${base}/playing-now`),
+    ]);
+    if (listens.status === 'fulfilled') {
       const entry = {
         at: Date.now(),
-        listens: listens?.payload?.listens ?? [],
-        playing: playing?.payload?.listens?.[0] ?? null,
+        listens: listens.value?.payload?.listens ?? [],
+        playing: playing.status === 'fulfilled' ? playing.value?.payload?.listens?.[0] ?? null : null,
       };
       writeStore(sessionStorage, key, entry);
       writeStore(localStorage, key, entry);
       return { ...entry, offline: false };
-    } catch (error) {
-      const saved = readStore(localStorage, key);
-      if (saved) return { ...saved, offline: true };
-      throw error;
     }
+    // Saved listens are history: whatever was playing then isn't now.
+    const saved = readStore(localStorage, key);
+    if (saved) return { ...saved, playing: null, offline: true };
+    throw listens.reason;
   }
 
   // Cover art comes from the Cover Art Archive when the listen is mapped to
@@ -145,21 +151,32 @@
       children.push(el('p', 'lb-widget__status', 'No listens yet.'));
     }
     if (data.offline) {
-      const when = new Date(data.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
-      children.push(el('p', 'lb-widget__note', `ListenBrainz is unreachable. Showing listens saved at ${when}.`));
+      children.push(el('p', 'lb-widget__note', `ListenBrainz is unreachable. Showing listens saved ${savedWhen(data.at)}.`));
     }
     root.replaceChildren(...children);
+  }
+
+  // "at 3:12 PM" today, "on Dec 6, 3:12 PM" on another day.
+  function savedWhen(at) {
+    const saved = new Date(at);
+    const time = { hour: 'numeric', minute: '2-digit' };
+    if (saved.toDateString() === new Date().toDateString()) {
+      return `at ${saved.toLocaleTimeString([], time)}`;
+    }
+    const sameYear = saved.getFullYear() === new Date().getFullYear();
+    const date = { month: 'short', day: 'numeric', ...(sameYear ? {} : { year: 'numeric' }) };
+    return `on ${saved.toLocaleString([], { ...date, ...time })}`;
   }
 
   function mount(root) {
     const user = root.dataset.user || DEFAULT_USER;
     let busy = false;
 
-    async function refresh() {
+    async function refresh(useCache) {
       if (busy) return;
       busy = true;
       try {
-        render(root, user, await load(user));
+        render(root, user, await load(user, useCache));
       } catch {
         root.replaceChildren(el('p', 'lb-widget__status', 'Couldn’t load listens right now.'));
       } finally {
@@ -167,12 +184,12 @@
       }
     }
 
-    refresh();
+    refresh(true);
     setInterval(() => {
-      if (document.visibilityState === 'visible') refresh();
+      if (document.visibilityState === 'visible') refresh(false);
     }, REFRESH_MS);
     document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'visible') refresh();
+      if (document.visibilityState === 'visible') refresh(true);
     });
   }
 

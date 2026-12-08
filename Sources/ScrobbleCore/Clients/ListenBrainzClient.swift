@@ -45,6 +45,22 @@ extension ListenBrainzError: LocalizedError {
     }
 }
 
+/// One of ListenBrainz's statistics and the time it was counted over.
+public struct Statistic<Item: Sendable>: Sendable {
+    public var items: [Item]
+    /// ListenBrainz's `from_ts` to `to_ts`, in UTC; nil when it didn't say
+    /// (or hasn't computed the statistic yet). `to_ts` can be the first
+    /// moment after the period rather than its last.
+    public var covers: DateInterval?
+
+    public init(items: [Item], covers: DateInterval?) {
+        self.items = items
+        self.covers = covers
+    }
+}
+
+extension Statistic: Equatable where Item: Equatable {}
+
 /// ListenBrainz API client for submitting listens and validating user tokens.
 ///
 /// The client doesn't sleep and retry on 429. It throws `rateLimited` with the
@@ -127,8 +143,11 @@ public struct ListenBrainzClient: Sendable {
         return userName
     }
 
-    /// GET /1/user/{user}/listens: up to 100 of the user's listens at or after
-    /// `since`, newest first. Public; no token needed.
+    /// GET /1/user/{user}/listens?min_ts=: up to 100 of the user's listens
+    /// strictly after `since` (`min_ts` is exclusive). When more than 100
+    /// follow, ListenBrainz returns the 100 just after `since`, not the
+    /// latest ones; they come newest first. Public; no token needed. For a
+    /// span of time, use `listens(user:from:to:limit:)`.
     public func listens(user: String, since: Date) async throws -> [Scrobble] {
         try await listensPage(user: user, query: "min_ts=\(Int(since.timeIntervalSince1970))&count=100")
     }
@@ -150,53 +169,82 @@ public struct ListenBrainzClient: Sendable {
     /// The user's listens with `from <= listened_at <= to`, newest first, at
     /// most `limit`. Public; no token needed. Pages backwards with `max_ts`.
     public func listens(user: String, from: Date, to: Date, limit: Int = maxListensPerGet) async throws -> [Scrobble] {
+        try await listens(user: user, from: from, to: to, limit: limit, pageSize: Self.maxListensPerGet)
+    }
+
+    func listens(user: String, from: Date, to: Date, limit: Int, pageSize: Int) async throws -> [Scrobble] {
         var result: [Scrobble] = []
         var maxTs = Int(to.timeIntervalSince1970) + 1
+        // `max_ts` is exclusive and timestamps are whole seconds, so the next
+        // page asks again for the oldest listen's second and skips the
+        // listens from it that it already has. Asking only for earlier
+        // seconds would lose another listen from that second that the page
+        // cut off.
+        var boundary: [Scrobble] = []
         while result.count < limit {
-            let count = min(Self.maxListensPerGet, limit - result.count)
+            let count = min(pageSize, limit - result.count + boundary.count)
             let page = try await listensPage(user: user, query: "max_ts=\(maxTs)&count=\(count)")
-            result += page.filter { $0.listenedAt >= from }.prefix(limit - result.count)
+            let fresh = page.filter { $0.listenedAt >= from && !boundary.contains($0) }
+            result += fresh.prefix(limit - result.count)
             guard page.count == count, let oldest = page.last, oldest.listenedAt >= from else { break }
-            let next = Int(oldest.listenedAt.timeIntervalSince1970)
-            guard next < maxTs else { break }
-            maxTs = next
+            let second = Int(oldest.listenedAt.timeIntervalSince1970)
+            // A whole page from one second can't be paged past.
+            guard second + 1 < maxTs else { break }
+            boundary = page.filter { Int($0.listenedAt.timeIntervalSince1970) == second }
+            maxTs = second + 1
         }
         return result
+    }
+
+    /// GET /1/user/{user}/listens?count=1: when the user's first listen was,
+    /// from the payload's `oldest_listen_ts`; nil for an account without
+    /// listens. Public; no token needed.
+    public func oldestListen(user: String) async throws -> Date? {
+        let data = try await get("user/\(user.percentEncodedUnreserved)/listens?count=1")
+        guard let response = try? JSONDecoder().decode(ListensResponse.self, from: data) else {
+            throw ListenBrainzError.unexpectedResponse
+        }
+        guard let oldest = response.payload.oldestListenTs, oldest > 0 else { return nil }
+        return Date(timeIntervalSince1970: oldest)
     }
 
     /// GET /1/stats/user/{user}/artists. Empty when ListenBrainz hasn't
     /// computed the statistics yet (204). Statistics update about once a day.
     public func topArtists(user: String, range: StatsRange, count: Int = 5) async throws -> [ArtistCount] {
-        let data = try await get("stats/user/\(user.percentEncodedUnreserved)/artists?range=\(range.rawValue)&count=\(count)")
-        guard !data.isEmpty else { return [] }
-        guard let response = try? JSONDecoder().decode(ArtistStatsResponse.self, from: data) else {
-            throw ListenBrainzError.unexpectedResponse
+        try await topArtistsStatistic(user: user, range: range, count: count).items
+    }
+
+    /// `topArtists` with the time ListenBrainz counted them over.
+    public func topArtistsStatistic(user: String, range: StatsRange, count: Int = 5) async throws -> Statistic<ArtistCount> {
+        try await statistic("artists?range=\(range.rawValue)&count=\(count)", user: user, as: ArtistStatsResponse.self) {
+            $0.payload.artists.map { ArtistCount(name: $0.artistName, listens: $0.listenCount) }
         }
-        return response.payload.artists.map { ArtistCount(name: $0.artistName, listens: $0.listenCount) }
     }
 
     /// GET /1/stats/user/{user}/recordings. Empty when not computed yet (204).
     public func topTracks(user: String, range: StatsRange, count: Int = 5) async throws -> [TrackCount] {
-        let data = try await get("stats/user/\(user.percentEncodedUnreserved)/recordings?range=\(range.rawValue)&count=\(count)")
-        guard !data.isEmpty else { return [] }
-        guard let response = try? JSONDecoder().decode(RecordingStatsResponse.self, from: data) else {
-            throw ListenBrainzError.unexpectedResponse
-        }
-        return response.payload.recordings.map {
-            TrackCount(track: $0.trackName, artist: $0.artistName, listens: $0.listenCount)
+        try await topTracksStatistic(user: user, range: range, count: count).items
+    }
+
+    /// `topTracks` with the time ListenBrainz counted them over.
+    public func topTracksStatistic(user: String, range: StatsRange, count: Int = 5) async throws -> Statistic<TrackCount> {
+        try await statistic("recordings?range=\(range.rawValue)&count=\(count)", user: user, as: RecordingStatsResponse.self) {
+            $0.payload.recordings.map { TrackCount(track: $0.trackName, artist: $0.artistName, listens: $0.listenCount) }
         }
     }
 
     /// GET /1/stats/user/{user}/releases. Empty when not computed yet (204).
     public func topAlbums(user: String, range: StatsRange, count: Int = 5) async throws -> [AlbumCount] {
-        let data = try await get("stats/user/\(user.percentEncodedUnreserved)/releases?range=\(range.rawValue)&count=\(count)")
-        guard !data.isEmpty else { return [] }
-        guard let response = try? JSONDecoder().decode(ReleaseStatsResponse.self, from: data) else {
-            throw ListenBrainzError.unexpectedResponse
-        }
-        return response.payload.releases.map {
-            AlbumCount(album: $0.releaseName, artist: $0.artistName, listens: $0.listenCount,
-                       releaseMBID: $0.caaReleaseMBID ?? $0.releaseMBID)
+        try await topAlbumsStatistic(user: user, range: range, count: count).items
+    }
+
+    /// `topAlbums` with the time ListenBrainz counted them over.
+    public func topAlbumsStatistic(user: String, range: StatsRange, count: Int = 5) async throws -> Statistic<AlbumCount> {
+        try await statistic("releases?range=\(range.rawValue)&count=\(count)", user: user, as: ReleaseStatsResponse.self) {
+            $0.payload.releases.map {
+                AlbumCount(album: $0.releaseName, artist: $0.artistName, listens: $0.listenCount,
+                           releaseMBID: $0.caaReleaseMBID ?? $0.releaseMBID)
+            }
         }
     }
 
@@ -205,14 +253,31 @@ public struct ListenBrainzClient: Sendable {
     /// returns the period before, for comparison; callers keep what they
     /// need. Empty when not computed yet (204).
     public func listeningActivity(user: String, range: StatsRange) async throws -> [ActivityBucket] {
-        let data = try await get("stats/user/\(user.percentEncodedUnreserved)/listening-activity?range=\(range.rawValue)")
-        guard !data.isEmpty else { return [] }
-        guard let response = try? JSONDecoder().decode(ActivityStatsResponse.self, from: data) else {
+        try await listeningActivityStatistic(user: user, range: range).items
+    }
+
+    /// `listeningActivity` with the time it covers (the period before included).
+    public func listeningActivityStatistic(user: String, range: StatsRange) async throws -> Statistic<ActivityBucket> {
+        try await statistic("listening-activity?range=\(range.rawValue)", user: user, as: ActivityStatsResponse.self) {
+            $0.payload.listeningActivity.map {
+                ActivityBucket(start: Date(timeIntervalSince1970: TimeInterval($0.fromTs)), plays: $0.listenCount)
+            }
+        }
+    }
+
+    private func statistic<Response: StatsPayload, Item>(
+        _ endpoint: String, user: String, as type: Response.Type, items: (Response) -> [Item]
+    ) async throws -> Statistic<Item> {
+        let data = try await get("stats/user/\(user.percentEncodedUnreserved)/\(endpoint)")
+        guard !data.isEmpty else { return Statistic(items: [], covers: nil) }
+        guard let response = try? JSONDecoder().decode(Response.self, from: data) else {
             throw ListenBrainzError.unexpectedResponse
         }
-        return response.payload.listeningActivity.map {
-            ActivityBucket(start: Date(timeIntervalSince1970: TimeInterval($0.fromTs)), plays: $0.listenCount)
+        var covers: DateInterval?
+        if let from = response.fromTs, let to = response.toTs, to >= from {
+            covers = DateInterval(start: Date(timeIntervalSince1970: from), end: Date(timeIntervalSince1970: to))
         }
+        return Statistic(items: items(response), covers: covers)
     }
 
     /// GET /1/user/{user}/listen-count: every listen the account has.
@@ -367,6 +432,13 @@ private struct ValidateTokenResponse: Decodable {
 private struct ListensResponse: Decodable {
     struct Payload: Decodable {
         let listens: [Item]
+        /// The account's first listen; 0 or missing when it has none.
+        let oldestListenTs: Double?
+
+        enum CodingKeys: String, CodingKey {
+            case listens
+            case oldestListenTs = "oldest_listen_ts"
+        }
     }
 
     struct Item: Decodable {
@@ -422,9 +494,23 @@ private struct ListensResponse: Decodable {
     let payload: Payload
 }
 
-private struct ArtistStatsResponse: Decodable {
+/// A statistics response; ListenBrainz says in the payload which time it counted.
+private protocol StatsPayload: Decodable {
+    var fromTs: Double? { get }
+    var toTs: Double? { get }
+}
+
+private struct ArtistStatsResponse: StatsPayload {
     struct Payload: Decodable {
         let artists: [Artist]
+        let fromTs: Double?
+        let toTs: Double?
+
+        enum CodingKeys: String, CodingKey {
+            case artists
+            case fromTs = "from_ts"
+            case toTs = "to_ts"
+        }
     }
 
     struct Artist: Decodable {
@@ -438,11 +524,22 @@ private struct ArtistStatsResponse: Decodable {
     }
 
     let payload: Payload
+
+    var fromTs: Double? { payload.fromTs }
+    var toTs: Double? { payload.toTs }
 }
 
-private struct RecordingStatsResponse: Decodable {
+private struct RecordingStatsResponse: StatsPayload {
     struct Payload: Decodable {
         let recordings: [Recording]
+        let fromTs: Double?
+        let toTs: Double?
+
+        enum CodingKeys: String, CodingKey {
+            case recordings
+            case fromTs = "from_ts"
+            case toTs = "to_ts"
+        }
     }
 
     struct Recording: Decodable {
@@ -458,11 +555,22 @@ private struct RecordingStatsResponse: Decodable {
     }
 
     let payload: Payload
+
+    var fromTs: Double? { payload.fromTs }
+    var toTs: Double? { payload.toTs }
 }
 
-private struct ReleaseStatsResponse: Decodable {
+private struct ReleaseStatsResponse: StatsPayload {
     struct Payload: Decodable {
         let releases: [Release]
+        let fromTs: Double?
+        let toTs: Double?
+
+        enum CodingKeys: String, CodingKey {
+            case releases
+            case fromTs = "from_ts"
+            case toTs = "to_ts"
+        }
     }
 
     struct Release: Decodable {
@@ -482,14 +590,21 @@ private struct ReleaseStatsResponse: Decodable {
     }
 
     let payload: Payload
+
+    var fromTs: Double? { payload.fromTs }
+    var toTs: Double? { payload.toTs }
 }
 
-private struct ActivityStatsResponse: Decodable {
+private struct ActivityStatsResponse: StatsPayload {
     struct Payload: Decodable {
         let listeningActivity: [Bucket]
+        let fromTs: Double?
+        let toTs: Double?
 
         enum CodingKeys: String, CodingKey {
             case listeningActivity = "listening_activity"
+            case fromTs = "from_ts"
+            case toTs = "to_ts"
         }
     }
 
@@ -504,6 +619,9 @@ private struct ActivityStatsResponse: Decodable {
     }
 
     let payload: Payload
+
+    var fromTs: Double? { payload.fromTs }
+    var toTs: Double? { payload.toTs }
 }
 
 private struct ListenCountResponse: Decodable {

@@ -19,6 +19,11 @@ final class InMemoryKeychain: KeychainBackend, @unchecked Sendable {
     /// When set, every call returns this status and changes nothing.
     var forcedStatus: OSStatus?
 
+    /// Accounts whose calls fail with `errSecInteractionNotAllowed` while
+    /// other accounts keep working, to test a save or removal that fails
+    /// halfway.
+    var failingAccounts: Set<String> = []
+
     /// The attributes passed to the most recent successful `add`.
     private(set) var lastAddAttributes: [String: Any]?
 
@@ -34,6 +39,7 @@ final class InMemoryKeychain: KeychainBackend, @unchecked Sendable {
         guard let key = Self.key(attributes),
               let data = attributes[kSecValueData as String] as? Data
         else { return errSecParam }
+        if failingAccounts.contains(key.account) { return errSecInteractionNotAllowed }
         guard items[key] == nil else { return errSecDuplicateItem }
         items[key] = data
         lastAddAttributes = attributes
@@ -43,6 +49,7 @@ final class InMemoryKeychain: KeychainBackend, @unchecked Sendable {
     func copyMatching(_ query: [String: Any]) -> (status: OSStatus, result: AnyObject?) {
         if let forcedStatus { return (forcedStatus, nil) }
         guard let key = Self.key(query) else { return (errSecParam, nil) }
+        if failingAccounts.contains(key.account) { return (errSecInteractionNotAllowed, nil) }
         guard let data = items[key] else { return (errSecItemNotFound, nil) }
         let returnData = query[kSecReturnData as String] as? Bool == true
         return (errSecSuccess, returnData ? data as NSData : nil)
@@ -53,6 +60,7 @@ final class InMemoryKeychain: KeychainBackend, @unchecked Sendable {
         guard let key = Self.key(query),
               let data = attributes[kSecValueData as String] as? Data
         else { return errSecParam }
+        if failingAccounts.contains(key.account) { return errSecInteractionNotAllowed }
         guard items[key] != nil else { return errSecItemNotFound }
         items[key] = data
         return errSecSuccess
@@ -61,6 +69,7 @@ final class InMemoryKeychain: KeychainBackend, @unchecked Sendable {
     func delete(_ query: [String: Any]) -> OSStatus {
         if let forcedStatus { return forcedStatus }
         guard let key = Self.key(query) else { return errSecParam }
+        if failingAccounts.contains(key.account) { return errSecInteractionNotAllowed }
         return items.removeValue(forKey: key) == nil ? errSecItemNotFound : errSecSuccess
     }
 

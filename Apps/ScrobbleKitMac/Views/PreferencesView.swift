@@ -34,13 +34,45 @@ struct PreferencesView: View {
 
 private struct GeneralPane: View {
     @Environment(MenuBarController.self) private var controller
-    @State private var launchAtLogin = false
+    @Environment(\.openURL) private var openURL
+
+    /// Privacy & Security > Automation in System Settings.
+    private static let automationSettings = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Automation")!
 
     var body: some View {
         Form {
+            if !controller.musicAutomationAllowed {
+                Section {
+                    NoticeCard(
+                        symbol: "music.note", tint: .orange,
+                        title: "ScrobbleKit isn't allowed to control Music",
+                        message: "Allow it in System Settings → Privacy & Security → Automation. Until then, a song that's already playing when ScrobbleKit opens isn't scrobbled; songs started after that are."
+                    ) {
+                        Button("Open Automation Settings…") { openURL(Self.automationSettings) }
+                            .controlSize(.small)
+                    }
+                }
+            }
             Section {
-                Toggle("Open ScrobbleKit at login", isOn: $launchAtLogin)
-                    .onChange(of: launchAtLogin) { _, newValue in controller.launchesAtLogin = newValue }
+                // Bound to the status read back from the system, so showing
+                // the pane doesn't register again.
+                Toggle("Open ScrobbleKit at login", isOn: Binding(
+                    get: { controller.launchesAtLogin },
+                    set: { controller.setLaunchesAtLogin($0) }
+                ))
+                if controller.launchAtLoginNeedsApproval {
+                    HStack {
+                        Text("Switched off in System Settings → General → Login Items, so ScrobbleKit doesn't open at login yet. Turn it on there.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Button("Open Login Items…") { controller.openLoginItemsSettings() }
+                            .controlSize(.small)
+                    }
+                }
+                if let error = controller.launchAtLoginError {
+                    Text(error).font(.caption).foregroundStyle(.red)
+                }
             }
             OtherDevicesSection()
             Section("When a track counts") {
@@ -54,7 +86,16 @@ private struct GeneralPane: View {
             }
         }
         .formStyle(.grouped)
-        .onAppear { launchAtLogin = controller.launchesAtLogin }
+        .onAppear(perform: refresh)
+        // Back from System Settings: show what was changed there.
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            refresh()
+        }
+    }
+
+    private func refresh() {
+        controller.refreshLaunchAtLogin()
+        controller.recheckMusicAutomation()
     }
 
     static var version: String {
@@ -115,9 +156,9 @@ private struct ChartsPane: View {
 
     var body: some View {
         ChartsView(sourceLabel: controller.historySourceLabel, weekNote: controller.recapSentence,
-                   refreshID: controller.listenbrainzUser?.hashValue ?? 0) { range in
+                   refreshID: controller.chartsRefreshID) { range in
             try await controller.history.report(range)
         }
-        .task { await controller.refreshRecap() }
+        .task(id: controller.chartsRefreshID) { await controller.refreshRecap() }
     }
 }

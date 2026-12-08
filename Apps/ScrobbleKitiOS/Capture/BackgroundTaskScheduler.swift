@@ -1,8 +1,9 @@
 import BackgroundTasks
 import ScrobbleCore
 
-/// Two background tasks, both running Recently Played polling plus a queue
-/// flush. iOS decides when (and whether) they run:
+/// Two background tasks, both running `AppModel`'s background sync: send
+/// what's waiting, check Recently Played, send again. iOS decides when (and
+/// whether) they run:
 /// - `com.scrobblekit.refresh`: app refresh, asked for every 15 minutes at
 ///   the earliest. In practice it's often less frequent.
 /// - `com.scrobblekit.flush`: processing task with network, asked for
@@ -31,14 +32,18 @@ enum BackgroundTaskScheduler {
         submit(flush)
     }
 
+    /// Completes the task once, when the sync ends. A sync already under way
+    /// (the app was just on screen) is joined rather than skipped. When
+    /// iOS's time is up the sync is cancelled: it stops at its next step and
+    /// network calls end at once, so the task completes promptly.
     @MainActor
     private static func run(_ task: BGTask) {
         scheduleAll()
-        let work = Task { await AppModel.shared.sync() }
-        task.expirationHandler = { work.cancel() }
+        let sync = AppModel.shared.startSync()
+        task.expirationHandler = { sync.cancel() }
         Task {
-            _ = await work.value
-            task.setTaskCompleted(success: !work.isCancelled)
+            _ = await sync.value
+            task.setTaskCompleted(success: !sync.isCancelled)
         }
     }
 

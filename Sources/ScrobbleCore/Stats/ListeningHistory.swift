@@ -15,6 +15,12 @@ public struct ListeningHistory {
     private let client: ListenBrainzClient
     private let listenbrainzUser: String?
     private let localPlays: LocalPlays
+    /// Most plays a summary, a top list or a day, week or month chart counts.
+    /// A summary that reaches it says "at least".
+    var periodLimit = 10_000
+    /// Most of the newest ListenBrainz listens a year or all time counts
+    /// when the statistics aren't ready; fetching them all would take too long.
+    var sampleLimit = 5_000
 
     public init(client: ListenBrainzClient = ListenBrainzClient(), listenbrainzUser: String?,
                 localPlays: @escaping LocalPlays) {
@@ -39,69 +45,147 @@ public struct ListeningHistory {
     public func summary(ofDay day: Date, calendar: Calendar = .current) async throws -> ListeningSummary {
         let start = calendar.startOfDay(for: day)
         let end = calendar.date(byAdding: .day, value: 1, to: start)!.addingTimeInterval(-1)
-        return ListeningSummary.make(try await plays(from: start, to: end))
+        return try await counted(from: start, to: end)
     }
 
     /// The period so far, counted from the plays themselves (current to the
     /// minute, unlike ListenBrainz's daily statistics).
-    public func summary(of range: StatsRange, now: Date = Date(), calendar: Calendar = .current) async throws -> ListeningSummary {
+    public func summary(of range: StatsRange, now: Date = Date(), calendar: Calendar = .reports) async throws -> ListeningSummary {
         let start = range.start(containing: now, calendar: calendar) ?? .distantPast
-        return ListeningSummary.make(try await plays(from: start, to: now))
+        return try await counted(from: start, to: now)
+    }
+
+    /// Up to `periodLimit` plays, counted; `top` artists and tracks.
+    private func counted(from: Date, to: Date, top: Int = 5) async throws -> ListeningSummary {
+        let plays = try await plays(from: from, to: to, limit: periodLimit)
+        var summary = ListeningSummary.make(plays, limit: top)
+        summary.reachedLimit = plays.count >= periodLimit
+        return summary
     }
 
     /// A chart of the period containing `now`. A day, week or month is
     /// counted from the plays, current to the minute. A year or all time
     /// comes from ListenBrainz's statistics when it's connected (fetching
     /// every play would take too long), and is counted from the plays when
-    /// the statistics aren't ready or without ListenBrainz.
-    public func report(_ range: ReportRange, now: Date = Date(), calendar: Calendar = .current) async throws -> ListeningReport {
-        if let listenbrainzUser, let stats = range.statsRange, range == .year || range == .allTime {
-            async let artists = client.topArtists(user: listenbrainzUser, range: stats, count: 5)
-            async let albums = client.topAlbums(user: listenbrainzUser, range: stats, count: 5)
-            async let tracks = client.topTracks(user: listenbrainzUser, range: stats, count: 5)
-            async let activity = client.listeningActivity(user: listenbrainzUser, range: stats)
-            let total = range == .allTime ? try await client.listenCount(user: listenbrainzUser) : nil
-            let report = ListeningReport.fromStatistics(
-                range, now: now, calendar: calendar, activity: try await activity, plays: total,
-                topArtists: try await artists, topAlbums: try await albums, topTracks: try await tracks
-            )
-            if report.activity.contains(where: { $0.plays > 0 }) || !report.topArtists.isEmpty { return report }
+    /// the statistics aren't ready or are for another period, or without
+    /// ListenBrainz.
+    public func report(_ range: ReportRange, now: Date = Date(), calendar: Calendar = .reports) async throws -> ListeningReport {
+        if let listenbrainzUser, let stats = range.statsRange, range == .year || range == .allTime,
+           let report = try await statisticsReport(range, stats, user: listenbrainzUser, now: now, calendar: calendar) {
+            return report
         }
         let start = range.interval(containing: now, calendar: calendar)?.start ?? .distantPast
-        let limit = listenbrainzUser == nil ? Int.max : 5000
-        return ListeningReport.make(range, plays: try await plays(from: start, to: now, limit: limit),
-                                    now: now, calendar: calendar)
+        guard let listenbrainzUser else {
+            return ListeningReport.make(range, plays: try await plays(from: start, to: now, limit: .max),
+                                        now: now, calendar: calendar)
+        }
+        let limit = range == .year || range == .allTime ? sampleLimit : periodLimit
+        let plays = try await plays(from: start, to: now, limit: limit)
+        guard plays.count >= limit else {
+            return ListeningReport.make(range, plays: plays, now: now, calendar: calendar)
+        }
+        // Only the newest plays were counted. For all time, the account's
+        // total and first listen are known anyway.
+        var total: Int?
+        var firstListen: Date?
+        if range == .allTime {
+            async let count = try? client.listenCount(user: listenbrainzUser)
+            async let first = try? client.oldestListen(user: listenbrainzUser)
+            total = await count
+            firstListen = await first ?? nil
+        }
+        var report = ListeningReport.make(range, plays: plays, now: now, calendar: calendar, firstPlay: firstListen)
+        report.sampleSize = plays.count
+        if let total, total > report.plays { report.plays = total }
+        return report
+    }
+
+    /// ListenBrainz's statistics as a chart; nil when they aren't ready or
+    /// are for another period (around midnight on the first day of one).
+    private func statisticsReport(_ range: ReportRange, _ stats: StatsRange, user: String,
+                                  now: Date, calendar: Calendar) async throws -> ListeningReport? {
+        async let artists = client.topArtistsStatistic(user: user, range: stats, count: 5)
+        async let albums = client.topAlbumsStatistic(user: user, range: stats, count: 5)
+        async let tracks = client.topTracksStatistic(user: user, range: stats, count: 5)
+        async let activity = client.listeningActivityStatistic(user: user, range: stats)
+        async let total = listenCount(user, if: range == .allTime)
+        async let firstListen = oldestListen(user, if: range == .allTime)
+        let topArtists = try await artists, topAlbums = try await albums, topTracks = try await tracks
+        let buckets = try await activity
+        let covers = [topArtists.covers, topAlbums.covers, topTracks.covers, buckets.covers]
+        guard covers.allSatisfy({ stats.matches($0, now: now, calendar: calendar) }) else { return nil }
+        let report = ListeningReport.fromStatistics(
+            range, now: now, calendar: calendar, activity: buckets.items, plays: try await total,
+            topArtists: topArtists.items, topAlbums: topAlbums.items, topTracks: topTracks.items,
+            firstPlay: await firstListen
+        )
+        // Without any plays in the period, top lists would be another
+        // period's (or the statistics are half computed).
+        return report.activity.contains { $0.plays > 0 } ? report : nil
+    }
+
+    private func listenCount(_ user: String, if wanted: Bool) async throws -> Int? {
+        wanted ? try await client.listenCount(user: user) : nil
+    }
+
+    private func oldestListen(_ user: String, if wanted: Bool) async -> Date? {
+        guard wanted else { return nil }
+        return (try? await client.oldestListen(user: user)) ?? nil
     }
 
     /// ListenBrainz's statistics for long periods; counted from plays for a
     /// week, when the statistics aren't ready, or without ListenBrainz.
     public func topArtists(_ range: StatsRange, count: Int = 5, now: Date = Date()) async throws -> [ArtistCount] {
-        if let listenbrainzUser, range != .thisWeek {
-            let stats = try await client.topArtists(user: listenbrainzUser, range: range, count: count)
-            if !stats.isEmpty { return stats }
-        }
-        return Array(try await countedSummary(range, now: now).topArtists.prefix(count))
+        try await topArtistList(range, count: count, now: now).items
     }
 
     public func topTracks(_ range: StatsRange, count: Int = 5, now: Date = Date()) async throws -> [TrackCount] {
-        if let listenbrainzUser, range != .thisWeek {
-            let stats = try await client.topTracks(user: listenbrainzUser, range: range, count: count)
-            if !stats.isEmpty { return stats }
-        }
-        return Array(try await countedSummary(range, now: now).topTracks.prefix(count))
+        try await topTrackList(range, count: count, now: now).items
     }
 
-    /// Counting a whole year or all time from individual plays is too much
-    /// to fetch; those fall back to the last 30 days' plays.
-    private func countedSummary(_ range: StatsRange, now: Date) async throws -> ListeningSummary {
-        switch range {
-        case .thisWeek, .thisMonth:
-            return try await summary(of: range, now: now)
-        case .thisYear, .allTime:
-            let start = listenbrainzUser == nil ? (range.start(containing: now) ?? .distantPast)
-                : now.addingTimeInterval(-30 * 24 * 60 * 60)
-            return ListeningSummary.make(try await plays(from: start, to: now, limit: 5000))
+    /// The most played artists, saying what they cover and where they came
+    /// from: ListenBrainz's statistics for a month, a year or all time when
+    /// they're ready and for this period, otherwise counted from plays.
+    public func topArtistList(_ range: StatsRange, count: Int = 5, now: Date = Date(),
+                              calendar: Calendar = .reports) async throws -> TopList<ArtistCount> {
+        if let listenbrainzUser, range != .thisWeek {
+            let stats = try await client.topArtistsStatistic(user: listenbrainzUser, range: range, count: count)
+            if !stats.items.isEmpty, range.matches(stats.covers, now: now, calendar: calendar) {
+                return TopList(items: stats.items, span: .range(range), source: source)
+            }
         }
+        let (summary, span) = try await countedSummary(range, top: count, now: now, calendar: calendar)
+        return TopList(items: summary.topArtists, span: span, source: source)
+    }
+
+    /// The most played tracks; see `topArtistList`.
+    public func topTrackList(_ range: StatsRange, count: Int = 5, now: Date = Date(),
+                             calendar: Calendar = .reports) async throws -> TopList<TrackCount> {
+        if let listenbrainzUser, range != .thisWeek {
+            let stats = try await client.topTracksStatistic(user: listenbrainzUser, range: range, count: count)
+            if !stats.items.isEmpty, range.matches(stats.covers, now: now, calendar: calendar) {
+                return TopList(items: stats.items, span: .range(range), source: source)
+            }
+        }
+        let (summary, span) = try await countedSummary(range, top: count, now: now, calendar: calendar)
+        return TopList(items: summary.topTracks, span: span, source: source)
+    }
+
+    /// Counting a whole year or all time of ListenBrainz listens one by one
+    /// is too much to fetch; those count the last 30 days instead (or the
+    /// year so far, when it's shorter) and say so.
+    private func countedSummary(_ range: StatsRange, top: Int, now: Date,
+                                calendar: Calendar) async throws -> (ListeningSummary, TopSpan) {
+        let start = range.start(containing: now, calendar: calendar)
+        guard listenbrainzUser != nil, range == .thisYear || range == .allTime else {
+            return (try await counted(from: start ?? .distantPast, to: now, top: top), .range(range))
+        }
+        let days = 30
+        let recent = calendar.date(byAdding: .day, value: -days, to: now) ?? now
+        if let start, start >= recent {
+            return (try await counted(from: start, to: now, top: top), .range(range))
+        }
+        return (try await counted(from: recent, to: now, top: top), .lastDays(days))
     }
 }
 

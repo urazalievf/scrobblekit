@@ -33,7 +33,7 @@ public enum RecapNarrator {
     }
 
     static func prompt(for summary: ListeningSummary, period: String) -> String {
-        var lines = ["Period: \(period). Tracks played: \(summary.plays)."]
+        var lines = ["Period: \(period). Tracks played: \(summary.reachedLimit ? "at least " : "")\(summary.plays)."]
         if !summary.topArtists.isEmpty {
             lines.append("Most played artists: "
                 + summary.topArtists.prefix(5).map { "\($0.name) (\($0.listens))" }.joined(separator: ", ") + ".")

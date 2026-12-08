@@ -67,6 +67,9 @@ struct ListenBrainzAccountScreen: View {
             if let profile = ServiceKind.listenbrainz.profileURL(user: user) {
                 Link(destination: profile) { Label("Open Your Profile", systemImage: "safari") }
             }
+            if let error {
+                InlineMessage(error)
+            }
         }
         if model.queue.status.listenbrainz == .needsLogin {
             Section {
@@ -79,7 +82,14 @@ struct ListenBrainzAccountScreen: View {
         Section {
             Button("Disconnect", role: .destructive) { confirmingDisconnect = true }
                 .confirmationDialog("Disconnect ListenBrainz?", isPresented: $confirmingDisconnect, titleVisibility: .visible) {
-                    Button("Disconnect", role: .destructive) { model.disconnectListenBrainz() }
+                    Button("Disconnect", role: .destructive) {
+                        do {
+                            try model.disconnectListenBrainz()
+                            error = nil
+                        } catch {
+                            self.error = "Couldn't disconnect. " + ConnectionMessage.text(for: error, service: "ListenBrainz")
+                        }
+                    }
                 } message: {
                     Text("Plays already sent stay on ListenBrainz. New plays wait in ScrobbleKit until you connect again.")
                 }
@@ -230,13 +240,13 @@ struct LastFMAccountScreen: View {
             NoticeCard(
                 symbol: "exclamationmark.octagon.fill", tint: .red,
                 title: RejectedKeyCopy.title(code),
-                message: RejectedKeyCopy.message(code)
+                message: RejectedKeyCopy.message(code, listenbrainzConnected: model.listenbrainzUser != nil)
             ) {
                 HStack(spacing: 16) {
                     Button(action: recheck) {
                         if busy == .checking { ProgressView() } else { Text("Check Again").fontWeight(.semibold) }
                     }
-                    Button("Use Another Key") { showingKeyForm = true }
+                    Button("Use Another Key") { showKeyForm(true) }
                 }
                 .buttonStyle(.borderless)
                 .padding(.top, 2)
@@ -362,7 +372,15 @@ struct LastFMAccountScreen: View {
         Section {
             Button("Log Out", role: .destructive) { confirmingLogOut = true }
                 .confirmationDialog("Log out of Last.fm?", isPresented: $confirmingLogOut, titleVisibility: .visible) {
-                    Button("Log Out", role: .destructive) { model.logOutLastFM() }
+                    Button("Log Out", role: .destructive) {
+                        do {
+                            try model.logOutLastFM()
+                            message = nil
+                        } catch {
+                            messageKind = .error
+                            message = "Couldn't log out of Last.fm. " + ConnectionMessage.text(for: error, service: "Last.fm")
+                        }
+                    }
                 } message: {
                     Text("Plays stop going to Last.fm until you log in again. Your API key stays saved.")
                 }
@@ -378,14 +396,19 @@ struct LastFMAccountScreen: View {
                         .foregroundStyle(.secondary)
                 }
                 if keys.source == .own {
-                    Button(showingKeyForm ? "Cancel" : "Replace Key…") { showingKeyForm.toggle() }
+                    Button(showingKeyForm ? "Cancel" : "Replace Key…") { showKeyForm(!showingKeyForm) }
                         .disabled(busy == .saving)
                     Button("Remove Key", role: .destructive) { confirmingRemoveKey = true }
                         .disabled(busy != nil)
                         .confirmationDialog("Remove your Last.fm key?", isPresented: $confirmingRemoveKey, titleVisibility: .visible) {
                             Button("Remove Key", role: .destructive) {
-                                model.removeLastFMKey()
-                                message = nil
+                                do {
+                                    try model.removeLastFMKey()
+                                    message = nil
+                                } catch {
+                                    messageKind = .error
+                                    message = "Couldn't remove the key. " + ConnectionMessage.text(for: error, service: "Last.fm")
+                                }
                             }
                         } message: {
                             Text(lastfm.hasBuiltInKey
@@ -393,7 +416,7 @@ struct LastFMAccountScreen: View {
                                  : "This also logs you out of Last.fm.")
                         }
                 } else {
-                    Button(showingKeyForm ? "Cancel" : "Use My Own Key…") { showingKeyForm.toggle() }
+                    Button(showingKeyForm ? "Cancel" : "Use My Own Key…") { showKeyForm(!showingKeyForm) }
                         .disabled(busy == .saving)
                 }
             }
@@ -404,6 +427,13 @@ struct LastFMAccountScreen: View {
     }
 
     // MARK: Actions
+
+    /// Opens or closes the key form. A message belongs to the place it was
+    /// shown in; left set, a key error would reappear under another section.
+    private func showKeyForm(_ shown: Bool) {
+        showingKeyForm = shown
+        message = nil
+    }
 
     private func saveKey() {
         guard busy == nil, !apiKey.isBlank, !secret.isBlank else { return }
@@ -451,14 +481,33 @@ struct LastFMAccountScreen: View {
         message = nil
         Task {
             do {
-                try await model.recheckLastFMKey()
-                messageKind = .success
-                message = "Last.fm accepts the key again. Sending what waited."
+                let (kind, text) = Self.recheckResult(try await model.recheckLastFMKey())
+                messageKind = kind
+                message = text
             } catch {
                 messageKind = .error
                 message = ConnectionMessage.text(for: error, service: "Last.fm")
             }
             busy = nil
+        }
+    }
+
+    /// What Check Again found once plays were sent with the key: getting a
+    /// token proves little, since Last.fm hands one to any key.
+    private static func recheckResult(_ state: ServiceState) -> (InlineMessage.Kind, String) {
+        switch state {
+        case .keyRejected(let code):
+            (.error, "Last.fm answered, but refused the key again when plays were sent (error \(code)).")
+        case .failing(let reason):
+            (.error, "Last.fm answered, but sending failed: \(reason). ScrobbleKit will retry.")
+        case .needsLogin:
+            (.error, "Last.fm takes the key again. Log in again to send your plays.")
+        case .notConnected:
+            (.success, "Last.fm takes the key again. Log in to send your plays.")
+        case .ok:
+            (.success, "Last.fm accepts the key again. The plays that waited were sent.")
+        case .unknown:
+            (.success, "Last.fm answered. Nothing was waiting to send, so your next play will show whether it takes the key.")
         }
     }
 }

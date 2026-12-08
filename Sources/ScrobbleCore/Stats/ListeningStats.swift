@@ -40,13 +40,97 @@ public enum StatsRange: String, CaseIterable, Sendable, Codable {
     }
 
     /// The start of the period in `calendar`, nil for all time.
-    public func start(containing date: Date, calendar: Calendar = .current) -> Date? {
+    public func start(containing date: Date, calendar: Calendar = .reports) -> Date? {
+        component.flatMap { calendar.dateInterval(of: $0, for: date)?.start }
+    }
+
+    private var component: Calendar.Component? {
         switch self {
-        case .thisWeek: calendar.dateInterval(of: .weekOfYear, for: date)?.start
-        case .thisMonth: calendar.dateInterval(of: .month, for: date)?.start
-        case .thisYear: calendar.dateInterval(of: .year, for: date)?.start
+        case .thisWeek: .weekOfYear
+        case .thisMonth: .month
+        case .thisYear: .year
         case .allTime: nil
         }
+    }
+
+    /// Whether a ListenBrainz statistic counted over `covers` is for the
+    /// period containing `now` here. ListenBrainz cuts periods at midnight
+    /// UTC and recomputes about once a day, so for a while around the start
+    /// of a period its numbers are for another one: on Jan 1, last year's.
+    /// The statistic's last day, dated in UTC as ListenBrainz does, has to
+    /// fall in this period. Unknown coverage, and all time, match.
+    public func matches(_ covers: DateInterval?, now: Date, calendar: Calendar = .reports) -> Bool {
+        guard let covers, let component, let period = calendar.dateInterval(of: component, for: now),
+              // `to_ts` can be the first moment after the period.
+              let lastDay = Calendar.sameDay(as: covers.end.addingTimeInterval(-1), in: calendar.timeZone)
+        else { return true }
+        return period.start <= lastDay && lastDay < period.end
+    }
+}
+
+/// What a top list covers.
+public enum TopSpan: Sendable, Equatable {
+    case range(StatsRange)
+    /// The last few days, when the period was too long to count play by play.
+    case lastDays(Int)
+
+    /// Fits "Your top artists …": "this week", "of all time", "in the last 30 days".
+    public var phrase: String {
+        switch self {
+        case .range(let range): range.phrase
+        case .lastDays(let days): "in the last \(days) days"
+        }
+    }
+}
+
+/// The most played artists or tracks, with what they cover and where they
+/// came from, for Siri, Shortcuts and the MCP server to say.
+public struct TopList<Item: Sendable>: Sendable {
+    public var items: [Item]
+    public var span: TopSpan
+    public var source: ListeningHistory.Source
+
+    public init(items: [Item], span: TopSpan, source: ListeningHistory.Source) {
+        self.items = items
+        self.span = span
+        self.source = source
+    }
+
+    public var phrase: String { span.phrase }
+
+    /// "No plays scrobbled this week yet." for this device's plays,
+    /// "ListenBrainz has no listens for you this month yet." for ListenBrainz's.
+    var emptySentence: String {
+        let subject = source == .thisDevice ? "No plays scrobbled" : "ListenBrainz has no listens for you"
+        switch span {
+        case .range(.allTime): return "\(subject) yet."
+        case .range(let range): return "\(subject) \(range.phrase) yet."
+        case .lastDays: return "\(subject) \(phrase)."
+        }
+    }
+}
+
+extension TopList: Equatable where Item: Equatable {}
+
+extension TopList where Item == ArtistCount {
+    /// "Your top artists this month: A (40 plays), B (31) and C (20)."
+    /// Names up to `limit` artists.
+    public func sentence(naming limit: Int = 5) -> String {
+        guard let first = items.first else { return emptySentence }
+        let rest = items.dropFirst().prefix(max(0, limit - 1)).map { "\($0.name) (\($0.listens))" }
+        let lead = "\(first.name) (\(first.listens) \(first.listens == 1 ? "play" : "plays"))"
+        return "Your top artists \(phrase): \(ListeningSummary.list([lead] + rest))."
+    }
+}
+
+extension TopList where Item == TrackCount {
+    /// "Your top tracks this week: Song by Artist (12 plays), …"
+    /// Names up to `limit` tracks.
+    public func sentence(naming limit: Int = 5) -> String {
+        guard let first = items.first else { return emptySentence }
+        let rest = items.dropFirst().prefix(max(0, limit - 1)).map { "\($0.track) by \($0.artist) (\($0.listens))" }
+        let lead = "\(first.track) by \(first.artist) (\(first.listens) \(first.listens == 1 ? "play" : "plays"))"
+        return "Your top tracks \(phrase): \(ListeningSummary.list([lead] + rest))."
     }
 }
 
@@ -59,12 +143,17 @@ public struct ListeningSummary: Sendable, Equatable {
     public var topArtists: [ArtistCount]
     public var topTracks: [TrackCount]
     public var latest: Scrobble?
+    /// True when counting stopped at a limit: there were at least `plays`,
+    /// and the top lists come from the newest of them.
+    public var reachedLimit: Bool
 
-    public init(plays: Int, topArtists: [ArtistCount], topTracks: [TrackCount], latest: Scrobble?) {
+    public init(plays: Int, topArtists: [ArtistCount], topTracks: [TrackCount], latest: Scrobble?,
+                reachedLimit: Bool = false) {
         self.plays = plays
         self.topArtists = topArtists
         self.topTracks = topTracks
         self.latest = latest
+        self.reachedLimit = reachedLimit
     }
 
     /// Names are grouped ignoring case, accents and curly quotes; each group
@@ -117,7 +206,7 @@ public struct ListeningSummary: Sendable, Equatable {
     public func sentence(period: String) -> String {
         let opening = period.prefix(1).uppercased() + period.dropFirst()
         guard plays > 0 else { return "\(opening) you didn't play anything that was scrobbled." }
-        var text = "\(opening) you played \(plays) \(plays == 1 ? "track" : "tracks")."
+        var text = "\(opening) you played \(reachedLimit ? "at least " : "")\(plays) \(plays == 1 ? "track" : "tracks")."
         if !topArtists.isEmpty {
             let names = topArtists.prefix(3).map { "\($0.name) (\($0.listens))" }
             text += " Most played: \(Self.list(names))."
@@ -137,20 +226,16 @@ public struct ListeningSummary: Sendable, Equatable {
 
 extension Array where Element == ArtistCount {
     /// "Your top artists this month: A (40 plays), B (31) and C (20)."
+    /// Without a source to name, an empty list is "No plays scrobbled …";
+    /// `ListeningHistory.topArtistList` knows where the plays came from.
     public func sentence(range: StatsRange) -> String {
-        guard let first else { return "ListenBrainz has no top artists for you \(range.phrase) yet." }
-        let rest = dropFirst().prefix(4).map { "\($0.name) (\($0.listens))" }
-        let lead = "\(first.name) (\(first.listens) \(first.listens == 1 ? "play" : "plays"))"
-        return "Your top artists \(range.phrase): \(ListeningSummary.list([lead] + rest))."
+        TopList(items: self, span: .range(range), source: .thisDevice).sentence()
     }
 }
 
 extension Array where Element == TrackCount {
     /// "Your top tracks this week: Song by Artist (12 plays), …"
     public func sentence(range: StatsRange) -> String {
-        guard let first else { return "ListenBrainz has no top tracks for you \(range.phrase) yet." }
-        let rest = dropFirst().prefix(4).map { "\($0.track) by \($0.artist) (\($0.listens))" }
-        let lead = "\(first.track) by \(first.artist) (\(first.listens) \(first.listens == 1 ? "play" : "plays"))"
-        return "Your top tracks \(range.phrase): \(ListeningSummary.list([lead] + rest))."
+        TopList(items: self, span: .range(range), source: .thisDevice).sentence()
     }
 }

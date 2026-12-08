@@ -93,6 +93,49 @@ public struct ServiceBadge: View {
     }
 }
 
+private struct ConnectedServicesKey: EnvironmentKey {
+    static let defaultValue: Set<ServiceKind> = Set(ServiceKind.allCases)
+}
+
+extension EnvironmentValues {
+    /// The services the user is signed in to. A scrobble row shows a sent
+    /// badge for each, and a send error only while one of them still owes
+    /// the play. Every service unless the app says otherwise.
+    public var connectedServices: Set<ServiceKind> {
+        get { self[ConnectedServicesKey.self] }
+        set { self[ConnectedServicesKey.self] = newValue }
+    }
+}
+
+extension ScrobbleRecord {
+    /// Whether `service` has accepted the play.
+    public func isSent(to service: ServiceKind) -> Bool {
+        switch service {
+        case .lastfm: lastfmSent
+        case .listenbrainz: listenbrainzSent
+        }
+    }
+
+    /// True while one of `services`, the connected ones, hasn't accepted
+    /// the play yet. A service the user isn't signed in to is never sent
+    /// anything, so it doesn't count.
+    public func needsRetry(for services: Set<ServiceKind>) -> Bool {
+        services.contains { !isSent(to: $0) }
+    }
+
+    /// Whether a Retry action makes sense: a connected service still owes
+    /// the play, and sending it went wrong (not merely waiting its turn).
+    public func canRetry(for services: Set<ServiceKind>) -> Bool {
+        needsRetry(for: services) && (permanentlyFailed || lastError != nil || listenbrainzRefusal != nil)
+    }
+
+    /// Whether sending to `service` has stopped: every service after too
+    /// many failures, or ListenBrainz alone when it refused this listen.
+    public func hasFailed(on service: ServiceKind) -> Bool {
+        permanentlyFailed || (service == .listenbrainz && listenbrainzRefusal != nil)
+    }
+}
+
 /// A scrobble in a list: artwork, title, artist, time and send state.
 public struct ScrobbleRowView: View {
     /// How the row shows when the play happened.
@@ -107,11 +150,17 @@ public struct ScrobbleRowView: View {
     let record: ScrobbleRecord
     let artworkSize: CGFloat
     let time: TimeStyle
+    @Environment(\.connectedServices) private var connected
 
     public init(record: ScrobbleRecord, artworkSize: CGFloat = 36, time: TimeStyle = .dayAware) {
         self.record = record
         self.artworkSize = artworkSize
         self.time = time
+    }
+
+    /// The badges a row shows, Last.fm first.
+    static func badges(for connected: Set<ServiceKind>) -> [ServiceKind] {
+        [ServiceKind.lastfm, .listenbrainz].filter(connected.contains)
     }
 
     public var body: some View {
@@ -120,8 +169,10 @@ public struct ScrobbleRowView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(record.track).font(.callout.weight(.medium)).lineLimit(1)
                 Text(record.artist).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                if let error = record.lastError, !record.isFullySent {
-                    Text(error).font(.caption2).foregroundStyle(record.permanentlyFailed ? .red : .orange).lineLimit(1)
+                // An old error stops mattering once every connected service has the play.
+                if let error = record.lastError, record.needsRetry(for: connected) {
+                    Text(error).font(.caption2)
+                        .foregroundStyle(record.permanentlyFailed || record.listenbrainzRefusal != nil ? .red : .orange).lineLimit(1)
                 }
             }
             Spacer(minLength: 8)
@@ -129,8 +180,9 @@ public struct ScrobbleRowView: View {
                 Text(time == .clock ? DayLabel.time(record.listenedAt) : DayLabel.short(for: record.listenedAt))
                     .font(.caption2.monospacedDigit()).foregroundStyle(.secondary).lineLimit(1)
                 HStack(spacing: 3) {
-                    ServiceBadge(name: "Last.fm", sent: record.lastfmSent, failed: record.permanentlyFailed)
-                    ServiceBadge(name: "ListenBrainz", sent: record.listenbrainzSent, failed: record.permanentlyFailed)
+                    ForEach(Self.badges(for: connected)) { service in
+                        ServiceBadge(name: service.name, sent: record.isSent(to: service), failed: record.hasFailed(on: service))
+                    }
                 }
                 .font(.caption2)
             }
