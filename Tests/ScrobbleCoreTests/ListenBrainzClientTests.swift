@@ -48,7 +48,7 @@ final class ListenBrainzClientTests: XCTestCase {
                     "release_name": "Whenever You Need Somebody",
                     "additional_info": [
                         "submission_client": "ScrobbleKit",
-                        "submission_client_version": "0.3.0",
+                        "submission_client_version": ScrobbleCore.version,
                         "music_service": "music.apple.com",
                         "recording_mbid": "98255a8c-017a-4bc7-8dd6-1fa36124572b",
                         "duration_ms": 213_000,
@@ -72,7 +72,7 @@ final class ListenBrainzClientTests: XCTestCase {
                     "track_name": "Song",
                     "additional_info": [
                         "submission_client": "ScrobbleKit",
-                        "submission_client_version": "0.3.0",
+                        "submission_client_version": ScrobbleCore.version,
                         "music_service": "music.apple.com",
                     ],
                 ],

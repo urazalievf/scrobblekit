@@ -16,6 +16,8 @@ public enum Love {
             do {
                 try await lastfm.love(artist: target.artist, track: target.track, sessionKey: lastfmSession)
                 loved.append("Last.fm")
+            } catch LastFMError.proRequired {
+                problems.append("Last.fm takes loves only through an API key whose owner has Last.fm Pro")
             } catch {
                 problems.append("Last.fm didn't accept it")
             }

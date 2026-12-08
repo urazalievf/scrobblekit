@@ -4,7 +4,7 @@ import SwiftUI
 /// The Preferences tabs. The selection is kept in user defaults, so the menu
 /// can open Preferences on a given tab (and account).
 enum PreferencesTab: String {
-    case general, accounts, week, scrobbles
+    case general, accounts, charts, scrobbles
 
     static let storageKey = "preferencesTab"
     static let accountStorageKey = "preferencesAccount"
@@ -21,14 +21,14 @@ struct PreferencesView: View {
             AccountsPane()
                 .tabItem { Label("Accounts", systemImage: "person.crop.circle") }
                 .tag(PreferencesTab.accounts)
-            WeekPane()
-                .tabItem { Label("This Week", systemImage: "chart.bar") }
-                .tag(PreferencesTab.week)
+            ChartsPane()
+                .tabItem { Label("Charts", systemImage: "chart.bar.xaxis") }
+                .tag(PreferencesTab.charts)
             RecentScrobblesView()
-                .tabItem { Label("Scrobbles", systemImage: "list.bullet.rectangle") }
+                .tabItem { Label("Scrobbles", systemImage: "music.note.list") }
                 .tag(PreferencesTab.scrobbles)
         }
-        .frame(width: 700, height: 580)
+        .frame(width: 760, height: 600)
     }
 }
 
@@ -108,27 +108,16 @@ private struct OtherDevicesSection: View {
     }
 }
 
-private struct WeekPane: View {
+/// Last.fm-style charts: from ListenBrainz when it's connected (every
+/// device), otherwise from this Mac's plays.
+private struct ChartsPane: View {
     @Environment(MenuBarController.self) private var controller
 
     var body: some View {
-        Form {
-            Section {
-                RecapView(summary: controller.recap, sentence: controller.recapSentence,
-                          sourceLabel: controller.historySourceLabel, isLoading: controller.isLoadingRecap)
-                    .padding(.vertical, 4)
-            } footer: {
-                HStack {
-                    Text("Ask Siri “What did I listen to in ScrobbleKit” or “My top artists in ScrobbleKit”.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    Button("Refresh") { Task { await controller.refreshRecap() } }
-                        .disabled(controller.isLoadingRecap)
-                }
-            }
+        ChartsView(sourceLabel: controller.historySourceLabel, weekNote: controller.recapSentence,
+                   refreshID: controller.listenbrainzUser?.hashValue ?? 0) { range in
+            try await controller.history.report(range)
         }
-        .formStyle(.grouped)
         .task { await controller.refreshRecap() }
     }
 }

@@ -75,6 +75,9 @@ final class MenuBarController {
         } catch {
             fatalError("Couldn't open the scrobble database: \(error)")
         }
+        #if DEBUG
+        if preview, SamplePlays.isRequested { SamplePlays.seed(into: container.mainContext, source: .mac) }
+        #endif
 
         // Filled into Info.plist at build time from .env by scripts/inject-lastfm-keys.sh.
         lastfm = LastFMAccount(builtIn: LastFMAPIKeys.builtIn(info: Bundle.main.infoDictionary), keychain: keychain)
@@ -320,7 +323,7 @@ final class MenuBarController {
     }
 
     /// After Last.fm refused the key: asks Last.fm whether it takes it now
-    /// (for example once the owner has Pro) and, if so, sends what waited.
+    /// (for example after a problem on Last.fm's side) and, if so, sends what waited.
     func recheckLastFMKey() async throws {
         guard let client = lastfm.client else { throw LastFMKeyError.noAPIKey }
         do {

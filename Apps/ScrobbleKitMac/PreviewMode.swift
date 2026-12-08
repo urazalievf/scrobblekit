@@ -12,6 +12,7 @@ import SwiftUI
 ///     -ScrobbleKitPreviewListenBrainz <user>   ListenBrainz connected
 ///     -ScrobbleKitPreviewLastFM <user>         Last.fm with the user's own key, logged in
 ///     -ScrobbleKitPreviewLastFMKey YES         Last.fm with the user's own key, not logged in
+///     -ScrobbleKitSamplePlays YES              four weeks of made-up plays (Scrobbles, Charts)
 ///     -ScrobbleKitSnapshot <name>              save the Preferences window as <name>.png in
 ///                                              the app's temporary folder (it's sandboxed), then quit
 enum PreviewMode {

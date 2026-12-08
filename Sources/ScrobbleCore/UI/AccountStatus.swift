@@ -25,7 +25,7 @@ public enum ServiceKind: String, CaseIterable, Identifiable, Hashable, Sendable 
     public var tagline: String {
         switch self {
         case .listenbrainz: "Free and open. Run by the nonprofit MetaBrainz Foundation."
-        case .lastfm: "Needs an API key from a Last.fm Pro account."
+        case .lastfm: "The original scrobbling service. Log in with your Last.fm account."
         }
     }
 
@@ -90,9 +90,31 @@ public struct AccountStatus: Equatable, Sendable {
 
 /// Words both apps use on the account screens, so they say the same thing.
 public enum AccountCopy {
-    public static let lastfmProRule = "Since December 1, 2026, Last.fm only accepts API keys from accounts with Last.fm Pro. With Pro, you can make your own key in a minute and paste it here."
+    public static let lastfmKeyNeeded = "This copy of ScrobbleKit has no Last.fm API key built in. Paste one once; after that you just log in."
+    public static let lastfmKeyWhere = "A key you made before still works, even without Pro. Making a new one needs Last.fm Pro, and the key keeps working after Pro ends."
     public static let lastfmKeyPrivacy = "Your key and secret stay in your Keychain. ScrobbleKit talks to Last.fm directly; nothing goes through anyone else."
-    public static let lastfmNoPro = "No Pro? ListenBrainz is free, scrobbles everything Last.fm would, and can import your Last.fm history."
+    public static let lastfmNoKey = "No key? ListenBrainz is free, takes every play Last.fm would, and can import your Last.fm history."
     public static let listenbrainzAbout = "ListenBrainz keeps your listening history in the open, for free. Connecting takes a token from your ListenBrainz settings."
     public static let listenbrainzTokenPrivacy = "The token is checked with ListenBrainz, then kept in your Keychain."
+}
+
+/// The notice both apps show when Last.fm stopped taking the API key.
+public enum RejectedKeyCopy {
+    public static func title(_ code: Int) -> String {
+        switch code {
+        case 13: "The shared secret doesn't match the key"
+        case 26: "Last.fm suspended the API key"
+        case 33: "Last.fm asks for Pro on this key"
+        default: "Last.fm refused the API key"
+        }
+    }
+
+    public static func message(_ code: Int) -> String {
+        let stopped = "Last.fm answered with error \(code), so sending to Last.fm has stopped. Your plays are saved and still go to ListenBrainz."
+        return switch code {
+        case 10: stopped + " Check that the key is the one your Last.fm API account shows."
+        case 33: stopped + " Last.fm says scrobbling needs no Pro, so this may be a problem on its side: Check Again later."
+        default: stopped
+        }
+    }
 }

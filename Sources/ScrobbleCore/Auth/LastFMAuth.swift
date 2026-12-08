@@ -4,8 +4,9 @@ import Observation
 /// A Last.fm API account: the key and shared secret every request is signed
 /// with.
 ///
-/// Since 1 December 2026 Last.fm only accepts a key while the account that
-/// owns it has Last.fm Pro. A key can come from the build (`.env`, see
+/// Since December 1, 2026 making a new key needs Last.fm Pro, but logging in
+/// and scrobbling work with any key, Pro or not (Last.fm's update of
+/// November 26, 2026). A key can come from the build (`.env`, see
 /// scripts/inject-lastfm-keys.sh) or from the user, who pastes their own in
 /// the app. The user's own key wins.
 public struct LastFMAPIKeys: Sendable, Equatable {
@@ -211,8 +212,8 @@ public final class LastFMAccount {
 
     /// Checks the pair with Last.fm (`auth.getToken`), then keeps it in the
     /// Keychain. Throws `LastFMKeyError` for an empty field and `LastFMError`
-    /// when Last.fm refuses: `.invalidAPIKey` (10) for an unknown key or one
-    /// whose owner has no Pro, `.invalidSignature` (13) for the wrong secret.
+    /// when Last.fm refuses: `.invalidAPIKey` (10) for an unknown key,
+    /// `.invalidSignature` (13) for the wrong secret.
     public func verifyAndSaveOwnKey(apiKey rawKey: String, sharedSecret rawSecret: String) async throws {
         let apiKey = LastFMAPIKeys.cleaned(rawKey)
         let secret = LastFMAPIKeys.cleaned(rawSecret)

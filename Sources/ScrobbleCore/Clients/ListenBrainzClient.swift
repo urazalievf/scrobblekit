@@ -187,6 +187,34 @@ public struct ListenBrainzClient: Sendable {
         }
     }
 
+    /// GET /1/stats/user/{user}/releases. Empty when not computed yet (204).
+    public func topAlbums(user: String, range: StatsRange, count: Int = 5) async throws -> [AlbumCount] {
+        let data = try await get("stats/user/\(user.percentEncodedUnreserved)/releases?range=\(range.rawValue)&count=\(count)")
+        guard !data.isEmpty else { return [] }
+        guard let response = try? JSONDecoder().decode(ReleaseStatsResponse.self, from: data) else {
+            throw ListenBrainzError.unexpectedResponse
+        }
+        return response.payload.releases.map {
+            AlbumCount(album: $0.releaseName, artist: $0.artistName, listens: $0.listenCount,
+                       releaseMBID: $0.caaReleaseMBID ?? $0.releaseMBID)
+        }
+    }
+
+    /// GET /1/stats/user/{user}/listening-activity: listens per day (week,
+    /// month), per month (year) or per year (all time). ListenBrainz also
+    /// returns the period before, for comparison; callers keep what they
+    /// need. Empty when not computed yet (204).
+    public func listeningActivity(user: String, range: StatsRange) async throws -> [ActivityBucket] {
+        let data = try await get("stats/user/\(user.percentEncodedUnreserved)/listening-activity?range=\(range.rawValue)")
+        guard !data.isEmpty else { return [] }
+        guard let response = try? JSONDecoder().decode(ActivityStatsResponse.self, from: data) else {
+            throw ListenBrainzError.unexpectedResponse
+        }
+        return response.payload.listeningActivity.map {
+            ActivityBucket(start: Date(timeIntervalSince1970: TimeInterval($0.fromTs)), plays: $0.listenCount)
+        }
+    }
+
     /// GET /1/user/{user}/listen-count: every listen the account has.
     public func listenCount(user: String) async throws -> Int {
         let data = try await get("user/\(user.percentEncodedUnreserved)/listen-count")
@@ -225,7 +253,8 @@ public struct ListenBrainzClient: Sendable {
             Scrobble(
                 artist: $0.trackMetadata.artistName, track: $0.trackMetadata.trackName,
                 album: $0.trackMetadata.releaseName,
-                listenedAt: Date(timeIntervalSince1970: TimeInterval($0.listenedAt))
+                listenedAt: Date(timeIntervalSince1970: TimeInterval($0.listenedAt)),
+                releaseMBID: $0.trackMetadata.releaseMBID
             )
         }
     }
@@ -345,11 +374,39 @@ private struct ListensResponse: Decodable {
             let artistName: String
             let trackName: String
             let releaseName: String?
+            let mbidMapping: Mapping?
+            let additionalInfo: Info?
+
+            /// The release with cover art when ListenBrainz matched one,
+            /// else the release the listen was submitted with.
+            var releaseMBID: String? {
+                mbidMapping?.caaReleaseMBID ?? mbidMapping?.releaseMBID ?? additionalInfo?.releaseMBID
+            }
 
             enum CodingKeys: String, CodingKey {
                 case artistName = "artist_name"
                 case trackName = "track_name"
                 case releaseName = "release_name"
+                case mbidMapping = "mbid_mapping"
+                case additionalInfo = "additional_info"
+            }
+        }
+
+        struct Mapping: Decodable {
+            let releaseMBID: String?
+            let caaReleaseMBID: String?
+
+            enum CodingKeys: String, CodingKey {
+                case releaseMBID = "release_mbid"
+                case caaReleaseMBID = "caa_release_mbid"
+            }
+        }
+
+        struct Info: Decodable {
+            let releaseMBID: String?
+
+            enum CodingKeys: String, CodingKey {
+                case releaseMBID = "release_mbid"
             }
         }
 
@@ -396,6 +453,52 @@ private struct RecordingStatsResponse: Decodable {
         enum CodingKeys: String, CodingKey {
             case trackName = "track_name"
             case artistName = "artist_name"
+            case listenCount = "listen_count"
+        }
+    }
+
+    let payload: Payload
+}
+
+private struct ReleaseStatsResponse: Decodable {
+    struct Payload: Decodable {
+        let releases: [Release]
+    }
+
+    struct Release: Decodable {
+        let releaseName: String
+        let artistName: String
+        let listenCount: Int
+        let releaseMBID: String?
+        let caaReleaseMBID: String?
+
+        enum CodingKeys: String, CodingKey {
+            case releaseName = "release_name"
+            case artistName = "artist_name"
+            case listenCount = "listen_count"
+            case releaseMBID = "release_mbid"
+            case caaReleaseMBID = "caa_release_mbid"
+        }
+    }
+
+    let payload: Payload
+}
+
+private struct ActivityStatsResponse: Decodable {
+    struct Payload: Decodable {
+        let listeningActivity: [Bucket]
+
+        enum CodingKeys: String, CodingKey {
+            case listeningActivity = "listening_activity"
+        }
+    }
+
+    struct Bucket: Decodable {
+        let fromTs: Int
+        let listenCount: Int
+
+        enum CodingKeys: String, CodingKey {
+            case fromTs = "from_ts"
             case listenCount = "listen_count"
         }
     }

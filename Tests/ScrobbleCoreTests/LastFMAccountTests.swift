@@ -250,7 +250,7 @@ final class LastFMAccountTests: XCTestCase {
 final class LastFMKeyChangeQueueTests: XCTestCase {
     func testUsingANewKeyTurnsLastFMBackOn() throws {
         let container = try ModelContainerFactory.inMemory()
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: "LastFMKeyChangeQueueTests-\(UUID())"))
+        let defaults = MemoryDefaults()
         let old = LastFMClient(apiKey: "old", sharedSecret: "s", transport: StubTransport())
         let queue = ScrobbleQueue(
             context: container.mainContext, lastfm: old, listenbrainz: ListenBrainzClient(transport: StubTransport()),
@@ -267,7 +267,7 @@ final class LastFMKeyChangeQueueTests: XCTestCase {
 
     func testWrongSecretWhileSendingStopsLastFM() async throws {
         let container = try ModelContainerFactory.inMemory()
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: "LastFMKeyChangeQueueTests-\(UUID())"))
+        let defaults = MemoryDefaults()
         let lastfm = StubTransport(.json(#"{"error":13,"message":"Invalid method signature supplied"}"#, status: 403))
         let queue = ScrobbleQueue(
             context: container.mainContext,
@@ -289,7 +289,10 @@ final class LastFMKeyChangeQueueTests: XCTestCase {
 /// Messages people see when connecting fails.
 final class ConnectionMessageTests: XCTestCase {
     func testLastFMErrorsExplainThemselves() {
-        XCTAssertTrue(LastFMError.invalidAPIKey.localizedDescription.contains("Pro"))
+        XCTAssertFalse(LastFMError.invalidAPIKey.localizedDescription.contains("Pro"),
+                       "since November 26, 2026 a key without Pro still scrobbles")
+        XCTAssertTrue(LastFMError.invalidAPIKey.localizedDescription.contains("API key"))
+        XCTAssertTrue(LastFMError.proRequired.localizedDescription.contains("Scrobbling still works"))
         XCTAssertTrue(LastFMError.invalidSignature.localizedDescription.contains("shared secret"))
         XCTAssertFalse(LastFMError.serviceOffline.localizedDescription.contains("ScrobbleCore"))
     }

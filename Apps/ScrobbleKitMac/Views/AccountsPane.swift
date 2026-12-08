@@ -214,9 +214,9 @@ private struct LastFMAccountPane: View {
     var body: some View {
         Form {
             if lastfm.keys == nil {
-                proRule
+                keyNeeded
                 keyForm
-                noPro
+                noKey
             } else if let user = lastfm.username {
                 account(user)
                 keySection
@@ -244,7 +244,7 @@ private struct LastFMAccountPane: View {
 
     private var subtitle: String {
         if lastfm.username != nil { return "Every play goes to your Last.fm profile." }
-        if lastfm.keys == nil { return "Send every play to your Last.fm profile." }
+        if lastfm.keys == nil { return AccountCopy.lastfmKeyNeeded }
         return "Log in to send your plays to Last.fm."
     }
 
@@ -253,9 +253,8 @@ private struct LastFMAccountPane: View {
     private func rejected(_ code: Int) -> some View {
         NoticeCard(
             symbol: "exclamationmark.octagon.fill", tint: .red,
-            title: code == 13 ? "The shared secret doesn't match the key" : "Last.fm refused the API key",
-            message: "Last.fm answered with error \(code), so sending to Last.fm has stopped. Your plays are saved and still go to ListenBrainz."
-                + (code == 10 ? " Since December 1, 2026, a key only works while its owner has Last.fm Pro." : "")
+            title: RejectedKeyCopy.title(code),
+            message: RejectedKeyCopy.message(code)
         ) {
             HStack(spacing: 8) {
                 Button(action: recheck) {
@@ -272,22 +271,20 @@ private struct LastFMAccountPane: View {
     }
 
     @ViewBuilder
-    private var proRule: some View {
+    private var keyNeeded: some View {
         Section {
-            SetupStep(1, "Have Last.fm Pro", detail: "On the Last.fm account you make the key with.") {
-                Link("About Last.fm Pro", destination: ServiceLinks.lastfmPro).font(.callout).padding(.top, 2)
+            SetupStep(1, "Get a Last.fm API key", detail: AccountCopy.lastfmKeyWhere) {
+                HStack(spacing: 14) {
+                    Link("Your API Accounts", destination: ServiceLinks.lastfmAPIAccounts)
+                    Link("Create API Account", destination: ServiceLinks.lastfmCreateAPIAccount)
+                }
+                .font(.callout)
+                .padding(.top, 2)
             }
-            SetupStep(2, "Create an API account", detail: "Any application name works, like “ScrobbleKit”. Leave Callback URL empty.") {
-                Link("Create API Account", destination: ServiceLinks.lastfmCreateAPIAccount).font(.callout).padding(.top, 2)
-            }
-            SetupStep(3, "Paste the API key and shared secret", detail: "From the page Last.fm shows next, or from your API accounts.")
-            SetupStep(4, "Log in with Last.fm", detail: "Allow ScrobbleKit on Last.fm and you come straight back.")
+            SetupStep(2, "Paste the API key and shared secret", detail: "ScrobbleKit checks them with Last.fm before keeping them.")
+            SetupStep(3, "Log in with Last.fm", detail: "Allow ScrobbleKit on Last.fm and you come straight back.")
         } header: {
-            VStack(spacing: 14) {
-                header
-                NoticeCard(symbol: "key.horizontal.fill", tint: .orange, title: "Last.fm needs your own API key",
-                           message: AccountCopy.lastfmProRule)
-            }
+            header
         }
     }
 
@@ -336,13 +333,13 @@ private struct LastFMAccountPane: View {
         }
     }
 
-    private var noPro: some View {
+    private var noKey: some View {
         Section {
             HStack(spacing: 12) {
                 ServiceIcon(.listenbrainz, size: 28)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("No Pro? Use ListenBrainz instead").font(.callout.weight(.semibold))
-                    Text(AccountCopy.lastfmNoPro).font(.caption).foregroundStyle(.secondary)
+                    Text("No key? Use ListenBrainz instead").font(.callout.weight(.semibold))
+                    Text(AccountCopy.lastfmNoKey).font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
                 Button("Set Up ListenBrainz", action: showListenBrainz)

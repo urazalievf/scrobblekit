@@ -141,7 +141,7 @@ final class RecentPlaysDatesTests: XCTestCase {
     }
 
     func testFailedDateFetchThenGoodOneReportsNothingTwice() async throws {
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: "RecentPlaysDatesTests-\(UUID())"))
+        let defaults = MemoryDefaults()
         let page = Data(#"{"data":[{"id":"1","type":"songs","attributes":{"name":"One","artistName":"Low","durationInMillis":200000}}]}"#.utf8)
         final class Dates: @unchecked Sendable { var fail = false }
         let dates = Dates()
@@ -172,7 +172,7 @@ final class RecentPlaysStoreFirstTests: XCTestCase {
         let queue = ScrobbleQueue(
             context: container.mainContext, lastfm: nil, listenbrainz: ListenBrainzClient(transport: StubTransport()),
             resolver: resolver, credentials: { Credentials(lastfmSessionKey: nil, listenbrainzToken: nil) },
-            defaults: try XCTUnwrap(UserDefaults(suiteName: "StoreFirst-\(UUID())"))
+            defaults: MemoryDefaults()
         )
         let now = Date(timeIntervalSince1970: 1_800_000_000)
         let record = try await queue.enqueue(

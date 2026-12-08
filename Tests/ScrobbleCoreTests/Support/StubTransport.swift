@@ -64,3 +64,29 @@ extension URLRequest {
         return result
     }
 }
+
+/// Answers by URL: the first route whose fragment the URL contains. For code
+/// that sends several requests at once, in no fixed order.
+final class RoutedTransport: HTTPTransport, @unchecked Sendable {
+    private let lock = NSLock()
+    private let routes: [(fragment: String, response: StubTransport.Response)]
+    private var recorded: [URLRequest] = []
+
+    var requests: [URLRequest] { lock.withLock { recorded } }
+
+    init(_ routes: [(String, StubTransport.Response)]) {
+        self.routes = routes.map { (fragment: $0.0, response: $0.1) }
+    }
+
+    func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        lock.withLock { recorded.append(request) }
+        let url = request.url!.absoluteString
+        guard let response = routes.first(where: { url.contains($0.fragment) })?.response else {
+            throw URLError(.resourceUnavailable)
+        }
+        let http = HTTPURLResponse(
+            url: request.url!, statusCode: response.status, httpVersion: "HTTP/1.1", headerFields: response.headers
+        )!
+        return (response.body, http)
+    }
+}

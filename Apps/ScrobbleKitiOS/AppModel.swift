@@ -49,11 +49,22 @@ final class AppModel {
     }
 
     private init() {
+        #if DEBUG
+        let samplePlays = SamplePlays.isRequested
+        #else
+        let samplePlays = false
+        #endif
         do {
-            container = try ModelContainer(for: ScrobbleRecord.self, MBIDCache.self)
+            container = samplePlays
+                ? try ModelContainer(for: ScrobbleRecord.self, MBIDCache.self,
+                                     configurations: ModelConfiguration(isStoredInMemoryOnly: true))
+                : try ModelContainer(for: ScrobbleRecord.self, MBIDCache.self)
         } catch {
             fatalError("Couldn't open the scrobble database: \(error)")
         }
+        #if DEBUG
+        if samplePlays { SamplePlays.seed(into: container.mainContext, source: .foreground) }
+        #endif
         UserDefaults.standard.register(defaults: [Keys.ignoreOtherDevices: true])
         ignoreOtherDevices = UserDefaults.standard.bool(forKey: Keys.ignoreOtherDevices)
         lastSync = UserDefaults.standard.object(forKey: Keys.lastSync) as? Date
@@ -252,7 +263,7 @@ final class AppModel {
     }
 
     /// After Last.fm refused the key: asks Last.fm whether it takes it now
-    /// (for example once the owner has Pro) and, if so, sends what waited.
+    /// (for example after a problem on Last.fm's side) and, if so, sends what waited.
     func recheckLastFMKey() async throws {
         guard let client = lastfm.client else { throw LastFMKeyError.noAPIKey }
         do {

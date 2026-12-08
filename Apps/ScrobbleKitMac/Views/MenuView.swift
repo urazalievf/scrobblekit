@@ -7,13 +7,18 @@ import SwiftUI
 struct MenuView: View {
     @Environment(MenuBarController.self) private var controller
     @Environment(\.openSettings) private var openSettings
-    @Query private var recent: [ScrobbleRecord]
+    @AppStorage(PreferencesTab.storageKey) private var tab: PreferencesTab = .general
+    /// The latest plays: the first five are listed, and those from today
+    /// are counted.
+    @Query private var latest: [ScrobbleRecord]
 
     init() {
         var descriptor = FetchDescriptor<ScrobbleRecord>(sortBy: [SortDescriptor(\.listenedAt, order: .reverse)])
-        descriptor.fetchLimit = 5
-        _recent = Query(descriptor)
+        descriptor.fetchLimit = 300
+        _latest = Query(descriptor)
     }
+
+    private var recent: ArraySlice<ScrobbleRecord> { latest.prefix(5) }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -35,10 +40,27 @@ struct MenuView: View {
 
     private var recentSection: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("Recent scrobbles")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
-                .textCase(.uppercase)
+            HStack(alignment: .firstTextBaseline) {
+                Text("Recent scrobbles")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .textCase(.uppercase)
+                Spacer()
+                let today = latest.prefix { Calendar.current.isDateInToday($0.listenedAt) }.count
+                Button {
+                    tab = .charts
+                    NSApp.activate()
+                    openSettings()
+                } label: {
+                    HStack(spacing: 4) {
+                        Text("Today \(today)").monospacedDigit()
+                        Image(systemName: "chart.bar.xaxis")
+                    }
+                    .font(.caption.weight(.medium))
+                }
+                .buttonStyle(.borderless)
+                .help("Open Charts")
+            }
             if recent.isEmpty {
                 Text("Nothing scrobbled yet. Play something in Music.")
                     .font(.callout)

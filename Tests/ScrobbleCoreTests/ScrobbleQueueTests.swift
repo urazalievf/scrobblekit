@@ -13,7 +13,7 @@ final class ScrobbleQueueTests: XCTestCase {
         container = try ModelContainer(
             for: ScrobbleRecord.self, configurations: ModelConfiguration(isStoredInMemoryOnly: true)
         )
-        defaults = UserDefaults(suiteName: "ScrobbleQueueTests-\(UUID())")
+        defaults = MemoryDefaults()
     }
 
     private func lastfmAccepted(_ count: Int, ignoredCodes: [Int]? = nil) -> StubTransport.Response {
