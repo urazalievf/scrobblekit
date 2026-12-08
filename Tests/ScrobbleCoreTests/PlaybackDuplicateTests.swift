@@ -99,6 +99,29 @@ final class PlaybackDuplicateTests: XCTestCase {
         XCTAssertTrue(back.isEmpty)
     }
 
+    // Repeat One on iOS when the last report before the loop came 20
+    // seconds before the end: the clock says it played through.
+    func testALoopIsSeenEvenIfTheLastReportCameEarly() {
+        var tracker = PlaybackTracker()
+        let song = track(duration: 200)
+        _ = tracker.handle(track: song, state: .playing, position: 0, at: t0)
+        for second in stride(from: 10, through: 180, by: 10) {
+            _ = tracker.tick(position: Double(second), at: t0 + Double(second))
+        }
+        let looped = tracker.tick(position: 5, at: t0 + 205)
+        XCTAssertEqual(finished(looped).count, 1)
+        XCTAssertEqual(scrobbles(tracker.tick(position: 100, at: t0 + 300)).map(\.listenedAt), [t0 + 200])
+    }
+
+    // Dragging back to the start before the track could have ended is the
+    // same play.
+    func testScrubbingBackToTheStartMidTrackIsNotARepeat() {
+        var tracker = PlaybackTracker()
+        _ = tracker.handle(track: track(duration: 200), state: .playing, position: 0, at: t0)
+        XCTAssertEqual(scrobbles(tracker.tick(position: 150, at: t0 + 150)).count, 1)
+        XCTAssertTrue(tracker.tick(position: 5, at: t0 + 155).isEmpty)
+    }
+
     // On the Mac nothing reports the playhead: the tick alone can't tell a
     // repeat from scrubbing back.
     func testWallClockPassingTheLengthIsNotARepeatWithoutANotice() {

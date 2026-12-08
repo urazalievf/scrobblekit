@@ -181,21 +181,22 @@ public struct PlaybackTracker: Sendable {
     /// track as playing once more, and on iOS the playhead jumps back from
     /// the end to the start. Ends the finished play and starts a new one.
     ///
-    /// With a position, only that jump counts: scrubbing back is the same
-    /// play, and restarting there would scrobble it again within seconds.
-    /// Without one (the Mac), wall-clock time past the track's length counts
-    /// only when the player has just said it's playing (`notified`). The
-    /// timer alone can't tell a repeat from scrubbing back, or from a player
-    /// that quit without saying so, and would restart the play every track
-    /// length.
+    /// With a position, only that jump counts: back to the start, after the
+    /// playhead or the clock says the track reached its end. Scrubbing back
+    /// is the same play, and restarting there would scrobble it again within
+    /// seconds. Without a position (the Mac), wall-clock time past the
+    /// track's length counts only when the player has just said it's playing
+    /// (`notified`). The timer alone can't tell a repeat from scrubbing back,
+    /// or from a player that quit without saying so, and would restart the
+    /// play every track length.
     private mutating func restartIfLooped(
         _ track: PlayingTrack, position: TimeInterval?, notified: Bool, at now: Date
     ) -> [Event]? {
         guard scrobbled, let duration = track.durationSec, duration > Self.minimumDuration else { return nil }
         let length = Double(duration)
+        let reachedEnd = furthestPosition >= length - 15 || wallClock(at: now) >= length
         let looped = if let position {
-            furthestPosition >= length - 15 && position < Self.restartWindow
-                && position + Self.restartWindow < furthestPosition
+            reachedEnd && position < Self.restartWindow && position + Self.restartWindow < furthestPosition
         } else {
             notified && playingSince != nil && wallClock(at: now) >= length
         }
