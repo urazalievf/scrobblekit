@@ -30,6 +30,9 @@ final class MenuBarController {
     private(set) var failedCount = 0
     private(set) var listenbrainzUser: String?
     private(set) var isSyncing = false
+    /// False once Music refused the current-track read because Automation
+    /// access is off (System Settings > Privacy & Security > Automation).
+    private(set) var musicAutomationAllowed = true
 
     /// Read Apple Music's account-wide Recently Played for plays from the
     /// iPhone, CarPlay, iPad or HomePod. Off until the user turns it on.
@@ -109,7 +112,8 @@ final class MenuBarController {
 
         watcher = MusicWatcher(
             onEvent: { [weak self] event in self?.handle(event) },
-            onChange: { [weak self] track, playing in self?.trackChanged(track, playing: playing) }
+            onChange: { [weak self] track, playing in self?.trackChanged(track, playing: playing) },
+            onAutomationAllowed: { [weak self] allowed in self?.musicAutomationAllowed = allowed }
         )
         startFlushLoop()
         if catchOtherDevices { startOtherDevicesLoop() }
@@ -193,6 +197,13 @@ final class MenuBarController {
 
     private func isNowPlaying(_ scrobble: Scrobble) -> Bool {
         nowPlaying?.title == scrobble.track && nowPlaying?.artist == scrobble.artist
+    }
+
+    /// After the user comes back from System Settings: if Music refused the
+    /// current-track read, tries it again (which also clears the hint).
+    func recheckMusicAutomation() {
+        guard !musicAutomationAllowed else { return }
+        watcher?.readCurrentTrack()
     }
 
     // MARK: Other devices
@@ -406,14 +417,35 @@ final class MenuBarController {
 
     // MARK: Launch at login
 
-    var launchesAtLogin: Bool {
-        get { SMAppService.mainApp.status == .enabled }
-        set {
-            do {
-                if newValue { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
-            } catch {
-                Log.auth.error("Launch at login change failed: \(error.localizedDescription, privacy: .public)")
-            }
+    /// Read back from the system after every change and when General
+    /// appears: Login Items in System Settings can switch it off.
+    private(set) var launchAtLoginStatus = SMAppService.mainApp.status
+    private(set) var launchAtLoginError: String?
+
+    /// On while registered, including while System Settings holds it for
+    /// approval; `launchAtLoginNeedsApproval` explains that case.
+    var launchesAtLogin: Bool { launchAtLoginStatus == .enabled || launchAtLoginNeedsApproval }
+    var launchAtLoginNeedsApproval: Bool { launchAtLoginStatus == .requiresApproval }
+
+    func refreshLaunchAtLogin() {
+        launchAtLoginStatus = SMAppService.mainApp.status
+    }
+
+    func setLaunchesAtLogin(_ on: Bool) {
+        launchAtLoginError = nil
+        do {
+            if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
+        } catch {
+            Log.auth.error("Launch at login change failed: \(error.localizedDescription, privacy: .public)")
+            launchAtLoginError = "Couldn't change this: \(error.localizedDescription)"
         }
+        refreshLaunchAtLogin()
+        // Registering while Login Items has it switched off fails; the
+        // approval note says what to do, so no error on top of it.
+        if launchAtLoginNeedsApproval { launchAtLoginError = nil }
+    }
+
+    func openLoginItemsSettings() {
+        SMAppService.openSystemSettingsLoginItems()
     }
 }

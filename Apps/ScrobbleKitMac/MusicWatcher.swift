@@ -12,6 +12,8 @@ import ScrobbleCore
 final class MusicWatcher {
     static let notification = Notification.Name("com.apple.Music.playerInfo")
     nonisolated static let bundleID = "com.apple.Music"
+    /// errAEEventNotPermitted: Automation access to Music is off.
+    private nonisolated static let eventNotPermitted = -1743
 
     private var tracker = PlaybackTracker()
     private var observer: NSObjectProtocol?
@@ -20,10 +22,18 @@ final class MusicWatcher {
     private var timer: Timer?
     private let onEvent: (PlaybackTracker.Event) -> Void
     private let onChange: (PlayingTrack?, Bool) -> Void
+    private let onAutomationAllowed: (Bool) -> Void
 
-    init(onEvent: @escaping (PlaybackTracker.Event) -> Void, onChange: @escaping (PlayingTrack?, Bool) -> Void) {
+    /// `onAutomationAllowed` gets the outcome of each current-track read:
+    /// false when Music refused it because Automation access is off.
+    init(
+        onEvent: @escaping (PlaybackTracker.Event) -> Void,
+        onChange: @escaping (PlayingTrack?, Bool) -> Void,
+        onAutomationAllowed: @escaping (Bool) -> Void
+    ) {
         self.onEvent = onEvent
         self.onChange = onChange
+        self.onAutomationAllowed = onAutomationAllowed
 
         observer = DistributedNotificationCenter.default().addObserver(
             forName: Self.notification, object: nil, queue: .main
@@ -139,12 +149,26 @@ final class MusicWatcher {
 
     // MARK: Launch-time read
 
-    private func readCurrentTrack() {
+    /// Runs at launch, and again when Automation access was off and may
+    /// have been turned on since. Does nothing while a track is followed.
+    func readCurrentTrack() {
         guard Self.isMusicRunning else { return }
         Task.detached(priority: .utility) {
-            guard let snapshot = Self.currentTrackViaAppleScript() else { return }
-            await MainActor.run { self.applySnapshot(snapshot) }
+            let (snapshot, errorNumber) = Self.currentTrackViaAppleScript()
+            await MainActor.run { self.applyRead(snapshot, errorNumber: errorNumber) }
         }
+    }
+
+    private func applyRead(_ snapshot: Snapshot?, errorNumber: Int?) {
+        if let errorNumber {
+            Log.capture.error("Couldn't read Music's current track (AppleScript error \(errorNumber, privacy: .public))")
+            // Without Automation access the track playing at launch goes
+            // untracked until Music posts its next notice; say so in General.
+            if errorNumber == Self.eventNotPermitted { onAutomationAllowed(false) }
+            return
+        }
+        onAutomationAllowed(true)
+        if let snapshot { applySnapshot(snapshot) }
     }
 
     private struct Snapshot: Sendable {
@@ -177,8 +201,8 @@ final class MusicWatcher {
     }
 
     /// Runs off the main thread: the first call can wait on the Automation
-    /// permission prompt.
-    private nonisolated static func currentTrackViaAppleScript() -> Snapshot? {
+    /// permission prompt. No snapshot and no error: Music is stopped.
+    private nonisolated static func currentTrackViaAppleScript() -> (Snapshot?, errorNumber: Int?) {
         let source = """
         tell application "Music"
             if player state is stopped then return {}
@@ -188,14 +212,16 @@ final class MusicWatcher {
         end tell
         """
         var error: NSDictionary?
-        guard let result = NSAppleScript(source: source)?.executeAndReturnError(&error),
-              result.numberOfItems == 8
-        else { return nil }
+        guard let result = NSAppleScript(source: source)?.executeAndReturnError(&error) else {
+            return (nil, (error?[NSAppleScript.errorNumber] as? Int) ?? 0)
+        }
+        guard result.numberOfItems == 8 else { return (nil, nil) }
         func string(_ index: Int) -> String { result.atIndex(index)?.stringValue ?? "" }
         func number(_ index: Int) -> Double { result.atIndex(index)?.doubleValue ?? 0 }
-        return Snapshot(
+        let snapshot = Snapshot(
             title: string(1), artist: string(2), album: string(3), albumArtist: string(4), persistentID: string(5),
             duration: number(6), position: number(7), playing: string(8) == "playing"
         )
+        return (snapshot, nil)
     }
 }
