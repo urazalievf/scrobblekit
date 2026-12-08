@@ -8,9 +8,16 @@ final class StubTransport: HTTPTransport, @unchecked Sendable {
         var status: Int
         var body: Data
         var headers: [String: String] = [:]
+        /// Thrown instead of answering, like a request that never got a response.
+        var error: (any Error)?
 
         static func json(_ body: String, status: Int = 200, headers: [String: String] = [:]) -> Response {
             Response(status: status, body: Data(body.utf8), headers: headers)
+        }
+
+        /// The request fails without a response: offline, or cancelled.
+        static func failure(_ error: any Error) -> Response {
+            Response(status: 0, body: Data(), error: error)
         }
     }
 
@@ -34,6 +41,7 @@ final class StubTransport: HTTPTransport, @unchecked Sendable {
             return queued.isEmpty ? nil : queued.removeFirst()
         }
         guard let response = next else { throw URLError(.resourceUnavailable) }
+        if let error = response.error { throw error }
         let http = HTTPURLResponse(
             url: request.url!, statusCode: response.status, httpVersion: "HTTP/1.1", headerFields: response.headers
         )!

@@ -10,9 +10,7 @@ final class ScrobbleQueueTests: XCTestCase {
     private let lbOK = StubTransport.Response.json(#"{"status":"ok"}"#)
 
     override func setUpWithError() throws {
-        container = try ModelContainer(
-            for: ScrobbleRecord.self, configurations: ModelConfiguration(isStoredInMemoryOnly: true)
-        )
+        container = try ModelContainerFactory.inMemory()
         defaults = MemoryDefaults()
     }
 
@@ -24,14 +22,14 @@ final class ScrobbleQueueTests: XCTestCase {
     }
 
     private func queue(
-        lastfm: StubTransport, listenbrainz: StubTransport,
-        sessionKey: String? = "SK", token: String? = "TOKEN"
+        lastfm: any HTTPTransport, listenbrainz: any HTTPTransport,
+        sessionKey: String? = "SK", token: String? = "TOKEN", resolver: MBIDResolver? = nil
     ) -> ScrobbleQueue {
         ScrobbleQueue(
             context: container.mainContext,
             lastfm: LastFMClient(apiKey: "key", sharedSecret: "secret", transport: lastfm),
             listenbrainz: ListenBrainzClient(transport: listenbrainz),
-            resolver: nil,
+            resolver: resolver,
             credentials: { Credentials(lastfmSessionKey: sessionKey, listenbrainzToken: token) },
             defaults: defaults
         )
@@ -246,8 +244,10 @@ final class ScrobbleQueueTests: XCTestCase {
     // MARK: Flushing while a flush runs
 
     // Logging in while a flush is out: the second request isn't dropped, the
-    // flush runs once more when the first ends.
-    func testFlushAskedForDuringAFlushRunsWhenItEnds() async throws {
+    // flush runs once more when the first ends. The second caller (Sync Now,
+    // the Sync Scrobbles shortcut) waits for that and gets what was sent,
+    // instead of reading the counts before anything went out.
+    func testFlushAskedForDuringAFlushWaitsForItAndRunsOnceMore() async throws {
         let session = LockedBox<String?>(nil)
         let lb = GatedTransport(StubTransport(lbOK))
         let lastfm = StubTransport(lastfmAccepted(1))
@@ -263,15 +263,19 @@ final class ScrobbleQueueTests: XCTestCase {
         await lb.waitUntilHeld()
 
         session.value = "SK"
-        let second = await queue.flush(now: now)
-        XCTAssertEqual(second, FlushReport(), "returns at once while the first runs")
+        let second = Task { await queue.flush(now: now) }
+        await Task.yield() // the second caller joins the running flush
 
         lb.release()
         let report = await first.value
+        let secondReport = await second.value
         XCTAssertTrue(record.listenbrainzSent)
         XCTAssertTrue(record.lastfmSent, "the follow-up flush sent it with the new login")
         XCTAssertEqual(report.lastfmSent, 1)
         XCTAssertEqual(report.listenbrainzSent, 1)
+        XCTAssertEqual(secondReport, report, "the second caller gets the running flush's result")
+        XCTAssertEqual(lastfm.requests.count, 1)
+        XCTAssertEqual(lb.inner.requests.count, 1)
     }
 
     func testVersionZeroOneSuspensionCarriesOver() {
@@ -373,6 +377,289 @@ final class ScrobbleQueueTests: XCTestCase {
         XCTAssertEqual(record.attempts, 0)
         XCTAssertFalse(record.permanentlyFailed)
         XCTAssertNil(record.nextAttemptAt)
+    }
+
+    // MARK: Cancellation
+
+    // iOS ends an expired background task by cancelling it. Before, every
+    // request then failed with URLError.cancelled and each due play got a
+    // counted failure and "Retrying: cancelled"; ten of those and it was
+    // given up on.
+    func testCancelledRequestsAreNotFailures() async throws {
+        let lastfm = StubTransport(.failure(URLError(.cancelled)))
+        let lb = StubTransport(.failure(CancellationError()))
+        let queue = queue(lastfm: lastfm, listenbrainz: lb)
+        let record = try await enqueue(queue, ["One"])[0]
+
+        let report = await queue.flush(now: now)
+        XCTAssertEqual(report.failed, 0)
+        XCTAssertEqual(record.attempts, 0)
+        XCTAssertNil(record.nextAttemptAt)
+        XCTAssertNil(record.lastError)
+        XCTAssertEqual(queue.status.lastfm, .unknown, "not shown as a problem")
+        XCTAssertEqual(queue.status.listenbrainz, .unknown)
+    }
+
+    func testFlushInACancelledTaskSendsNothing() async throws {
+        let lastfm = StubTransport(lastfmAccepted(1))
+        let lb = StubTransport(lbOK)
+        let queue = queue(lastfm: lastfm, listenbrainz: lb)
+        let record = try await enqueue(queue, ["One"])[0]
+
+        let task = Task { await queue.flush(now: now) }
+        task.cancel()
+        _ = await task.value
+        XCTAssertTrue(lastfm.requests.isEmpty)
+        XCTAssertTrue(lb.requests.isEmpty)
+        XCTAssertEqual(record.attempts, 0)
+    }
+
+    // Cancelled while the first of two batches is out: that batch counts,
+    // the second isn't sent, and nothing is held against the plays.
+    func testCancellingStopsBetweenBatchesAndKeepsWhatWasSent() async throws {
+        let lastfm = GatedTransport(StubTransport(lastfmAccepted(50), lastfmAccepted(10)))
+        let lb = StubTransport(lbOK)
+        let queue = queue(lastfm: lastfm, listenbrainz: lb)
+        let records = try await enqueue(queue, (1...60).map { "Track \($0)" })
+
+        let task = Task { await queue.flush(now: now) }
+        await lastfm.waitUntilHeld()
+        task.cancel()
+        lastfm.release()
+        let report = await task.value
+
+        XCTAssertEqual(lastfm.inner.requests.count, 1, "the second batch isn't sent")
+        XCTAssertEqual(report.lastfmSent, 50)
+        XCTAssertEqual(records.filter(\.lastfmSent).count, 50)
+        XCTAssertTrue(lb.requests.isEmpty)
+        XCTAssertTrue(records.allSatisfy { $0.attempts == 0 })
+    }
+
+    // MARK: Saving as it goes
+
+    // The app can be killed between batches. Last.fm's accepted batch is
+    // saved before ListenBrainz is asked, so it isn't sent to Last.fm twice.
+    func testAcceptedBatchIsSavedBeforeTheNextRequest() async throws {
+        let lb = GatedTransport(StubTransport(lbOK))
+        let queue = queue(lastfm: StubTransport(lastfmAccepted(1)), listenbrainz: lb)
+        _ = try await enqueue(queue, ["One"])
+
+        let task = Task { await queue.flush(now: now) }
+        await lb.waitUntilHeld()
+        let saved = try ModelContext(container).fetch(FetchDescriptor<ScrobbleRecord>())
+        XCTAssertEqual(saved.map(\.lastfmSent), [true], "in the store, not only in memory")
+        lb.release()
+        _ = await task.value
+    }
+
+    // MARK: Plays deleted while a request is out
+
+    func testPlayDeletedWhileItsBatchIsOutIsLeftAlone() async throws {
+        let lastfm = GatedTransport(StubTransport(lastfmAccepted(2)))
+        let lb = StubTransport(lbOK)
+        let queue = queue(lastfm: lastfm, listenbrainz: lb)
+        let records = try await enqueue(queue, ["One", "Two"])
+
+        let task = Task { await queue.flush(now: now) }
+        await lastfm.waitUntilHeld()
+        queue.delete(records[0])
+        lastfm.release()
+        let report = await task.value
+
+        XCTAssertEqual(report.lastfmSent, 1)
+        XCTAssertEqual(report.listenbrainzSent, 1, "the deleted play isn't sent on")
+        XCTAssertTrue(records[1].lastfmSent)
+        XCTAssertEqual(lb.requests.first?.jsonBody?["listen_type"] as? String, "single")
+        let left = try container.mainContext.fetch(FetchDescriptor<ScrobbleRecord>())
+        XCTAssertEqual(left.map(\.track), ["Two"])
+    }
+
+    private func gatedResolver() -> (MBIDResolver, GatedTransport) {
+        let musicbrainz = GatedTransport(StubTransport(MusicBrainzFixtures.reckoner))
+        let client = MusicBrainzClient(transport: musicbrainz, now: { Date(timeIntervalSince1970: 0) }, sleep: { _ in })
+        return (MBIDResolver(modelContainer: container, client: client), musicbrainz)
+    }
+
+    private let reckoner = Scrobble(artist: "Radiohead", track: "Reckoner", album: "In Rainbows",
+                                    durationSec: 290, listenedAt: Date(timeIntervalSince1970: 1_799_999_000))
+
+    func testPlayDeletedDuringItsMusicBrainzLookupIsLeftAlone() async throws {
+        let (resolver, musicbrainz) = gatedResolver()
+        let queue = queue(lastfm: StubTransport(), listenbrainz: StubTransport(), resolver: resolver)
+        let record = try await queue.enqueue(reckoner, source: .poll, now: now, resolvingMBID: false)
+
+        let resolving = Task { await queue.resolveMissingMBIDs([record], now: now) }
+        await musicbrainz.waitUntilHeld()
+        queue.delete(record)
+        musicbrainz.release()
+        await resolving.value
+
+        XCTAssertNil(record.recordingMBID, "not written to after it was deleted")
+        XCTAssertTrue(try container.mainContext.fetch(FetchDescriptor<ScrobbleRecord>()).isEmpty)
+    }
+
+    // MARK: Live plays are stored first
+
+    // The MusicBrainz lookup waits its turn and can take up to a minute.
+    // The play is saved before it starts, so a suspended or quit app
+    // doesn't lose it.
+    func testLivePlayIsStoredBeforeItsMusicBrainzLookup() async throws {
+        let (resolver, musicbrainz) = gatedResolver()
+        let queue = queue(lastfm: StubTransport(), listenbrainz: StubTransport(), resolver: resolver)
+
+        let enqueueing = Task { _ = try await queue.enqueue(reckoner, source: .mac, now: now) }
+        await musicbrainz.waitUntilHeld()
+        let saved = try ModelContext(container).fetch(FetchDescriptor<ScrobbleRecord>())
+        XCTAssertEqual(saved.map(\.track), ["Reckoner"], "saved while MusicBrainz is asked")
+
+        musicbrainz.release()
+        try await enqueueing.value
+        let record = try XCTUnwrap(container.mainContext.fetch(FetchDescriptor<ScrobbleRecord>()).first)
+        XCTAssertEqual(record.recordingMBID, "d9b46ecb-5472-4dcd-8fa4-dd6723189e27")
+        XCTAssertEqual(record.releaseMBID, "f6efda86-0000-4000-8000-000000000000")
+    }
+
+    // MARK: Errors on plays
+
+    // With one service connected a play is never sent to both, so its error
+    // has to clear when the service that owes it takes it.
+    func testErrorClearsWhenThePlayIsSent() async throws {
+        let lb = StubTransport(.failure(URLError(.notConnectedToInternet)), lbOK)
+        let queue = queue(lastfm: StubTransport(), listenbrainz: lb, sessionKey: nil)
+        let record = try await enqueue(queue, ["One"])[0]
+
+        _ = await queue.flush(now: now)
+        XCTAssertNotNil(record.lastError)
+        _ = await queue.flush(now: now + 30)
+        XCTAssertTrue(record.listenbrainzSent)
+        XCTAssertNil(record.lastError)
+    }
+
+    func testErrorStaysWhileAnotherServiceStillFails() async throws {
+        let lb = StubTransport(.json(#"{"code":503}"#, status: 503))
+        let queue = queue(lastfm: StubTransport(lastfmAccepted(1)), listenbrainz: lb)
+        let record = try await enqueue(queue, ["One"])[0]
+        _ = await queue.flush(now: now)
+        XCTAssertTrue(record.lastfmSent)
+        XCTAssertEqual(record.lastError, "ListenBrainz HTTP 503")
+    }
+
+    // MARK: Expired logins
+
+    // A dead session or token gets one request, not one a minute, until the
+    // user logs in again.
+    func testExpiredLoginIsNotRetriedUntilCredentialsChange() async throws {
+        let lastfm = StubTransport(.json(#"{"error":9,"message":"Invalid session key"}"#, status: 403), lastfmAccepted(1))
+        let lb = StubTransport(.json(#"{"code":401,"error":"Invalid token"}"#, status: 401), lbOK)
+        let queue = queue(lastfm: lastfm, listenbrainz: lb)
+        let record = try await enqueue(queue, ["One"])[0]
+
+        _ = await queue.flush(now: now)
+        XCTAssertEqual(queue.status.lastfm, .needsLogin)
+        XCTAssertEqual(queue.status.listenbrainz, .needsLogin)
+
+        _ = await queue.flush(now: now + 60)
+        await queue.sendNowPlaying(reckoner)
+        XCTAssertEqual(lastfm.requests.count, 1)
+        XCTAssertEqual(lb.requests.count, 1)
+        XCTAssertEqual(queue.status.lastfm, .needsLogin)
+
+        queue.credentialsChanged()
+        _ = await queue.flush(now: now + 120)
+        XCTAssertTrue(record.lastfmSent)
+        XCTAssertTrue(record.listenbrainzSent)
+    }
+
+    // MARK: Listens ListenBrainz refuses
+
+    private let lbRefused = StubTransport.Response.json(
+        #"{"code":400,"error":"Value for track_name is too long."}"#, status: 400
+    )
+
+    // One listen ListenBrainz won't take used to fail its whole batch of up
+    // to 100, ten times over; then every play in it was given up on, and
+    // what Last.fm still owed was dropped with it.
+    func testOneRefusedListenDoesNotSinkItsBatch() async throws {
+        let session = LockedBox<String?>(nil)
+        // [A B C D] refused; [A B] taken; [C D] refused; [C] refused; [D] taken.
+        let lb = StubTransport(lbRefused, lbOK, lbRefused, lbRefused, lbOK)
+        let lastfm = StubTransport(lastfmAccepted(4))
+        let queue = ScrobbleQueue(
+            context: container.mainContext,
+            lastfm: LastFMClient(apiKey: "key", sharedSecret: "secret", transport: lastfm),
+            listenbrainz: ListenBrainzClient(transport: lb), resolver: nil,
+            credentials: { Credentials(lastfmSessionKey: session.value, listenbrainzToken: "TOKEN") },
+            defaults: defaults
+        )
+        let records = try await enqueue(queue, ["A", "B", "C", "D"])
+
+        let report = await queue.flush(now: now)
+        XCTAssertEqual(lb.requests.count, 5)
+        XCTAssertEqual(records.map(\.listenbrainzSent), [true, true, false, true])
+        XCTAssertEqual(records[2].listenbrainzRefusal, "ListenBrainz rejected the listen: Value for track_name is too long.")
+        XCTAssertEqual(records[2].lastError, records[2].listenbrainzRefusal)
+        XCTAssertEqual(records[2].attempts, 0, "resending won't help, so it isn't a retry")
+        XCTAssertFalse(records[2].permanentlyFailed, "Last.fm can still take it")
+        XCTAssertEqual(report.listenbrainzSent, 3)
+        XCTAssertEqual(report.failed, 1)
+        XCTAssertEqual(queue.failedCount(), 1)
+        XCTAssertEqual(queue.status.listenbrainz, .ok)
+
+        _ = await queue.flush(now: now + 3600)
+        XCTAssertEqual(lb.requests.count, 5, "not sent to ListenBrainz again")
+
+        session.value = "SK"
+        queue.credentialsChanged()
+        _ = await queue.flush(now: now + 7200)
+        XCTAssertTrue(records.allSatisfy(\.lastfmSent), "Last.fm gets every play, the refused one too")
+        XCTAssertEqual(records[2].lastError, records[2].listenbrainzRefusal, "the refusal still shows")
+        XCTAssertEqual(queue.pendingCount(now: now + 7200), 0)
+    }
+
+    func testRetryingARefusedListenSendsItToListenBrainzAgain() async throws {
+        let lb = StubTransport(lbRefused, lbOK)
+        let queue = queue(lastfm: StubTransport(lastfmAccepted(1)), listenbrainz: lb)
+        let record = try await enqueue(queue, ["One"])[0]
+        _ = await queue.flush(now: now)
+        XCTAssertNotNil(record.listenbrainzRefusal)
+        XCTAssertTrue(record.lastfmSent)
+        XCTAssertFalse(RetryPolicy.isDue(record, now: now), "nothing left to send")
+
+        queue.retryNow(record)
+        XCTAssertEqual(queue.failedCount(), 0)
+        _ = await queue.flush(now: now)
+        XCTAssertTrue(record.listenbrainzSent)
+        XCTAssertNil(record.lastError)
+    }
+
+    // A play that failed on both services nine times and then reached
+    // Last.fm isn't given up on at ListenBrainz's next failure: Last.fm's
+    // failures no longer count against it.
+    func testAServiceTakingThePlayStartsTheFailureCountAgain() async throws {
+        let lb = StubTransport(.json(#"{"code":503}"#, status: 503))
+        let queue = queue(lastfm: StubTransport(lastfmAccepted(1)), listenbrainz: lb)
+        let record = try await enqueue(queue, ["One"])[0]
+        record.attempts = 9
+        _ = await queue.flush(now: now)
+        XCTAssertTrue(record.lastfmSent)
+        XCTAssertEqual(record.attempts, 1)
+        XCTAssertFalse(record.permanentlyFailed)
+    }
+
+    // MARK: Connected services
+
+    func testPendingCountOnlyCountsConnectedServices() async throws {
+        let lastfmOnly = queue(lastfm: StubTransport(lastfmAccepted(1)), listenbrainz: StubTransport(), token: nil)
+        let record = try await enqueue(lastfmOnly, ["One"])[0]
+        XCTAssertEqual(lastfmOnly.pendingCount(now: now), 1)
+        _ = await lastfmOnly.flush(now: now)
+        XCTAssertTrue(record.lastfmSent)
+        XCTAssertEqual(lastfmOnly.pendingCount(now: now), 0, "ListenBrainz isn't connected")
+
+        let listenbrainzOnly = queue(lastfm: StubTransport(), listenbrainz: StubTransport(), sessionKey: nil)
+        XCTAssertEqual(listenbrainzOnly.pendingCount(now: now), 1)
+        let neither = queue(lastfm: StubTransport(), listenbrainz: StubTransport(), sessionKey: nil, token: nil)
+        XCTAssertEqual(neither.pendingCount(now: now), 0)
     }
 }
 

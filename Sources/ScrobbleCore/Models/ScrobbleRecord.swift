@@ -47,13 +47,20 @@ public final class ScrobbleRecord {
     public var source: ScrobbleSource
     public var lastfmSent: Bool
     public var listenbrainzSent: Bool
-    /// Failed send attempts, counted across both services.
+    /// Failed send attempts since a service last took the play, counted
+    /// across both services. A service taking it starts the count again, so
+    /// one service's failures don't use up the other's attempts.
     public var attempts: Int
     public var lastError: String?
     /// When `RetryPolicy` allows the next attempt; nil if never failed.
     public var nextAttemptAt: Date?
     public var createdAt: Date
     public var permanentlyFailed: Bool
+    /// Why ListenBrainz refused this listen (HTTP 400), as shown to the user;
+    /// nil unless it did. Resending it unchanged won't help, so it isn't sent
+    /// there again until `ScrobbleQueue.retryNow`. Last.fm still gets the
+    /// play. Optional so existing stores migrate without a default.
+    public var listenbrainzRefusal: String?
 
     public init(_ scrobble: Scrobble, source: ScrobbleSource, createdAt: Date = Date()) {
         id = UUID()
@@ -75,6 +82,7 @@ public final class ScrobbleRecord {
         nextAttemptAt = nil
         self.createdAt = createdAt
         permanentlyFailed = false
+        listenbrainzRefusal = nil
     }
 
     /// The play as the API clients send it. A stored duration of 0 becomes nil.
@@ -89,4 +97,8 @@ public final class ScrobbleRecord {
 
     /// True once both services have accepted the play.
     public var isFullySent: Bool { lastfmSent && listenbrainzSent }
+
+    /// True while ListenBrainz may still take the play: not sent, and not
+    /// refused.
+    public var owesListenBrainz: Bool { !listenbrainzSent && listenbrainzRefusal == nil }
 }
