@@ -33,14 +33,22 @@ struct SettingsView: View {
 
                 Section {
                     LabeledContent("Apple Music access") {
-                        HStack(spacing: 5) {
-                            Image(systemName: model.musicAuthorized ? "checkmark.circle.fill" : "xmark.circle.fill")
-                            Text(model.musicAuthorized ? "Allowed" : "Not allowed")
-                        }
-                        .foregroundStyle(model.musicAuthorized ? .green : .red)
+                        StateLabel(model.musicAccess.label, isOn: model.musicAuthorized)
                     }
-                    if !model.musicAuthorized {
-                        Button("Allow Apple Music Access") { Task { await model.requestMusicAccess() } }
+                    if let note = model.musicAccess.note {
+                        Text(note).font(.footnote).foregroundStyle(.secondary)
+                    }
+                    MusicAccessButton()
+
+                    LabeledContent("Background App Refresh") {
+                        StateLabel(refresh.label, isOn: refresh.isOn, isPaused: refresh.status == .available)
+                    }
+                    if let note = refresh.note {
+                        Text(note).font(.footnote).foregroundStyle(.secondary)
+                    }
+                    // One button serves both: Settings shows them on the same page.
+                    if refresh.status == .denied && model.musicAccess != .denied {
+                        OpenSettingsButton()
                     }
                 } header: {
                     Text("Background")
@@ -56,7 +64,13 @@ struct SettingsView: View {
             }
             .accountDestinations()
             .navigationTitle("Settings")
+            .animation(.smooth, value: model.musicAccess)
+            .animation(.smooth, value: refresh)
         }
+    }
+
+    private var refresh: BackgroundRefreshState {
+        BackgroundRefreshState(status: model.backgroundRefresh, lowPowerMode: model.lowPowerMode)
     }
 
     static var version: String {
@@ -64,5 +78,27 @@ struct SettingsView: View {
         let short = info?["CFBundleShortVersionString"] as? String ?? "?"
         let build = info?["CFBundleVersion"] as? String ?? "?"
         return "\(short) (\(build))"
+    }
+}
+
+/// A green tick when something is on; orange when it's only paused, red
+/// when it's off.
+private struct StateLabel: View {
+    let text: String
+    let isOn: Bool
+    let isPaused: Bool
+
+    init(_ text: String, isOn: Bool, isPaused: Bool = false) {
+        self.text = text
+        self.isOn = isOn
+        self.isPaused = isPaused
+    }
+
+    var body: some View {
+        HStack(spacing: 5) {
+            Image(systemName: isOn ? "checkmark.circle.fill" : isPaused ? "pause.circle.fill" : "xmark.circle.fill")
+            Text(text)
+        }
+        .foregroundStyle(isOn ? .green : isPaused ? .orange : .red)
     }
 }

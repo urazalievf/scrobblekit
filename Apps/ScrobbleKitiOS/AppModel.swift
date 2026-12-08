@@ -3,6 +3,7 @@ import MusicKit
 import ScrobbleCore
 import SwiftData
 import SwiftUI
+import UIKit
 
 /// Owns the iPhone app's runtime: database, queue, the three capture layers
 /// and logins. Background tasks and the Shortcuts intent call `sync()`.
@@ -26,7 +27,13 @@ final class AppModel {
     private(set) var listenbrainzUser: String?
     private(set) var isSyncing = false
     private(set) var lastSync: Date?
-    private(set) var musicAuthorized = false
+    /// iOS asks for Apple Music access once: after a no only Settings can
+    /// allow it, and when it's restricted not even that.
+    private(set) var musicAccess: MusicAuthorization.Status
+    /// Whether iOS runs the app's background tasks at all.
+    private(set) var backgroundRefresh = UIBackgroundRefreshStatus.available
+    /// Low Power Mode pauses background refresh while it's on.
+    private(set) var lowPowerMode = false
     private(set) var recap: ListeningSummary?
     private(set) var recapSentence: String?
     private(set) var isLoadingRecap = false
@@ -91,7 +98,8 @@ final class AppModel {
 
         recentSync = RecentPlaysSync(poller: poller, queue: queue)
         listenbrainzUser = listenbrainzAuth.username
-        musicAuthorized = MusicAuthorization.currentStatus == .authorized
+        musicAccess = MusicAuthorization.currentStatus
+        lowPowerMode = ProcessInfo.processInfo.isLowPowerModeEnabled
         refreshCounts()
 
         monitor.onEvent = { [weak self] event in self?.handle(event) }
@@ -99,6 +107,8 @@ final class AppModel {
     }
 
     var lastfmUser: String? { lastfm.username }
+
+    var musicAuthorized: Bool { musicAccess == .authorized }
 
     var lastfmStatus: AccountStatus {
         AccountStatus.lastFM(user: lastfm.username, hasKey: lastfm.keys != nil, state: queue.status.lastfm)
@@ -108,8 +118,13 @@ final class AppModel {
         AccountStatus.listenBrainz(user: listenbrainzUser, state: queue.status.listenbrainz)
     }
 
+    /// Without Apple Music access nothing new can be caught, so that comes
+    /// before anything about the accounts.
     var summary: StatusSummary {
-        StatusSummary.make(
+        if let headline = musicAccess.headline {
+            return StatusSummary(level: .problem, headline: headline)
+        }
+        return StatusSummary.make(
             status: queue.status,
             lastfmConnected: lastfmUser != nil,
             listenbrainzConnected: listenbrainzUser != nil,
@@ -121,9 +136,17 @@ final class AppModel {
     // MARK: Lifecycle
 
     func becameActive() {
-        musicAuthorized = MusicAuthorization.currentStatus == .authorized
+        refreshPermissions()
         monitor.start()
         Task { await sync() }
+    }
+
+    /// The user may have changed these in Settings, or turned on Low Power
+    /// Mode, while the app was away.
+    private func refreshPermissions() {
+        musicAccess = MusicAuthorization.currentStatus
+        backgroundRefresh = UIApplication.shared.backgroundRefreshStatus
+        lowPowerMode = ProcessInfo.processInfo.isLowPowerModeEnabled
     }
 
     func enteredBackground() {
@@ -131,12 +154,14 @@ final class AppModel {
         BackgroundTaskScheduler.scheduleAll()
     }
 
+    /// Shows iOS's prompt. Only does something while iOS hasn't asked yet;
+    /// after that the views offer Settings instead.
     func requestMusicAccess() async {
         _ = await MusicAuthorization.request()
         _ = await withCheckedContinuation { continuation in
             MPMediaLibrary.requestAuthorization { continuation.resume(returning: $0) }
         }
-        musicAuthorized = MusicAuthorization.currentStatus == .authorized
+        musicAccess = MusicAuthorization.currentStatus
         monitor.start()
     }
 

@@ -95,15 +95,26 @@ private struct StatusCard: View {
                 }
             }
 
+            if let note = model.musicAccess.note {
+                MusicAccessButton(fillsWidth: true)
+                    .font(.subheadline.weight(.semibold))
+                    .buttonStyle(.borderedProminent)
+                    .buttonBorderShape(.capsule)
+                Text(note)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
             if nothingConnected {
-                Button {
-                    openSettings(.listenbrainz)
-                } label: {
-                    Label("Connect an Account", systemImage: "link")
-                        .font(.subheadline.weight(.semibold))
-                        .frame(maxWidth: .infinity)
+                Group {
+                    // Second to Apple Music access when both are missing.
+                    if model.musicAuthorized {
+                        connectButton.buttonStyle(.borderedProminent)
+                    } else {
+                        connectButton.buttonStyle(.bordered)
+                    }
                 }
-                .buttonStyle(.borderedProminent)
                 .buttonBorderShape(.capsule)
                 Text("Plays are saved on this iPhone until an account is connected.")
                     .font(.caption)
@@ -122,6 +133,17 @@ private struct StatusCard: View {
         }
         .animation(.smooth, value: summary)
         .animation(.smooth, value: nothingConnected)
+        .animation(.smooth, value: model.musicAccess)
+    }
+
+    private var connectButton: some View {
+        Button {
+            openSettings(.listenbrainz)
+        } label: {
+            Label("Connect an Account", systemImage: "link")
+                .font(.subheadline.weight(.semibold))
+                .frame(maxWidth: .infinity)
+        }
     }
 }
 

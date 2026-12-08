@@ -103,12 +103,19 @@ struct OnboardingView: View {
                         .font(.headline)
                         .transition(.scale.combined(with: .opacity))
                 } else {
-                    Button("Allow Access") { Task { await model.requestMusicAccess() } }
+                    // Once turned down, iOS doesn't ask again: say how to allow it instead.
+                    if model.musicAccess != .notDetermined, let note = model.musicAccess.note {
+                        Text(note)
+                            .font(.callout)
+                            .multilineTextAlignment(.center)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    MusicAccessButton(allowTitle: "Allow Access")
                         .buttonStyle(.bordered)
                         .buttonBorderShape(.capsule)
                 }
             }
-            .animation(.smooth, value: model.musicAuthorized)
+            .animation(.smooth, value: model.musicAccess)
         }
     }
 
