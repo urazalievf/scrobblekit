@@ -25,8 +25,9 @@ unzip it and move **ScrobbleKit** to Applications. It's signed and notarized
 by Apple, and needs macOS 14 or later. It sends to ListenBrainz, and to
 Last.fm with a Last.fm API key you paste in once (see below).
 
-**iPhone:** a private TestFlight beta for [Patreon](https://www.patreon.com/furazaliev)
-supporters. Anyone can build it themselves (see [Building](#building)).
+**iPhone:** a free public beta that anyone can join:
+[join on TestFlight](https://testflight.apple.com/join/RyrHZXcX). You can also
+build it yourself (see [Building](#building)).
 
 ## Last.fm and API keys
 
@@ -341,9 +342,11 @@ players), social features, multiple users, Apple Watch and iPad layouts.
 
 ## Sponsor
 
-ScrobbleKit is free. If it's useful to you, you can back my work through
+The code and the TestFlight beta are free. If ScrobbleKit is useful to you,
+you can back my work through
 [GitHub Sponsors](https://github.com/sponsors/urazalievf) or
-[Patreon](https://www.patreon.com/furazaliev).
+[Patreon](https://www.patreon.com/furazaliev). Backing it is a thank-you: it
+doesn't unlock anything, and the beta is open to everyone either way.
 
 ## License
 
