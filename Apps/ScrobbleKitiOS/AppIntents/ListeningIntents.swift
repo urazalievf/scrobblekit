@@ -74,8 +74,8 @@ struct TopArtistsIntent: AppIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult & ReturnsValue<String> & ProvidesDialog {
-        let artists = try await IntentHost.shared.history.topArtists(period.range)
-        let text = artists.sentence(range: period.range)
+        let artists = try await IntentHost.shared.history.topArtistList(period.range)
+        let text = artists.sentence()
         return .result(value: text, dialog: "\(text)")
     }
 }
@@ -97,8 +97,8 @@ struct TopTracksIntent: AppIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult & ReturnsValue<String> & ProvidesDialog {
-        let tracks = try await IntentHost.shared.history.topTracks(period.range)
-        let text = tracks.sentence(range: period.range)
+        let tracks = try await IntentHost.shared.history.topTrackList(period.range)
+        let text = tracks.sentence()
         return .result(value: text, dialog: "\(text)")
     }
 }

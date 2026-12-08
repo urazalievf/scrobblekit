@@ -173,6 +173,74 @@ final class ListeningReportTests: XCTestCase {
         XCTAssertEqual(report.activity.map(\.plays), [400, 0, 90], "from the first year with plays")
         XCTAssertEqual(report.plays, 512)
     }
+
+    func testStatisticDaysFollowTheUTCDateEvenFarEastOfUTC() {
+        // Auckland is UTC+13 in December: noon UTC on the 7th is already the 8th there.
+        var auckland = calendar
+        auckland.timeZone = TimeZone(identifier: "Pacific/Auckland")!
+        let wednesday = at("2026-12-09T12:00:00+13:00")
+        let report = ListeningReport.fromStatistics(.week, now: wednesday, calendar: auckland,
+                                                    activity: [ActivityBucket(start: at("2026-12-07T00:00:00Z"), plays: 9)],
+                                                    plays: nil, topArtists: [], topAlbums: [], topTracks: [])
+        XCTAssertEqual(report.activity.map(\.plays), [0, 9, 0, 0, 0, 0, 0], "ListenBrainz's Dec 7 is Monday the 7th")
+    }
+
+    // MARK: Daily average
+
+    func testAllTimeAverageStartsAtTheFirstPlay() {
+        // 404 plays over the last 28 days, the first one 27 days ago.
+        let first = calendar.date(byAdding: .day, value: -27, to: now)!
+        let plays = (0..<404).map { index in
+            Scrobble(artist: "Low", track: "Words", listenedAt: first.addingTimeInterval(Double(index) * 5_700))
+        }
+        let report = ListeningReport.make(.allTime, plays: plays, now: now, calendar: calendar)
+        XCTAssertEqual(report.firstPlay, first)
+        XCTAssertEqual(try XCTUnwrap(report.averagePerDay(now: now, calendar: calendar)), 404.0 / 28, accuracy: 0.001)
+
+        let stats = ListeningReport.fromStatistics(.allTime, now: now, calendar: calendar,
+                                                   activity: [ActivityBucket(start: at("2026-01-01T00:00:00Z"), plays: 404)],
+                                                   plays: 404, topArtists: [], topAlbums: [], topTracks: [], firstPlay: first)
+        XCTAssertEqual(try XCTUnwrap(stats.averagePerDay(now: now, calendar: calendar)), 404.0 / 28, accuracy: 0.001,
+                       "ListenBrainz's oldest listen, when known")
+    }
+
+    func testAverageCountsCalendarDaysAcrossDaylightSaving() {
+        // March 8 has 23 hours in Chicago; half an hour into March 10 is the
+        // 10th day of the month though less than 9 × 24 hours have passed.
+        let early = at("2026-03-10T00:30:00-05:00")
+        let report = ListeningReport.make(.month, plays: [play("Low", "Words", at: "2026-03-02T12:00:00-06:00")],
+                                          now: early, calendar: calendar)
+        XCTAssertEqual(try XCTUnwrap(report.averagePerDay(now: early, calendar: calendar)), 0.1, accuracy: 0.0001)
+
+        XCTAssertNil(ListeningReport.make(.day, plays: [play("Low", "Words", at: "2026-12-07T09:00:00-06:00")],
+                                          now: now, calendar: calendar).averagePerDay(now: now, calendar: calendar),
+                     "a day has no daily average")
+        XCTAssertNil(ListeningReport.make(.week, plays: [], now: now, calendar: calendar).averagePerDay(now: now, calendar: calendar))
+    }
+
+    // MARK: Calendars
+
+    func testReportsUseTheGregorianCalendarWithLocalSettings() {
+        let reports = Calendar.reports
+        XCTAssertEqual(reports.identifier, .gregorian)
+        XCTAssertEqual(reports.timeZone, Calendar.current.timeZone)
+        XCTAssertEqual(reports.firstWeekday, Calendar.current.firstWeekday)
+    }
+
+    // MARK: Whose period ListenBrainz's statistics are for
+
+    func testStatisticsMatchOnlyTheLocalPeriod() {
+        let year2026 = DateInterval(start: at("2026-01-01T00:00:00Z"), end: at("2027-01-01T00:00:00Z"))
+        XCTAssertTrue(StatsRange.thisYear.matches(year2026, now: now, calendar: calendar))
+        XCTAssertFalse(StatsRange.thisYear.matches(year2026, now: at("2027-01-01T00:30:00-06:00"), calendar: calendar),
+                       "just after midnight on Jan 1, ListenBrainz still has last year")
+        let computedYesterday = DateInterval(start: at("2026-01-01T00:00:00Z"), end: at("2026-12-06T23:59:59Z"))
+        XCTAssertTrue(StatsRange.thisYear.matches(computedYesterday, now: now, calendar: calendar))
+        let november = DateInterval(start: at("2026-11-01T00:00:00Z"), end: at("2026-11-30T23:59:59Z"))
+        XCTAssertFalse(StatsRange.thisMonth.matches(november, now: at("2026-12-01T08:00:00-06:00"), calendar: calendar))
+        XCTAssertTrue(StatsRange.thisMonth.matches(nil, now: now, calendar: calendar), "no range given: trusted")
+        XCTAssertTrue(StatsRange.allTime.matches(november, now: now, calendar: calendar))
+    }
 }
 
 @MainActor
@@ -226,6 +294,113 @@ final class ListeningHistoryReportTests: XCTestCase {
         XCTAssertEqual(report.plays, 1)
         XCTAssertFalse(report.fromStatistics)
         XCTAssertEqual(asked?.1, now)
+    }
+
+    private var chicago: Calendar {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "America/Chicago")!
+        calendar.firstWeekday = 1
+        return calendar
+    }
+
+    private func listens(_ timestamps: [Int], oldest: Int? = nil) -> StubTransport.Response {
+        let items = timestamps.map {
+            ##"{"listened_at":\##($0),"track_metadata":{"artist_name":"Low","track_name":"T\##($0)"}}"##
+        }.joined(separator: ",")
+        let extra = oldest.map { ##","oldest_listen_ts":\##($0)"## } ?? ""
+        return .json(##"{"payload":{"count":\##(timestamps.count),"listens":[\##(items)]\##(extra)}}"##)
+    }
+
+    func testLastYearsStatisticsOnNewYearsDayFallBackToCounting() async throws {
+        // 00:30 on Jan 1 in Chicago; ListenBrainz still has 2026's numbers.
+        let newYear = ISO8601DateFormatter().date(from: "2027-01-01T00:30:00-06:00")!
+        let transport = RoutedTransport([
+            ("/artists?", .json(#"{"payload":{"artists":[{"artist_name":"Can","listen_count":99}],"from_ts":1767225600,"to_ts":1798761600}}"#)),
+            ("/releases?", .json(#"{"payload":{"releases":[],"from_ts":1767225600,"to_ts":1798761600}}"#)),
+            ("/recordings?", .json(#"{"payload":{"recordings":[],"from_ts":1767225600,"to_ts":1798761600}}"#)),
+            ("/listening-activity?", .json(#"{"payload":{"from_ts":1735689600,"to_ts":1798761600,"listening_activity":[{"from_ts":1796083200,"to_ts":1798761599,"time_range":"December 2026","listen_count":30}]}}"#)),
+            ("/listens?", listens([1798785000])),
+        ])
+        let history = ListeningHistory(client: ListenBrainzClient(transport: transport), listenbrainzUser: "me",
+                                       localPlays: { _, _ in [] })
+        let report = try await history.report(.year, now: newYear, calendar: chicago)
+        XCTAssertFalse(report.fromStatistics)
+        XCTAssertEqual(report.plays, 1)
+        XCTAssertEqual(report.topArtists.first?.name, "Low", "not last year's top artists")
+    }
+
+    func testAllTimeWithoutStatisticsUsesTheListenCountAndSaysItsPartial() async throws {
+        let transport = RoutedTransport([
+            ("/stats/", .init(status: 204, body: Data())),
+            ("/listen-count", .json(#"{"payload":{"count":80000}}"#)),
+            ("/listens?count=1", listens([1796000000], oldest: 1425211200)),
+            ("/listens?", listens([1796000000, 1795000000])),
+        ])
+        var history = ListeningHistory(client: ListenBrainzClient(transport: transport), listenbrainzUser: "me",
+                                       localPlays: { _, _ in [] })
+        history.sampleLimit = 2
+        let all = try await history.report(.allTime, now: now, calendar: chicago)
+        XCTAssertFalse(all.fromStatistics)
+        XCTAssertEqual(all.plays, 80000, "the account's listen count")
+        XCTAssertEqual(all.sampleSize, 2)
+        XCTAssertFalse(all.playsAreLowerBound)
+        XCTAssertEqual(all.firstPlay, Date(timeIntervalSince1970: 1_425_211_200))
+        XCTAssertEqual(DayLabel.period(all, calendar: chicago), "Since 2015")
+
+        let year = try await history.report(.year, now: now, calendar: chicago)
+        XCTAssertEqual(year.plays, 2)
+        XCTAssertEqual(year.sampleSize, 2)
+        XCTAssertTrue(year.playsAreLowerBound, "only the newest listens were counted")
+
+        history.sampleLimit = 5
+        let complete = try await history.report(.year, now: now, calendar: chicago)
+        XCTAssertNil(complete.sampleSize, "every listen of the year was counted")
+    }
+
+    func testSummariesSayWhenTheyHitTheLimit() async throws {
+        let local = (0..<3).map { Scrobble(artist: "Low", track: "Words", listenedAt: now - Double($0) * 60) }
+        var history = ListeningHistory(client: ListenBrainzClient(transport: StubTransport()), listenbrainzUser: nil,
+                                       localPlays: { _, _ in local })
+        history.periodLimit = 2
+        let capped = try await history.summary(of: .thisMonth, now: now, calendar: chicago)
+        XCTAssertTrue(capped.reachedLimit)
+        XCTAssertEqual(capped.sentence(period: "this month"), "This month you played at least 2 tracks. Most played: Low (2).")
+
+        history.periodLimit = 10
+        let whole = try await history.summary(of: .thisMonth, now: now, calendar: chicago)
+        XCTAssertFalse(whole.reachedLimit)
+        XCTAssertEqual(whole.plays, 3)
+    }
+
+    func testTopListsSayWhereTheyCameFrom() async throws {
+        let device = ListeningHistory(client: ListenBrainzClient(transport: StubTransport()), listenbrainzUser: nil,
+                                      localPlays: { _, _ in [] })
+        let none = try await device.topArtistList(.thisWeek, now: now, calendar: chicago)
+        XCTAssertEqual(none.sentence(), "No plays scrobbled this week yet.")
+        let noTracks = try await device.topTrackList(.allTime, now: now, calendar: chicago)
+        XCTAssertEqual(noTracks.sentence(), "No plays scrobbled yet.")
+
+        let notReady = RoutedTransport([
+            ("/stats/", .init(status: 204, body: Data())),
+            ("/listens?", listens([])),
+        ])
+        let listenbrainz = ListeningHistory(client: ListenBrainzClient(transport: notReady), listenbrainzUser: "me",
+                                            localPlays: { _, _ in [] })
+        let year = try await listenbrainz.topArtistList(.thisYear, now: now, calendar: chicago)
+        XCTAssertEqual(year.phrase, "in the last 30 days", "a year is too much to count; the fallback says what it counted")
+        XCTAssertEqual(year.sentence(), "ListenBrainz has no listens for you in the last 30 days.")
+
+        let january = ISO8601DateFormatter().date(from: "2027-01-10T12:00:00-06:00")!
+        let early = try await listenbrainz.topTrackList(.thisYear, now: january, calendar: chicago)
+        XCTAssertEqual(early.phrase, "this year", "ten days into the year, the whole year is counted")
+    }
+
+    func testTopListsNameAsManyAsAsked() {
+        let artists = (1...7).map { ArtistCount(name: "A\($0)", listens: 10 - $0) }
+        let list = TopList(items: artists, span: .range(.thisMonth), source: .thisDevice)
+        XCTAssertEqual(list.sentence(naming: 7),
+                       "Your top artists this month: A1 (9 plays), A2 (8), A3 (7), A4 (6), A5 (5), A6 (4) and A7 (3).")
+        XCTAssertEqual(list.sentence(), "Your top artists this month: A1 (9 plays), A2 (8), A3 (7), A4 (6) and A5 (5).")
     }
 }
 
