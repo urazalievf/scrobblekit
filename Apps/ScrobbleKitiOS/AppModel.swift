@@ -309,6 +309,16 @@ final class AppModel {
         failedCount = queue.failedCount()
     }
 
+    /// Plays saved here that some service hasn't had yet. Unlike
+    /// `pendingCount`, which only counts what a connected account is owed,
+    /// this includes plays waiting for an account to be connected.
+    func unsentCount() -> Int {
+        let descriptor = FetchDescriptor<ScrobbleRecord>(predicate: #Predicate {
+            $0.permanentlyFailed == false && ($0.lastfmSent == false || $0.listenbrainzSent == false)
+        })
+        return (try? container.mainContext.fetchCount(descriptor)) ?? 0
+    }
+
     func retry(_ record: ScrobbleRecord) {
         queue.retryNow(record)
         Task { await flush() }
