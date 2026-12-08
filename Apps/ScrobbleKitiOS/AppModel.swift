@@ -48,6 +48,13 @@ final class AppModel {
     /// 4 pages = the last 120 tracks: background checks can be hours apart.
     @ObservationIgnored private let poller = RecentPlaysPoller(pages: 4)
     @ObservationIgnored private let recentSync: RecentPlaysSync
+    /// The same Recently Played check for background runs, storing plays
+    /// through a queue without a MusicBrainz resolver: iOS gives a background
+    /// run about 30 seconds, too few to spend on lookups at one a second
+    /// before anything is sent. Those plays go out without a MusicBrainz ID.
+    @ObservationIgnored private let backgroundRecentSync: RecentPlaysSync
+    /// The sync under way. Every caller joins it rather than starting another.
+    @ObservationIgnored private var syncTask: Task<FlushReport, Never>?
     @ObservationIgnored private let listenbrainzClient = ListenBrainzClient()
 
     private enum Keys {
@@ -97,6 +104,11 @@ final class AppModel {
         )
 
         recentSync = RecentPlaysSync(poller: poller, queue: queue)
+        let storingQueue = ScrobbleQueue(
+            context: container.mainContext, lastfm: nil, listenbrainz: ListenBrainzClient(), resolver: nil,
+            credentials: { Credentials(lastfmSessionKey: nil, listenbrainzToken: nil) }
+        )
+        backgroundRecentSync = RecentPlaysSync(poller: poller, queue: storingQueue)
         listenbrainzUser = listenbrainzAuth.username
         musicAccess = MusicAuthorization.currentStatus
         lowPowerMode = ProcessInfo.processInfo.isLowPowerModeEnabled
@@ -138,7 +150,7 @@ final class AppModel {
     func becameActive() {
         refreshPermissions()
         monitor.start()
-        Task { await sync() }
+        startSync()
     }
 
     /// The user may have changed these in Settings, or turned on Low Power
@@ -150,7 +162,10 @@ final class AppModel {
     }
 
     func enteredBackground() {
+        // Ends the current play, which can scrobble it now; `handle` asks
+        // iOS for time to save and send that.
         monitor.stop()
+        if let syncTask { finishInBackground("Sync", syncTask) }
         BackgroundTaskScheduler.scheduleAll()
     }
 
@@ -191,35 +206,71 @@ final class AppModel {
             }
         case .scrobble(let scrobble):
             if nowPlaying?.title == scrobble.track { nowPlayingScrobbled = true }
-            Task {
+            finishInBackground("Save a scrobble", Task {
                 do {
                     try await queue.enqueue(scrobble, source: .foreground)
                 } catch {
                     Log.queue.error("Couldn't store a scrobble: \(error.localizedDescription, privacy: .public)")
                 }
                 await flush()
-            }
+            })
         case .finished(let scrobble):
             // ListenBrainz gets the play now, with how long it played.
             queue.recordPlayedTime(scrobble)
-            Task { await flush() }
+            finishInBackground("Send a scrobble", Task { await flush() })
         }
     }
 
-    /// Polls Recently Played, then sends everything due. Called on launch,
-    /// from background tasks, from pull-to-refresh and from SyncNowIntent.
+    /// Checks Recently Played and sends everything due, joining a sync
+    /// already under way so the caller gets its result. Called from
+    /// pull-to-refresh, the Sync button and SyncNowIntent.
     @discardableResult
     func sync() async -> FlushReport {
-        guard !isSyncing else { return FlushReport() }
-        isSyncing = true
-        defer { isSyncing = false }
+        let task = startSync()
+        guard UIApplication.shared.applicationState == .background else { return await task.value }
+        // In the background a caller is cancelled when iOS's time for it is
+        // up (a Shortcut that ran too long); the sync stops with it.
+        return await withTaskCancellationHandler {
+            await task.value
+        } onCancel: {
+            task.cancel()
+        }
+    }
 
-        await pollRecentlyPlayed()
-        let report = await queue.flush()
-        refreshCounts()
-        lastSync = Date()
-        UserDefaults.standard.set(lastSync, forKey: Keys.lastSync)
-        return report
+    /// The sync under way, or a new one. Background tasks keep it to cancel
+    /// it when iOS's time is up.
+    ///
+    /// In the foreground Recently Played comes first, with MusicBrainz
+    /// lookups, then everything is sent. In the background (a background
+    /// task, or a Shortcut while the app isn't open) iOS may stop the app any
+    /// second: what's already waiting goes first, Recently Played is checked
+    /// without lookups, then the new plays go too, and each step only starts
+    /// if the run wasn't cancelled.
+    @discardableResult
+    func startSync() -> Task<FlushReport, Never> {
+        if let syncTask { return syncTask }
+        let inBackground = UIApplication.shared.applicationState == .background
+        isSyncing = true
+        let task = Task {
+            var report = FlushReport()
+            if inBackground {
+                report = await queue.flush()
+                if !Task.isCancelled { await pollRecentlyPlayed(using: backgroundRecentSync) }
+            } else {
+                await pollRecentlyPlayed(using: recentSync)
+            }
+            if !Task.isCancelled { report.add(await queue.flush()) }
+            refreshCounts()
+            if !Task.isCancelled {
+                lastSync = Date()
+                UserDefaults.standard.set(lastSync, forKey: Keys.lastSync)
+            }
+            syncTask = nil
+            isSyncing = false
+            return report
+        }
+        syncTask = task
+        return task
     }
 
     private func flush() async {
@@ -227,14 +278,29 @@ final class AppModel {
         refreshCounts()
     }
 
-    private func pollRecentlyPlayed() async {
+    private func pollRecentlyPlayed(using recentPlays: RecentPlaysSync) async {
         guard musicAuthorized else { return }
         do {
             // Plays another device already scrobbled show up in the user's
             // ListenBrainz history; with "Ignore other devices" on, skip those.
-            _ = try await recentSync.run(listenbrainzUser: listenbrainzUser, checkListenBrainz: ignoreOtherDevices)
+            _ = try await recentPlays.run(listenbrainzUser: listenbrainzUser, checkListenBrainz: ignoreOtherDevices)
         } catch {
             Log.capture.error("Recently Played poll failed: \(error.localizedDescription, privacy: .public)")
+        }
+    }
+
+    /// Asks iOS for time to finish `work` if the app leaves the screen before
+    /// it's done, and cancels it when that time runs out. Without this iOS can
+    /// suspend the app before a play is saved or sent.
+    private func finishInBackground<Result>(_ name: String, _ work: Task<Result, Never>) {
+        let time = BackgroundTime()
+        time.id = UIApplication.shared.beginBackgroundTask(withName: name) {
+            work.cancel()
+            time.end()
+        }
+        Task {
+            _ = await work.value
+            time.end()
         }
     }
 
@@ -363,5 +429,26 @@ final class AppModel {
             lastfm: lastfm.client, lastfmSession: lastfm.sessionKey,
             listenbrainz: listenbrainzClient, listenbrainzToken: listenbrainzAuth.token
         )
+    }
+}
+
+/// One `beginBackgroundTask` grant, ended once whether the work finishes or
+/// the time runs out first.
+@MainActor
+private final class BackgroundTime {
+    var id = UIBackgroundTaskIdentifier.invalid
+
+    func end() {
+        guard id != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(id)
+        id = .invalid
+    }
+}
+
+private extension FlushReport {
+    mutating func add(_ other: FlushReport) {
+        lastfmSent += other.lastfmSent
+        listenbrainzSent += other.listenbrainzSent
+        failed += other.failed
     }
 }
