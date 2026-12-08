@@ -16,7 +16,7 @@ struct ScrobbleKitiOSApp: App {
         WindowGroup {
             Group {
                 if onboardingComplete {
-                    HomeView()
+                    RootView()
                 } else {
                     OnboardingView { withAnimation(.smooth) { onboardingComplete = true } }
                 }

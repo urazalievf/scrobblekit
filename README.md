@@ -23,36 +23,44 @@ if you use it.
 [latest release](https://github.com/urazalievf/scrobblekit/releases/latest),
 unzip it and move **ScrobbleKit** to Applications. It's signed and notarized
 by Apple, and needs macOS 14 or later. It sends to ListenBrainz, and to
-Last.fm with your own Last.fm API key (see below).
+Last.fm with a Last.fm API key you paste in once (see below).
 
 **iPhone:** a private TestFlight beta for [Patreon](https://www.patreon.com/furazaliev)
 supporters. Anyone can build it themselves (see [Building](#building)).
 
-## Last.fm from 1 December 2026
+## Last.fm and API keys
 
-From 1 December 2026, [Last.fm only accepts an API key whose owner has Last.fm
-Pro](https://support.last.fm/t/api-keys-will-require-pro-from-1st-december/121030).
-The rule follows the key, not the listener: people using an app someone else
-built don't need Pro, but whoever owns the key does.
+Every Last.fm app talks to Last.fm with an API key, which identifies the app,
+not the listener: you still log in with your own Last.fm account. Since
+December 1, 2026, [making a new key needs Last.fm
+Pro](https://support.last.fm/t/api-keys-will-require-pro-from-1st-december/121030),
+but [logging in and scrobbling work with any
+key](https://support.last.fm/t/api-update-pro-will-not-be-required-to-use-scrobbling-methods/121188),
+Pro or not, and a key keeps scrobbling after its owner's Pro ends. Listeners
+never need Pro to scrobble. Other API methods (loving a track, for example)
+answer error 33 unless the key's owner has Pro.
 
 What that means here:
 
-- **ListenBrainz is the default.** It's free, needs only the token from your
+- **A build with a key built in** (from `.env`, see [Building](#building))
+  needs nothing from you: open Last.fm in the app and log in.
+- **A build without one**, like the current download, asks for a key once.
+  Paste the API key and shared secret: on Mac in Preferences → Accounts →
+  Last.fm, on iPhone in Settings → Last.fm. A key you made before is listed
+  under [your API accounts](https://www.last.fm/api/accounts); a new one is
+  made at [last.fm/api/account/create](https://www.last.fm/api/account/create)
+  (any application name; leave Callback URL empty). ScrobbleKit checks the
+  pair with Last.fm before keeping it in the Keychain, then you log in. A
+  pasted key takes the place of a built-in one.
+- **ListenBrainz needs no key.** It's free, needs only the token from your
   ListenBrainz settings, and ScrobbleKit works fully with ListenBrainz alone.
-- **Last.fm with your own key.** With Pro, make a key at
-  [last.fm/api/account/create](https://www.last.fm/api/account/create) (any
-  application name; leave Callback URL empty). Paste the API key and shared
-  secret into the app: on Mac in Preferences → Accounts → Last.fm, on iPhone
-  in Settings → Last.fm. ScrobbleKit checks the pair with Last.fm before
-  keeping it in the Keychain, then you log in with Last.fm.
-- **Building ScrobbleKit yourself:** a key in your `.env` is built into the
-  app as a fallback. A key pasted into the app takes its place.
-- **If Last.fm refuses the key** (error 10, invalid key or no Pro; 13, the
-  shared secret doesn't match; 26, suspended), ScrobbleKit stops sending to
-  Last.fm, says so in the menu bar and on the Last.fm account screen, and
-  keeps sending to ListenBrainz. Plays are kept. Once the key works again,
-  **Check Again** sends what was waiting (Last.fm takes plays up to about 14
-  days old), or **Use Another Key** replaces it.
+- **If Last.fm refuses the key** (error 10, invalid key; 13, the shared
+  secret doesn't match; 26, suspended; 33, Pro needed, which Last.fm says
+  scrobbling never answers), ScrobbleKit stops sending to Last.fm, says so in
+  the menu bar and on the Last.fm account screen, and keeps sending to
+  ListenBrainz. Plays are kept. Once the key works again, **Check Again**
+  sends what was waiting (Last.fm takes plays up to about 14 days old), or
+  **Use Another Key** replaces it.
 
 ## What it can and can't capture
 
@@ -120,7 +128,7 @@ Each play is stored once with a separate sent flag per service. If Last.fm
 accepts it and ListenBrainz is down, only ListenBrainz is retried. Retries
 back off: 30 s, 2 min, 10 min, 1 h, 6 h, then daily, and give up after 10
 attempts (you can retry by hand). ListenBrainz's rate-limit wait is honoured.
-If Last.fm refuses the API key (error 10, 13 or 26), Last.fm sending stops
+If Last.fm refuses the API key (error 10, 13, 26 or 33), Last.fm sending stops
 and the app says so prominently. ListenBrainz keeps working.
 
 ## MusicBrainz matching
@@ -168,6 +176,22 @@ within that span of scrobbling it elsewhere counts once. On iPhone the
 ListenBrainz part of the check is the **Ignore other devices** switch (on by
 default); on the Mac it's always on with "Catch plays from my other devices".
 
+## Scrobbles by day, and Last.fm-style charts
+
+**Scrobbles** (the first tab on iPhone, a Preferences tab on the Mac) shows a
+week at a time: each day with its number of plays, and the chosen day's
+plays below with their times and whether each service has them. Arrows (or
+a swipe on iPhone) move a week back or forward. The Mac menu shows today's
+count.
+
+**Charts** shows one period at a time: **Day**, **Week**, **Month**, **Year**
+or **All Time**. It gives the number of scrobbles, a per-day average and the
+busiest hour, day or month, a bar chart of when you listened, and your top
+five artists, albums or tracks. Day, week and month are counted from your
+plays, current to the minute. Year and all time come from ListenBrainz's
+statistics when it's connected (they update about once a day), otherwise
+from the device's own scrobbles.
+
 ## Ask Siri, and the weekly recap
 
 Both apps add these to Siri, Spotlight and Shortcuts:
@@ -183,10 +207,9 @@ Answers come from ListenBrainz when it's connected (every device that
 scrobbles there) and from the device's own scrobbles otherwise. Long periods
 use ListenBrainz's statistics, which update about once a day.
 
-**This Week** (the iPhone home screen, and a Preferences tab on the Mac)
-shows the week's plays, most played artists and top track. On devices with
-Apple Intelligence, Apple's on-device model adds one sentence about the
-week. Only the counts go into it, and nothing leaves the device.
+On devices with Apple Intelligence, **Charts → Week** adds one sentence
+about the week from Apple's on-device model. Only the counts go into it, and
+nothing leaves the device.
 
 ## Listening history for AI assistants
 
@@ -252,9 +275,10 @@ account.
 1. Clone the repository.
 2. Optional, to build a Last.fm key into the app: `cp .env.example .env`,
    then fill in `LASTFM_API_KEY` and `LASTFM_SHARED_SECRET` from
-   [your Last.fm API account](https://www.last.fm/api/account/create). From 1
-   December 2026 that account needs Last.fm Pro (see above). Without one,
-   each user pastes their own key into the app to use Last.fm.
+   [your Last.fm API account](https://www.last.fm/api/accounts). With a key
+   built in, people just log in to Last.fm. Making a new key needs Last.fm
+   Pro, and it keeps scrobbling after Pro ends (see above). Without a key,
+   each user pastes one into the app to use Last.fm.
 3. Open `Apps/ScrobbleKit.xcodeproj`. The targets are signed with the
    author's team; change **Signing & Capabilities → Team** to yours, and the
    bundle identifiers if needed.

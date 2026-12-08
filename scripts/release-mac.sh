@@ -9,9 +9,8 @@
 # Mac Developer ID") installed in ~/Library/Developer/Xcode/UserData/
 # Provisioning Profiles. The app's Keychain access group needs a profile even
 # outside the App Store. The archive step signs for development, so this Mac
-# must be a registered device of the team. Last.fm is included only when
-# .env has a key (see README: from 1 December 2026 the key's owner needs
-# Last.fm Pro).
+# must be a registered device of the team. A Last.fm key is built in only
+# when .env has one; without it, people paste a key in the app (see README).
 set -eu
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)

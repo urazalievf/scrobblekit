@@ -13,6 +13,8 @@ public struct Scrobble: Sendable, Equatable {
     /// Seconds actually spent playing, when the player could tell (Mac, and
     /// iPhone while the app is open). Not the track's length.
     public var playedSec: Int?
+    /// The MusicBrainz release, for album art. Not sent anywhere.
+    public var releaseMBID: String?
 
     public init(
         artist: String,
@@ -22,7 +24,8 @@ public struct Scrobble: Sendable, Equatable {
         durationSec: Int? = nil,
         listenedAt: Date,
         recordingMBID: String? = nil,
-        playedSec: Int? = nil
+        playedSec: Int? = nil,
+        releaseMBID: String? = nil
     ) {
         self.artist = artist
         self.track = track
@@ -32,5 +35,6 @@ public struct Scrobble: Sendable, Equatable {
         self.listenedAt = listenedAt
         self.recordingMBID = recordingMBID
         self.playedSec = playedSec
+        self.releaseMBID = releaseMBID
     }
 }

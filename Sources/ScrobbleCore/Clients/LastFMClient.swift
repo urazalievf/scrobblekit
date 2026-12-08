@@ -29,9 +29,8 @@ public struct LastFMScrobbleResult: Sendable, Equatable {
 public enum LastFMError: Error, Equatable {
     /// Error 9: the session key is no longer valid. The user must log in again.
     case invalidSession
-    /// Error 10: Last.fm doesn't accept this API key. Since 1 December 2026
-    /// that is also what happens when the account that owns the key doesn't
-    /// have Last.fm Pro. Retrying won't help; scrobbling to Last.fm should stop.
+    /// Error 10: Last.fm doesn't accept this API key. Retrying won't help;
+    /// scrobbling to Last.fm should stop.
     case invalidAPIKey
     /// Error 11: Last.fm is offline. Try again later.
     case serviceOffline
@@ -46,6 +45,11 @@ public enum LastFMError: Error, Equatable {
     /// Error 26: Last.fm suspended this API key (the client is banned).
     /// Retrying won't help; scrobbling to Last.fm should stop.
     case apiKeySuspended
+    /// Error 33: since December 1, 2026 this method needs the account that
+    /// owns the API key to have Last.fm Pro. Logging in and scrobbling don't
+    /// (Last.fm's update of November 26, 2026); loving a track and reading
+    /// profile data do.
+    case proRequired
     /// Any other Last.fm error code.
     case api(code: Int, message: String)
     /// A non-2xx response with no Last.fm error body.
@@ -55,10 +59,11 @@ public enum LastFMError: Error, Equatable {
     /// `track.scrobble` takes 1 to 50 scrobbles per request.
     case invalidBatchSize(Int)
 
-    /// True for the errors that mean Last.fm won't take any request made with
-    /// this API key and shared secret (10, 13 and 26).
+    /// True for the errors that mean Last.fm won't take the request again
+    /// with this API key and shared secret (10, 13, 26, and 33 should a
+    /// scrobble ever get it), so sending to Last.fm should stop.
     public var rejectsAPIKey: Bool {
-        self == .invalidAPIKey || self == .apiKeySuspended || self == .invalidSignature
+        self == .invalidAPIKey || self == .apiKeySuspended || self == .invalidSignature || self == .proRequired
     }
 
     /// Last.fm's error number, when the error came from Last.fm.
@@ -71,6 +76,7 @@ public enum LastFMError: Error, Equatable {
         case .temporaryError: 16
         case .apiKeySuspended: 26
         case .rateLimitExceeded: 29
+        case .proRequired: 33
         case .api(let code, _): code
         case .httpStatus, .unexpectedResponse, .invalidBatchSize: nil
         }
@@ -85,6 +91,7 @@ public enum LastFMError: Error, Equatable {
         case 16: self = .temporaryError
         case 26: self = .apiKeySuspended
         case 29: self = .rateLimitExceeded
+        case 33: self = .proRequired
         default: self = .api(code: code, message: message)
         }
     }
@@ -96,7 +103,7 @@ extension LastFMError: LocalizedError {
         case .invalidSession:
             "Your Last.fm login has expired. Log in again."
         case .invalidAPIKey:
-            "Last.fm doesn't accept this API key. Since December 1, 2026, a key only works while the Last.fm account that owns it has Last.fm Pro. Check that you copied the API key, not the shared secret."
+            "Last.fm doesn't accept this API key. Check that you copied the API key, not the shared secret, from your Last.fm API account."
         case .invalidSignature:
             "The shared secret doesn't belong to this API key. Copy both again from your Last.fm API account."
         case .serviceOffline:
@@ -107,6 +114,8 @@ extension LastFMError: LocalizedError {
             "Last.fm is limiting requests right now. Try again in a few minutes."
         case .apiKeySuspended:
             "Last.fm has suspended this API key."
+        case .proRequired:
+            "Last.fm only allows this when the account that owns the API key has Last.fm Pro. Scrobbling still works."
         case .api(let code, let message):
             message.isEmpty ? "Last.fm returned error \(code)." : "Last.fm returned error \(code): \(message)"
         case .httpStatus(let status):

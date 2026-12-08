@@ -3,13 +3,8 @@ import SwiftUI
 
 struct SettingsView: View {
     @Environment(AppModel.self) private var model
-    @Environment(\.dismiss) private var dismiss
-    @State private var path: [ServiceKind]
-
-    /// `account` opens straight to that account's screen.
-    init(account: ServiceKind? = nil) {
-        _path = State(initialValue: account.map { [$0] } ?? [])
-    }
+    /// The account screen shown, if any; the Scrobbles tab sets it to open one.
+    @Binding var path: [ServiceKind]
 
     var body: some View {
         @Bindable var model = model
@@ -25,7 +20,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Accounts")
                 } footer: {
-                    Text("Every play goes to each connected account. ListenBrainz alone is a complete setup.")
+                    Text("Every play goes to each connected account.")
                 }
 
                 Section {
@@ -33,7 +28,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Capture")
                 } footer: {
-                    Text("Recently Played covers every device on your Apple ID and doesn't say which one played a song. With this on, a play that already appears in your ListenBrainz history (for example because ScrobbleKit on your Mac sent it) is skipped. This check needs ListenBrainz connected. Plays from devices that don't scrobble, like a HomePod, are still picked up.")
+                    Text("Skips plays already in your ListenBrainz history, such as ones ScrobbleKit on your Mac sent. Needs ListenBrainz.")
                 }
 
                 Section {
@@ -50,7 +45,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Background")
                 } footer: {
-                    Text("For better coverage, add personal automations in Shortcuts that run “Sync Scrobbles” without asking: when your headphones disconnect (Bluetooth), when CarPlay disconnects, and once late at night (Time of Day). Turn off “Ask Before Running” for each. With ScrobbleKit for Mac running and “Catch plays from my other devices” on, your iPhone's plays are covered without any of this.")
+                    Text("iPhone apps can't watch Apple Music all the time, so ScrobbleKit catches plays while it's open, when iOS lets it check in the background, and when a “Sync Scrobbles” automation runs. Add one in Shortcuts for when headphones or CarPlay disconnect. ScrobbleKit for Mac can catch the rest.")
                 }
 
                 Section {
@@ -61,12 +56,6 @@ struct SettingsView: View {
             }
             .accountDestinations()
             .navigationTitle("Settings")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }
-                }
-            }
         }
     }
 

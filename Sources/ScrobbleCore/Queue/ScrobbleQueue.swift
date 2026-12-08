@@ -25,11 +25,10 @@ public enum ServiceState: Sendable, Equatable {
     case notConnected
     /// The service rejected the stored credentials; log in again.
     case needsLogin
-    /// Last.fm stopped accepting this build's API key: error 10 (invalid key)
-    /// or 26 (suspended key). Since 1 December 2026 Last.fm only accepts a key
-    /// whose owner has Last.fm Pro, and a key without it fails this way.
-    /// Sending to Last.fm has stopped until the user turns it back on.
-    /// Error 13 (the shared secret doesn't match the key) stops it the same way.
+    /// Last.fm stopped accepting the API key: error 10 (invalid key), 13 (the
+    /// shared secret doesn't match the key), 26 (suspended key) or 33 (the
+    /// method needs Pro on the key's account, which Last.fm says scrobbling
+    /// doesn't). Sending to Last.fm has stopped until the user turns it back on.
     case keyRejected(code: Int)
     /// The last send failed and will be retried.
     case failing(String)
@@ -435,7 +434,7 @@ public final class ScrobbleQueue {
     }
 
     /// Turns Last.fm back on after it rejected the API key, for example once
-    /// the key's owner has Last.fm Pro or the key was replaced. If Last.fm
+    /// Last.fm fixed a problem on its side or the key was replaced. If Last.fm
     /// still rejects it, the next send turns it off again.
     public func resumeLastFM() {
         defaults.removeObject(forKey: Self.rejectedCodeKey)

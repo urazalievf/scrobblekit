@@ -49,6 +49,30 @@ public struct ListeningHistory {
         return ListeningSummary.make(try await plays(from: start, to: now))
     }
 
+    /// A chart of the period containing `now`. A day, week or month is
+    /// counted from the plays, current to the minute. A year or all time
+    /// comes from ListenBrainz's statistics when it's connected (fetching
+    /// every play would take too long), and is counted from the plays when
+    /// the statistics aren't ready or without ListenBrainz.
+    public func report(_ range: ReportRange, now: Date = Date(), calendar: Calendar = .current) async throws -> ListeningReport {
+        if let listenbrainzUser, let stats = range.statsRange, range == .year || range == .allTime {
+            async let artists = client.topArtists(user: listenbrainzUser, range: stats, count: 5)
+            async let albums = client.topAlbums(user: listenbrainzUser, range: stats, count: 5)
+            async let tracks = client.topTracks(user: listenbrainzUser, range: stats, count: 5)
+            async let activity = client.listeningActivity(user: listenbrainzUser, range: stats)
+            let total = range == .allTime ? try await client.listenCount(user: listenbrainzUser) : nil
+            let report = ListeningReport.fromStatistics(
+                range, now: now, calendar: calendar, activity: try await activity, plays: total,
+                topArtists: try await artists, topAlbums: try await albums, topTracks: try await tracks
+            )
+            if report.activity.contains(where: { $0.plays > 0 }) || !report.topArtists.isEmpty { return report }
+        }
+        let start = range.interval(containing: now, calendar: calendar)?.start ?? .distantPast
+        let limit = listenbrainzUser == nil ? Int.max : 5000
+        return ListeningReport.make(range, plays: try await plays(from: start, to: now, limit: limit),
+                                    now: now, calendar: calendar)
+    }
+
     /// ListenBrainz's statistics for long periods; counted from plays for a
     /// week, when the statistics aren't ready, or without ListenBrainz.
     public func topArtists(_ range: StatsRange, count: Int = 5, now: Date = Date()) async throws -> [ArtistCount] {

@@ -82,7 +82,8 @@ public final class ScrobbleRecord {
         Scrobble(
             artist: artist, track: track, album: album, albumArtist: albumArtist,
             durationSec: durationSec > 0 ? durationSec : nil,
-            listenedAt: listenedAt, recordingMBID: recordingMBID, playedSec: playedSec
+            listenedAt: listenedAt, recordingMBID: recordingMBID, playedSec: playedSec,
+            releaseMBID: releaseMBID
         )
     }
 
