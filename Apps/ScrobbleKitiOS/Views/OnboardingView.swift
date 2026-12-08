@@ -165,7 +165,21 @@ private struct OnboardingPage<Content: View>: View {
         self.content = content()
     }
 
+    /// The usual layout when it fits; at large text sizes or on a small
+    /// iPhone the same page scrolls instead of being cut off.
     var body: some View {
+        ViewThatFits(in: .vertical) {
+            page
+            ScrollView {
+                page
+                    .padding(.top, 24)
+                    // Clear of the page dots, which sit over the bottom.
+                    .padding(.bottom, 48)
+            }
+        }
+    }
+
+    private var page: some View {
         VStack(spacing: 22) {
             Spacer()
             Image(systemName: symbol)
@@ -196,13 +210,15 @@ private struct Point: View {
     let symbol: String
     let title: String
     let text: String
+    /// Grows with the text size, so a large symbol doesn't run into the text.
+    @ScaledMetric(relativeTo: .title3) private var symbolWidth = 28
 
     var body: some View {
         HStack(alignment: .top, spacing: 14) {
             Image(systemName: symbol)
                 .font(.title3)
                 .foregroundStyle(.tint)
-                .frame(width: 28)
+                .frame(width: symbolWidth)
             VStack(alignment: .leading, spacing: 2) {
                 Text(title).font(.headline)
                 Text(text).font(.subheadline).foregroundStyle(.secondary)
