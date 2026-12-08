@@ -32,6 +32,10 @@ final class MenuBarController {
     /// Sends started and not yet finished (see `syncNow`).
     private var syncsInFlight = 0
     var isSyncing: Bool { syncsInFlight > 0 }
+    /// Bumped when plays are stored, sent or deleted; `today` moves on at
+    /// midnight. Either one makes open Charts load again.
+    private(set) var historyVersion = 0
+    private(set) var today = Calendar.current.startOfDay(for: Date())
     /// False once Music refused the current-track read because Automation
     /// access is off (System Settings > Privacy & Security > Automation).
     private(set) var musicAutomationAllowed = true
@@ -191,6 +195,7 @@ final class MenuBarController {
             Task {
                 do {
                     try await queue.enqueue(scrobble, source: .mac)
+                    historyVersion += 1
                 } catch {
                     Log.queue.error("Couldn't store a scrobble: \(error.localizedDescription, privacy: .public)")
                 }
@@ -283,7 +288,10 @@ final class MenuBarController {
             lastOtherDevicesCheck = Date()
             otherDevicesError = nil
             refreshCaptureReport()
-            if outcome.stored > 0 { await syncNow() }
+            if outcome.stored > 0 {
+                historyVersion += 1
+                await syncNow()
+            }
             return true
         } catch {
             // Turning the check off cancels it; that's not a failure.
@@ -311,7 +319,8 @@ final class MenuBarController {
         let previous = latestSync
         let sync = Task {
             await previous?.value
-            await queue.flush()
+            let report = await queue.flush()
+            if report.lastfmSent + report.listenbrainzSent > 0 { historyVersion += 1 }
             refreshCounts()
             syncsInFlight -= 1
         }
@@ -323,9 +332,16 @@ final class MenuBarController {
         flushTask = Task { [weak self] in
             while !Task.isCancelled {
                 await self?.syncNow()
+                self?.noteDay()
                 try? await Task.sleep(for: Self.flushInterval)
             }
         }
+    }
+
+    /// Moves `today` on after midnight, so open Charts show the new day.
+    private func noteDay() {
+        let day = Calendar.current.startOfDay(for: Date())
+        if day != today { today = day }
     }
 
     func refreshCounts() {
@@ -352,6 +368,7 @@ final class MenuBarController {
     private func remove(_ record: ScrobbleRecord) {
         guard record.modelContext != nil, !record.isDeleted else { return } // deleted twice
         queue.delete(record)
+        historyVersion += 1
         refreshCounts()
     }
 
@@ -431,6 +448,16 @@ final class MenuBarController {
 
     var historySourceLabel: String {
         listenbrainzUser.map { "From ListenBrainz (\($0)), every device" } ?? "From this Mac's scrobbles"
+    }
+
+    /// Changes when the history the charts show may have: new, sent or
+    /// deleted plays, another day, or ListenBrainz connected or removed.
+    var chartsRefreshID: Int {
+        var hasher = Hasher()
+        hasher.combine(listenbrainzUser)
+        hasher.combine(historyVersion)
+        hasher.combine(today)
+        return hasher.finalize()
     }
 
     func refreshRecap() async {

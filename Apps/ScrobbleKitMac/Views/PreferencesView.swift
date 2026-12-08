@@ -156,9 +156,9 @@ private struct ChartsPane: View {
 
     var body: some View {
         ChartsView(sourceLabel: controller.historySourceLabel, weekNote: controller.recapSentence,
-                   refreshID: controller.listenbrainzUser?.hashValue ?? 0) { range in
+                   refreshID: controller.chartsRefreshID) { range in
             try await controller.history.report(range)
         }
-        .task { await controller.refreshRecap() }
+        .task(id: controller.chartsRefreshID) { await controller.refreshRecap() }
     }
 }
