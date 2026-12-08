@@ -67,6 +67,9 @@ struct ListenBrainzAccountScreen: View {
             if let profile = ServiceKind.listenbrainz.profileURL(user: user) {
                 Link(destination: profile) { Label("Open Your Profile", systemImage: "safari") }
             }
+            if let error {
+                InlineMessage(error)
+            }
         }
         if model.queue.status.listenbrainz == .needsLogin {
             Section {
@@ -79,7 +82,14 @@ struct ListenBrainzAccountScreen: View {
         Section {
             Button("Disconnect", role: .destructive) { confirmingDisconnect = true }
                 .confirmationDialog("Disconnect ListenBrainz?", isPresented: $confirmingDisconnect, titleVisibility: .visible) {
-                    Button("Disconnect", role: .destructive) { model.disconnectListenBrainz() }
+                    Button("Disconnect", role: .destructive) {
+                        do {
+                            try model.disconnectListenBrainz()
+                            error = nil
+                        } catch {
+                            self.error = "Couldn't disconnect. " + ConnectionMessage.text(for: error, service: "ListenBrainz")
+                        }
+                    }
                 } message: {
                     Text("Plays already sent stay on ListenBrainz. New plays wait in ScrobbleKit until you connect again.")
                 }
@@ -230,7 +240,7 @@ struct LastFMAccountScreen: View {
             NoticeCard(
                 symbol: "exclamationmark.octagon.fill", tint: .red,
                 title: RejectedKeyCopy.title(code),
-                message: rejectedMessage(code)
+                message: RejectedKeyCopy.message(code, listenbrainzConnected: model.listenbrainzUser != nil)
             ) {
                 HStack(spacing: 16) {
                     Button(action: recheck) {
@@ -244,16 +254,6 @@ struct LastFMAccountScreen: View {
         }
         .listRowInsets(EdgeInsets())
         .listRowBackground(Color.clear)
-    }
-
-    /// The shared copy says plays "still go to ListenBrainz", which is only
-    /// true while it's connected.
-    private func rejectedMessage(_ code: Int) -> String {
-        let message = RejectedKeyCopy.message(code)
-        guard model.listenbrainzUser == nil else { return message }
-        return message.replacingOccurrences(
-            of: "Your plays are saved and still go to ListenBrainz.", with: "Your plays are saved on this iPhone."
-        )
     }
 
     @ViewBuilder
@@ -372,7 +372,15 @@ struct LastFMAccountScreen: View {
         Section {
             Button("Log Out", role: .destructive) { confirmingLogOut = true }
                 .confirmationDialog("Log out of Last.fm?", isPresented: $confirmingLogOut, titleVisibility: .visible) {
-                    Button("Log Out", role: .destructive) { model.logOutLastFM() }
+                    Button("Log Out", role: .destructive) {
+                        do {
+                            try model.logOutLastFM()
+                            message = nil
+                        } catch {
+                            messageKind = .error
+                            message = "Couldn't log out of Last.fm. " + ConnectionMessage.text(for: error, service: "Last.fm")
+                        }
+                    }
                 } message: {
                     Text("Plays stop going to Last.fm until you log in again. Your API key stays saved.")
                 }
@@ -394,8 +402,13 @@ struct LastFMAccountScreen: View {
                         .disabled(busy != nil)
                         .confirmationDialog("Remove your Last.fm key?", isPresented: $confirmingRemoveKey, titleVisibility: .visible) {
                             Button("Remove Key", role: .destructive) {
-                                model.removeLastFMKey()
-                                message = nil
+                                do {
+                                    try model.removeLastFMKey()
+                                    message = nil
+                                } catch {
+                                    messageKind = .error
+                                    message = "Couldn't remove the key. " + ConnectionMessage.text(for: error, service: "Last.fm")
+                                }
                             }
                         } message: {
                             Text(lastfm.hasBuiltInKey

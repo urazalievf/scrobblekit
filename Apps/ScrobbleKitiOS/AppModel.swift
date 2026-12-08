@@ -120,6 +120,14 @@ final class AppModel {
 
     var lastfmUser: String? { lastfm.username }
 
+    /// The services plays go to now: the ones logged in or connected.
+    var connectedServices: Set<ServiceKind> {
+        var services: Set<ServiceKind> = []
+        if lastfmUser != nil { services.insert(.lastfm) }
+        if listenbrainzUser != nil { services.insert(.listenbrainz) }
+        return services
+    }
+
     var musicAuthorized: Bool { musicAccess == .authorized }
 
     var lastfmStatus: AccountStatus {
@@ -370,14 +378,16 @@ final class AppModel {
         refreshCounts()
     }
 
-    func removeLastFMKey() {
-        lastfm.removeOwnKey()
+    /// Throws when the Keychain wouldn't remove the key; then nothing changed.
+    func removeLastFMKey() throws {
+        try lastfm.removeOwnKey().get()
         queue.useLastFM(lastfm.client)
         refreshCounts()
     }
 
-    func logOutLastFM() {
-        lastfm.logOut()
+    /// Throws when the Keychain wouldn't remove the login; then the account stays logged in.
+    func logOutLastFM() throws {
+        try lastfm.logOut().get()
         queue.credentialsChanged()
         refreshCounts()
     }
@@ -411,8 +421,9 @@ final class AppModel {
         await flush()
     }
 
-    func disconnectListenBrainz() {
-        listenbrainzAuth.disconnect()
+    /// Throws when the Keychain wouldn't remove the token; then the account stays connected.
+    func disconnectListenBrainz() throws {
+        try listenbrainzAuth.disconnect().get()
         listenbrainzUser = nil
         queue.credentialsChanged()
         refreshCounts()

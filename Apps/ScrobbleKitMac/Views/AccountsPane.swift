@@ -104,12 +104,22 @@ private struct ListenBrainzAccountPane: View {
             }
         }
         Section {
+            if let error {
+                InlineMessage(error)
+            }
             HStack {
                 Spacer()
                 Button("Disconnect…", role: .destructive) { confirmingDisconnect = true }
             }
             .confirmationDialog("Disconnect ListenBrainz?", isPresented: $confirmingDisconnect) {
-                Button("Disconnect", role: .destructive) { controller.disconnectListenBrainz() }
+                Button("Disconnect", role: .destructive) {
+                    do {
+                        try controller.disconnectListenBrainz()
+                        error = nil
+                    } catch {
+                        self.error = "Couldn't disconnect. " + ConnectionMessage.text(for: error, service: "ListenBrainz")
+                    }
+                }
             } message: {
                 Text("Plays already sent stay on ListenBrainz. New plays wait in ScrobbleKit until you connect again.")
             }
@@ -254,7 +264,7 @@ private struct LastFMAccountPane: View {
         NoticeCard(
             symbol: "exclamationmark.octagon.fill", tint: .red,
             title: RejectedKeyCopy.title(code),
-            message: RejectedKeyCopy.message(code)
+            message: RejectedKeyCopy.message(code, listenbrainzConnected: controller.listenbrainzUser != nil)
         ) {
             HStack(spacing: 8) {
                 Button(action: recheck) {
@@ -395,7 +405,15 @@ private struct LastFMAccountPane: View {
                 Button("Log Out…", role: .destructive) { confirmingLogOut = true }
             }
             .confirmationDialog("Log out of Last.fm?", isPresented: $confirmingLogOut) {
-                Button("Log Out", role: .destructive) { controller.logOutLastFM() }
+                Button("Log Out", role: .destructive) {
+                    do {
+                        try controller.logOutLastFM()
+                        message = nil
+                    } catch {
+                        messageKind = .error
+                        message = "Couldn't log out of Last.fm. " + ConnectionMessage.text(for: error, service: "Last.fm")
+                    }
+                }
             } message: {
                 Text("Plays stop going to Last.fm until you log in again. Your API key stays saved.")
             }
@@ -425,8 +443,13 @@ private struct LastFMAccountPane: View {
                     }
                     .confirmationDialog("Remove your Last.fm key?", isPresented: $confirmingRemoveKey) {
                         Button("Remove Key", role: .destructive) {
-                            controller.removeLastFMKey()
-                            message = nil
+                            do {
+                                try controller.removeLastFMKey()
+                                message = nil
+                            } catch {
+                                messageKind = .error
+                                message = "Couldn't remove the key. " + ConnectionMessage.text(for: error, service: "Last.fm")
+                            }
                         }
                     } message: {
                         Text(lastfm.hasBuiltInKey

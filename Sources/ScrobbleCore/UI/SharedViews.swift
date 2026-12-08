@@ -117,10 +117,22 @@ extension ScrobbleRecord {
     }
 
     /// True while one of `services`, the connected ones, hasn't accepted
-    /// the play: when a Retry button can help. A service the user isn't
-    /// signed in to is never sent anything, so it doesn't count.
+    /// the play yet. A service the user isn't signed in to is never sent
+    /// anything, so it doesn't count.
     public func needsRetry(for services: Set<ServiceKind>) -> Bool {
         services.contains { !isSent(to: $0) }
+    }
+
+    /// Whether a Retry action makes sense: a connected service still owes
+    /// the play, and sending it went wrong (not merely waiting its turn).
+    public func canRetry(for services: Set<ServiceKind>) -> Bool {
+        needsRetry(for: services) && (permanentlyFailed || lastError != nil || listenbrainzRefusal != nil)
+    }
+
+    /// Whether sending to `service` has stopped: every service after too
+    /// many failures, or ListenBrainz alone when it refused this listen.
+    public func hasFailed(on service: ServiceKind) -> Bool {
+        permanentlyFailed || (service == .listenbrainz && listenbrainzRefusal != nil)
     }
 }
 
@@ -159,7 +171,8 @@ public struct ScrobbleRowView: View {
                 Text(record.artist).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 // An old error stops mattering once every connected service has the play.
                 if let error = record.lastError, record.needsRetry(for: connected) {
-                    Text(error).font(.caption2).foregroundStyle(record.permanentlyFailed ? .red : .orange).lineLimit(1)
+                    Text(error).font(.caption2)
+                        .foregroundStyle(record.permanentlyFailed || record.listenbrainzRefusal != nil ? .red : .orange).lineLimit(1)
                 }
             }
             Spacer(minLength: 8)
@@ -168,7 +181,7 @@ public struct ScrobbleRowView: View {
                     .font(.caption2.monospacedDigit()).foregroundStyle(.secondary).lineLimit(1)
                 HStack(spacing: 3) {
                     ForEach(Self.badges(for: connected)) { service in
-                        ServiceBadge(name: service.name, sent: record.isSent(to: service), failed: record.permanentlyFailed)
+                        ServiceBadge(name: service.name, sent: record.isSent(to: service), failed: record.hasFailed(on: service))
                     }
                 }
                 .font(.caption2)

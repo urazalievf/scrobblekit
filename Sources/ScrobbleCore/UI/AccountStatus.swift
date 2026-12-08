@@ -109,8 +109,10 @@ public enum RejectedKeyCopy {
         }
     }
 
-    public static func message(_ code: Int) -> String {
-        let stopped = "Last.fm answered with error \(code), so sending to Last.fm has stopped. Your plays are saved and still go to ListenBrainz."
+    /// `listenbrainzConnected`: whether plays still go somewhere meanwhile.
+    public static func message(_ code: Int, listenbrainzConnected: Bool = true) -> String {
+        let saved = listenbrainzConnected ? "Your plays are saved and still go to ListenBrainz." : "Your plays are saved and wait here."
+        let stopped = "Last.fm answered with error \(code), so sending to Last.fm has stopped. " + saved
         return switch code {
         case 10: stopped + " Check that the key is the one your Last.fm API account shows."
         case 33: stopped + " Last.fm says scrobbling needs no Pro, so this may be a problem on its side: Check Again later."

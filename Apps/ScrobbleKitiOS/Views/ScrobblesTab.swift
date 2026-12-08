@@ -26,15 +26,16 @@ struct ScrobblesTab: View {
                 Button(role: .destructive) { model.delete(record) } label: {
                     Label("Delete", systemImage: "trash")
                 }
-                // Only plays that failed: one just waiting for a service that
-                // isn't connected, or for its track to end, has nothing to retry.
-                if !record.isFullySent && (record.permanentlyFailed || record.lastError != nil) {
+                // Only plays a send failed on: one just waiting for its turn,
+                // or for a service that isn't connected, has nothing to retry.
+                if record.canRetry(for: model.connectedServices) {
                     Button { model.retry(record) } label: {
                         Label("Retry", systemImage: "arrow.clockwise")
                     }
                     .tint(.blue)
                 }
             }
+            .environment(\.connectedServices, model.connectedServices)
             .animation(.smooth, value: model.nowPlaying?.id)
             .navigationTitle("Scrobbles")
             .refreshable { await model.sync() }
