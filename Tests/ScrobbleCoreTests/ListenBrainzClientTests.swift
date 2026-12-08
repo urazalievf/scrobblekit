@@ -251,6 +251,72 @@ final class ListenBrainzClientTests: XCTestCase {
         XCTAssertEqual(transport.requests.count, 1, "a full page at the limit stops")
     }
 
+    private func page(_ listens: [(Int, String)]) -> StubTransport.Response {
+        let items = listens.map {
+            ##"{"listened_at":\##($0.0),"track_metadata":{"artist_name":"A","track_name":"\##($0.1)"}}"##
+        }.joined(separator: ",")
+        return .json(##"{"payload":{"count":\##(listens.count),"listens":[\##(items)]}}"##)
+    }
+
+    func testPagingKeepsListensThatShareTheBoundarySecond() async throws {
+        // max_ts is exclusive. Two listens at 300 straddle the first page's
+        // end, so the next page has to start at 301 and skip the one it has.
+        let transport = StubTransport(
+            page([(500, "Five"), (400, "Four"), (300, "Three")]),
+            page([(300, "Three"), (300, "Three again"), (200, "Two")]),
+            page([(200, "Two"), (100, "One")])
+        )
+        let listens = try await ListenBrainzClient(transport: transport).listens(
+            user: "me", from: Date(timeIntervalSince1970: 150), to: Date(timeIntervalSince1970: 500), limit: 10, pageSize: 3
+        )
+        XCTAssertEqual(listens.map(\.track), ["Five", "Four", "Three", "Three again", "Two"])
+        XCTAssertEqual(transport.requests.map { $0.url?.query },
+                       ["max_ts=501&count=3", "max_ts=301&count=3", "max_ts=201&count=3"])
+    }
+
+    func testPagingStopsWhenAPageMakesNoProgress() async throws {
+        // A whole page in one second can't be paged past with whole-second timestamps.
+        let transport = StubTransport(page([(300, "A"), (300, "B")]), page([(300, "A"), (300, "B")]))
+        let listens = try await ListenBrainzClient(transport: transport).listens(
+            user: "me", from: Date(timeIntervalSince1970: 0), to: Date(timeIntervalSince1970: 300), limit: 10, pageSize: 2
+        )
+        XCTAssertEqual(listens.map(\.track), ["A", "B"])
+        XCTAssertEqual(transport.requests.count, 1)
+    }
+
+    func testStatisticsCarryTheRangeTheyCover() async throws {
+        let artists = StubTransport(.json(#"{"payload":{"artists":[{"artist_name":"Low","listen_count":40}],"from_ts":1767225600,"to_ts":1798761599,"range":"this_year"}}"#))
+        let stat = try await ListenBrainzClient(transport: artists).topArtistsStatistic(user: "me", range: .thisYear, count: 1)
+        XCTAssertEqual(stat.items, [ArtistCount(name: "Low", listens: 40)])
+        XCTAssertEqual(stat.covers, DateInterval(start: Date(timeIntervalSince1970: 1_767_225_600),
+                                                 end: Date(timeIntervalSince1970: 1_798_761_599)))
+
+        let activity = StubTransport(.json(#"{"payload":{"from_ts":100,"to_ts":300,"listening_activity":[{"from_ts":100,"to_ts":199,"time_range":"x","listen_count":4}]}}"#))
+        let buckets = try await ListenBrainzClient(transport: activity).listeningActivityStatistic(user: "me", range: .thisYear)
+        XCTAssertEqual(buckets.items, [ActivityBucket(start: Date(timeIntervalSince1970: 100), plays: 4)])
+        XCTAssertEqual(buckets.covers?.end, Date(timeIntervalSince1970: 300))
+
+        let undated = StubTransport(.json(#"{"payload":{"recordings":[]}}"#))
+        let tracks = try await ListenBrainzClient(transport: undated).topTracksStatistic(user: "me", range: .thisMonth)
+        XCTAssertNil(tracks.covers, "no range given: unknown, not a failure")
+
+        let notReady = StubTransport(.init(status: 204, body: Data()))
+        let none = try await ListenBrainzClient(transport: notReady).topAlbumsStatistic(user: "me", range: .allTime)
+        XCTAssertEqual(none.items, [])
+        XCTAssertNil(none.covers)
+    }
+
+    func testOldestListenComesFromTheListensPayload() async throws {
+        let transport = StubTransport(.json(#"{"payload":{"count":1,"listens":[{"listened_at":1796000000,"track_metadata":{"artist_name":"A","track_name":"T"}}],"latest_listen_ts":1796000000,"oldest_listen_ts":1425168000,"user_id":"me"}}"#))
+        let oldest = try await ListenBrainzClient(transport: transport).oldestListen(user: "a b")
+        XCTAssertEqual(oldest, Date(timeIntervalSince1970: 1_425_168_000))
+        XCTAssertEqual(transport.requests.first?.url?.absoluteString, "https://api.listenbrainz.org/1/user/a%20b/listens?count=1")
+
+        let empty = StubTransport(.json(#"{"payload":{"count":0,"listens":[],"latest_listen_ts":0,"oldest_listen_ts":0}}"#))
+        let none = try await ListenBrainzClient(transport: empty).oldestListen(user: "me")
+        XCTAssertNil(none, "an account without listens has no oldest listen")
+    }
+
     func testTopArtistsAndTracksParseStatistics() async throws {
         let artists = StubTransport(.json(#"{"payload":{"artists":[{"artist_name":"Low","listen_count":40},{"artist_name":"Björk","listen_count":31}],"range":"this_month"}}"#))
         let top = try await ListenBrainzClient(transport: artists).topArtists(user: "me", range: .thisMonth, count: 2)
