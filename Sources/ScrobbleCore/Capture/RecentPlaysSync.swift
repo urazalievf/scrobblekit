@@ -28,32 +28,45 @@ public struct RecentPlaysSync {
     public func run(
         listenbrainzUser: String?, checkListenBrainz: Bool, captureCheck: CaptureCheck? = nil, now: Date = Date()
     ) async throws -> Outcome {
-        let result = try await poller.poll(now: now)
-        guard let start = OtherDeviceFilter.historyStart(for: result.plays, previousCheck: result.previousCheck) else {
-            return Outcome(found: 0, stored: 0)
-        }
-
-        let stored = queue.scrobbles(from: start, to: now)
-        let exact = queue.scrobbles(from: start, to: now, sources: [.mac, .foreground, .manual])
-        captureCheck?.note(detected: result.plays, exactPlays: queue.scrobbles(from: start, to: now, sources: [.mac]),
-                           previousCheck: result.previousCheck, now: now)
-
-        var history = exact
-        if checkListenBrainz, let listenbrainzUser,
-           let listens = try? await listenbrainz.listens(user: listenbrainzUser, from: start, to: now) {
-            history += Self.otherDevicesListens(listens, storedHere: stored, exactHere: exact)
-        }
-        let plays = OtherDeviceFilter.removingAlreadyScrobbled(
-            result.plays, history: history, previousCheck: result.previousCheck, now: now
-        )
-        // Store every play first (the poller already counts them as seen),
-        // then look up MusicBrainz, which takes a second per new track.
         var records: [ScrobbleRecord] = []
-        for play in plays {
-            records.append(try await queue.enqueue(play.scrobble, source: play.source, now: now, resolvingMBID: false))
+        var saveError: Error?
+        // The poller saves what it saw only after this returns, so plays
+        // aren't counted as seen before they're stored.
+        let result = try await poller.poll(now: now) { result in
+            guard let start = OtherDeviceFilter.historyStart(for: result.plays, previousCheck: result.previousCheck) else {
+                return []
+            }
+            let stored = queue.scrobbles(from: start, to: now)
+            let exact = queue.scrobbles(from: start, to: now, sources: [.mac, .foreground, .manual])
+            captureCheck?.note(detected: result.plays, exactPlays: queue.scrobbles(from: start, to: now, sources: [.mac]),
+                               previousCheck: result.previousCheck, now: now)
+
+            var history = exact
+            if checkListenBrainz, let listenbrainzUser,
+               let listens = try? await listenbrainz.listens(user: listenbrainzUser, from: start, to: now) {
+                history += Self.otherDevicesListens(listens, storedHere: stored, exactHere: exact)
+            }
+            let plays = OtherDeviceFilter.removingAlreadyScrobbled(
+                result.plays, history: history, previousCheck: result.previousCheck, now: now
+            )
+
+            // Store every play first, then look up MusicBrainz, which takes a
+            // second per new track. Plays that fail to store are found again
+            // next time.
+            var unsaved: [DetectedPlay] = []
+            for play in plays {
+                do {
+                    records.append(try await queue.enqueue(play.scrobble, source: play.source, now: now, resolvingMBID: false))
+                } catch {
+                    unsaved.append(play)
+                    saveError = saveError ?? error
+                }
+            }
+            return unsaved
         }
         await queue.resolveMissingMBIDs(records, now: now)
-        return Outcome(found: result.plays.count, stored: plays.count)
+        if let saveError { throw saveError }
+        return Outcome(found: result.plays.count, stored: records.count)
     }
 
     /// ListenBrainz listens minus the ones this device sent from earlier

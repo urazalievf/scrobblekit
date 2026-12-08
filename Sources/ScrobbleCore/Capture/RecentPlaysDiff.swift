@@ -30,6 +30,8 @@ public struct RecentPlay: Sendable, Equatable {
 public struct DetectedPlay: Sendable, Equatable {
     public var scrobble: Scrobble
     public var source: ScrobbleSource
+    /// The Recently Played entry it came from.
+    var itemID: String?
 }
 
 /// Finds plays in Recently Played that appeared since the previous poll.
@@ -41,6 +43,8 @@ public struct DetectedPlay: Sendable, Equatable {
 /// - An undated item is a play only when it's new. Its time is estimated by
 ///   stepping back from now through the durations of the newer items
 ///   (`inferred`). A repeat play of an undated track can't be seen.
+/// - A track listed twice (a page boundary moved between requests) counts
+///   once.
 public enum RecentPlaysDiff {
     public struct Result: Sendable, Equatable {
         public var plays: [DetectedPlay]
@@ -56,38 +60,100 @@ public enum RecentPlaysDiff {
     /// - Parameter previousCheck: when `lastSeen` was recorded. An item seen
     ///   then without a date that now has one is only a new play if that
     ///   date is after the check (otherwise it's the play already counted).
+    ///   A new item dated before it, less Apple's listing lag, is treated as
+    ///   undated: the date belongs to another version of the song, which
+    ///   MusicKit matched by name only.
     public static func newPlays(
         in items: [RecentPlay], lastSeen: [String: Double]?, previousCheck: Date? = nil, now: Date
     ) -> Result {
+        var listed: Set<String> = []
+        let items = items.filter { listed.insert($0.id).inserted }
+
         var updated: [String: Double] = [:]
         for item in items {
             // Dates only move forward. An item that comes back without one
             // (the dated request failed) keeps the date it had.
-            updated[item.id] = max(updated[item.id] ?? 0, item.lastPlayedDate?.timeIntervalSince1970 ?? 0,
-                                   lastSeen?[item.id] ?? 0)
+            updated[item.id] = max(item.lastPlayedDate?.timeIntervalSince1970 ?? 0, lastSeen?[item.id] ?? 0)
         }
         guard let lastSeen else { return Result(plays: [], lastSeen: updated) }
 
+        let earliestNew = previousCheck?.addingTimeInterval(-OtherDeviceFilter.appleListingLag)
         var plays: [DetectedPlay] = []
         var cursor = now
         for item in items {
-            if let date = item.lastPlayedDate {
+            var date = item.lastPlayedDate
+            if lastSeen[item.id] == nil, let earliestNew, let stale = date, stale < earliestNew {
+                date = nil
+            }
+            if let date {
                 let isNew: Bool = switch lastSeen[item.id] {
                 case nil: true
                 case 0?: previousCheck.map { date > $0 } ?? false
                 case let previous?: date.timeIntervalSince1970 > previous
                 }
                 if isNew {
-                    plays.append(DetectedPlay(scrobble: scrobble(item, at: date), source: .poll))
+                    plays.append(DetectedPlay(scrobble: scrobble(item, at: date), source: .poll, itemID: item.id))
                 }
                 cursor = min(cursor, date)
             } else if lastSeen[item.id] == nil {
                 let start = cursor.addingTimeInterval(-Double(item.durationSec ?? assumedDurationSec))
-                plays.append(DetectedPlay(scrobble: scrobble(item, at: start), source: .inferred))
+                plays.append(DetectedPlay(scrobble: scrobble(item, at: start), source: .inferred, itemID: item.id))
                 cursor = start
             }
         }
         return Result(plays: plays, lastSeen: updated)
+    }
+
+    /// The tracks a check remembers as seen, newest first.
+    struct Memory: Sendable, Equatable {
+        var order: [String]
+        /// Track ID → last played date in Unix seconds, 0 when undated.
+        var lastSeen: [String: Double]
+
+        /// Takes back plays that couldn't be stored, so the next check finds
+        /// them again: a replay found by its date goes back to the date
+        /// before, anything else is forgotten.
+        mutating func unsee(_ plays: [DetectedPlay], previous: Memory?) {
+            for id in plays.compactMap(\.itemID) {
+                if let date = previous?.lastSeen[id], date > 0 {
+                    lastSeen[id] = date
+                } else {
+                    lastSeen[id] = nil
+                    order.removeAll { $0 == id }
+                }
+            }
+        }
+    }
+
+    /// What to remember after a check: normally the list as Apple gave it,
+    /// so a track pushed out by newer plays is forgotten and counts as new
+    /// when it's played again.
+    ///
+    /// Newer plays push tracks out without making the list shorter, though.
+    /// A shorter list left tracks out (a page that came back short or
+    /// without `next`, a page boundary that moved), and forgetting them
+    /// would make each one a new play when it's listed again. So a shorter
+    /// list is padded back to the previous length with the tracks it left
+    /// out, newest first; the ones that don't fit are the oldest, the ones
+    /// the new plays pushed out.
+    ///
+    /// - Parameters:
+    ///   - listed: every track ID listed, in order, including ones without a
+    ///     name, which keep what was known about them.
+    ///   - seen: the check's `Result.lastSeen`.
+    static func remembering(listed: [String], seen: [String: Double], previous: Memory?) -> Memory {
+        var memory = Memory(order: [], lastSeen: [:])
+        for id in listed where memory.lastSeen[id] == nil {
+            guard let date = seen[id] ?? previous?.lastSeen[id] else { continue }
+            memory.order.append(id)
+            memory.lastSeen[id] = date
+        }
+        guard let previous else { return memory }
+        for id in previous.order where memory.order.count < previous.order.count && memory.lastSeen[id] == nil {
+            memory.order.append(id)
+            memory.lastSeen[id] = previous.lastSeen[id] ?? 0
+        }
+        return memory
     }
 
     private static func scrobble(_ item: RecentPlay, at date: Date) -> Scrobble {
