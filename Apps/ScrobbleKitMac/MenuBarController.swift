@@ -166,12 +166,12 @@ final class MenuBarController {
                     artist: scrobble.artist, track: scrobble.track, album: scrobble.album,
                     durationSec: scrobble.durationSec
                 )
-                if nowPlaying?.title == scrobble.track {
+                if isNowPlaying(scrobble) {
                     nowPlayingReleaseMBID = lookup?.match?.releaseMBID
                 }
             }
         case .scrobble(let scrobble):
-            if nowPlaying?.title == scrobble.track { nowPlayingScrobbled = true }
+            if isNowPlaying(scrobble) { nowPlayingScrobbled = true }
             Task {
                 do {
                     try await queue.enqueue(scrobble, source: .mac)
@@ -181,10 +181,18 @@ final class MenuBarController {
                 await syncNow()
             }
         case .finished(let scrobble):
+            // The play that scrobbled is over. If the same track goes on
+            // (Repeat One), that's a new play that hasn't counted yet, and
+            // `trackChanged` doesn't reset this because the ID is the same.
+            if isNowPlaying(scrobble) { nowPlayingScrobbled = false }
             // ListenBrainz gets the play now, with how long it played.
             queue.recordPlayedTime(scrobble)
             Task { await syncNow() }
         }
+    }
+
+    private func isNowPlaying(_ scrobble: Scrobble) -> Bool {
+        nowPlaying?.title == scrobble.track && nowPlaying?.artist == scrobble.artist
     }
 
     // MARK: Other devices

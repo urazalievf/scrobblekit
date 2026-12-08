@@ -11,10 +11,12 @@ import ScrobbleCore
 @MainActor
 final class MusicWatcher {
     static let notification = Notification.Name("com.apple.Music.playerInfo")
+    nonisolated static let bundleID = "com.apple.Music"
 
     private var tracker = PlaybackTracker()
     private var observer: NSObjectProtocol?
     private var sleepObserver: NSObjectProtocol?
+    private var quitObserver: NSObjectProtocol?
     private var timer: Timer?
     private let onEvent: (PlaybackTracker.Event) -> Void
     private let onChange: (PlayingTrack?, Bool) -> Void
@@ -37,14 +39,41 @@ final class MusicWatcher {
         ) { [weak self] _ in
             MainActor.assumeIsolated { self?.pauseForSleep() }
         }
+        // Music can crash or be force-quit mid-track without a "Stopped"
+        // notice. End the play then, or the clock keeps running with Music
+        // gone: the track would scrobble, then restart every track length.
+        quitObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didTerminateApplicationNotification, object: nil, queue: .main
+        ) { [weak self] notification in
+            let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+            guard app?.bundleIdentifier == Self.bundleID else { return }
+            MainActor.assumeIsolated { self?.musicQuit() }
+        }
         timer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.tick() }
         }
         readCurrentTrack()
     }
 
+    deinit {
+        timer?.invalidate()
+        if let observer { DistributedNotificationCenter.default().removeObserver(observer) }
+        for observer in [sleepObserver, quitObserver].compactMap({ $0 }) {
+            NSWorkspace.shared.notificationCenter.removeObserver(observer)
+        }
+    }
+
+    private static var isMusicRunning: Bool {
+        !NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).isEmpty
+    }
+
     private func pauseForSleep() {
         apply(tracker.pauseClock(at: Date()))
+        onChange(tracker.currentTrack, tracker.isPlaying)
+    }
+
+    private func musicQuit() {
+        apply(tracker.handle(track: nil, state: .stopped, at: Date()))
         onChange(tracker.currentTrack, tracker.isPlaying)
     }
 
@@ -111,7 +140,7 @@ final class MusicWatcher {
     // MARK: Launch-time read
 
     private func readCurrentTrack() {
-        guard !NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.Music").isEmpty else { return }
+        guard Self.isMusicRunning else { return }
         Task.detached(priority: .utility) {
             guard let snapshot = Self.currentTrackViaAppleScript() else { return }
             await MainActor.run { self.applySnapshot(snapshot) }
@@ -126,6 +155,8 @@ final class MusicWatcher {
 
     private func applySnapshot(_ snapshot: Snapshot) {
         guard tracker.currentTrack == nil else { return } // a notification got there first
+        // Music quit while the script ran: nothing would end this play.
+        guard Self.isMusicRunning else { return }
         // AppleScript gives the persistent ID as hex; the notifications that
         // follow give it as a number. Both must name the same track.
         let track = PlayingTrack(
@@ -139,8 +170,10 @@ final class MusicWatcher {
         // Started `position` seconds ago, as far as we can tell.
         let started = Date().addingTimeInterval(-snapshot.position)
         apply(tracker.handle(track: track, state: snapshot.playing ? .playing : .paused, at: started))
-        apply(tracker.tick(position: snapshot.position, at: Date()))
+        // Shown before the position tick, which scrobbles a track already
+        // past its threshold: that scrobble must find it as now playing.
         onChange(tracker.currentTrack, tracker.isPlaying)
+        apply(tracker.tick(position: snapshot.position, at: Date()))
     }
 
     /// Runs off the main thread: the first call can wait on the Automation
