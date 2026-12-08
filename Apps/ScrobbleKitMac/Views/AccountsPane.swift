@@ -357,7 +357,8 @@ private struct LastFMAccountPane: View {
                 if busy == .loggingIn { ProgressView().controlSize(.small) }
                 Button(busy == .loggingIn ? "Waiting for Last.fm…" : "Log In with Last.fm…", action: logIn)
                     .buttonStyle(.borderedProminent)
-                    .keyboardShortcut(.defaultAction)
+                    // With the key form open below, Return saves the key.
+                    .keyboardShortcut(showingKeyForm ? nil : .defaultAction)
                     .disabled(busy != nil || controller.queue.status.lastfm.isKeyRejected)
             }
             if let message, placement == .login {
