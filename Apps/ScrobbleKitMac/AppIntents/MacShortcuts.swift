@@ -16,11 +16,29 @@ struct SyncNowIntent: AppIntent {
     @MainActor
     func perform() async throws -> some IntentResult & ProvidesDialog {
         let controller = MenuBarController.shared
-        await controller.checkOtherDevices()
+        let checked = await controller.checkOtherDevices()
+        // Returns after a send that started now, even if one was running.
         await controller.syncNow()
+        var text = Self.outcome(controller)
+        if !checked {
+            text += " Your other devices weren't checked; General in ScrobbleKit's Preferences says why."
+        }
+        return .result(dialog: IntentDialog(stringLiteral: text))
+    }
+
+    /// From what's connected: with no account, or only a Last.fm key that
+    /// Last.fm refused, nothing waits to be sent because nothing can be.
+    @MainActor
+    private static func outcome(_ controller: MenuBarController) -> String {
+        let listenbrainz = controller.listenbrainzUser != nil
+        if !listenbrainz && controller.lastfmUser == nil {
+            return "Connect ListenBrainz or Last.fm first. Plays wait in ScrobbleKit until then."
+        }
+        if !listenbrainz && controller.queue.status.lastfm.isKeyRejected {
+            return "Nothing was sent: Last.fm refused the API key. Plays wait in ScrobbleKit; see Accounts in its Preferences."
+        }
         let pending = controller.pendingCount
-        let dialog: IntentDialog = pending > 0 ? "Synced. \(pending) still waiting." : "Synced. Everything is sent."
-        return .result(dialog: dialog)
+        return pending > 0 ? "Synced. \(pending) still waiting." : "Synced. Everything is sent."
     }
 }
 

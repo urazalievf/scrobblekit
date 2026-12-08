@@ -29,7 +29,9 @@ final class MenuBarController {
     private(set) var pendingCount = 0
     private(set) var failedCount = 0
     private(set) var listenbrainzUser: String?
-    private(set) var isSyncing = false
+    /// Sends started and not yet finished (see `syncNow`).
+    private var syncsInFlight = 0
+    var isSyncing: Bool { syncsInFlight > 0 }
     /// False once Music refused the current-track read because Automation
     /// access is off (System Settings > Privacy & Security > Automation).
     private(set) var musicAutomationAllowed = true
@@ -49,6 +51,8 @@ final class MenuBarController {
     @ObservationIgnored private let resolver: MBIDResolver
     @ObservationIgnored private var watcher: MusicWatcher?
     @ObservationIgnored private var flushTask: Task<Void, Never>?
+    /// The send started last; each one waits for the one before it.
+    @ObservationIgnored private var latestSync: Task<Void, Never>?
     @ObservationIgnored private let listenbrainzClient = ListenBrainzClient()
     /// 2 pages = the last 60 tracks, plenty for a check every 3 minutes.
     @ObservationIgnored private let poller = RecentPlaysPoller(pages: 2)
@@ -246,25 +250,33 @@ final class MenuBarController {
     }
 
     /// One Recently Played check. Plays this Mac caught itself, and plays
-    /// already in the user's ListenBrainz history, are skipped.
-    func checkOtherDevices() async {
-        guard catchOtherDevices else { return }
+    /// already in the user's ListenBrainz history, are skipped. Returns
+    /// false when the check failed; `otherDevicesError` says why.
+    @discardableResult
+    func checkOtherDevices() async -> Bool {
+        guard catchOtherDevices else { return true }
         musicAuthorized = MusicAuthorization.currentStatus == .authorized
         guard musicAuthorized else {
             otherDevicesError = "ScrobbleKit lost access to Apple Music. Allow it in System Settings → Privacy & Security → Media & Apple Music."
-            return
+            return false
         }
         do {
             let outcome = try await recentSync.run(
                 listenbrainzUser: listenbrainzUser, checkListenBrainz: true, captureCheck: captureCheck
             )
+            // Turned off while Recently Played answered: leave it at that.
+            guard catchOtherDevices, !Task.isCancelled else { return true }
             lastOtherDevicesCheck = Date()
             otherDevicesError = nil
             refreshCaptureReport()
             if outcome.stored > 0 { await syncNow() }
+            return true
         } catch {
+            // Turning the check off cancels it; that's not a failure.
+            guard catchOtherDevices, !Task.isCancelled, !(error is CancellationError) else { return true }
             otherDevicesError = "Apple Music's Recently Played didn't answer: \(error.localizedDescription)"
             Log.capture.error("Other-devices check failed: \(error.localizedDescription, privacy: .public)")
+            return false
         }
     }
 
@@ -276,11 +288,21 @@ final class MenuBarController {
 
     // MARK: Sending
 
+    /// Sends what's waiting. Sends run one after another (`queue.flush()`
+    /// returns at once while another flush runs), so this returns once a
+    /// send that started after the call has finished: counts read then are
+    /// current, and `isSyncing` stays on until the last send ends.
     func syncNow() async {
-        isSyncing = true
-        await queue.flush()
-        refreshCounts()
-        isSyncing = false
+        syncsInFlight += 1
+        let previous = latestSync
+        let sync = Task {
+            await previous?.value
+            await queue.flush()
+            refreshCounts()
+            syncsInFlight -= 1
+        }
+        latestSync = sync
+        await sync.value
     }
 
     private func startFlushLoop() {
@@ -302,7 +324,19 @@ final class MenuBarController {
         Task { await syncNow() }
     }
 
+    /// Every delete goes through here. Deleting a play while a send has it
+    /// in hand can crash SwiftData, so during a send this waits for it.
     func delete(_ record: ScrobbleRecord) {
+        guard isSyncing else { return remove(record) }
+        Task {
+            // A send that starts meanwhile is chained after `latestSync`.
+            while isSyncing, let sync = latestSync { await sync.value }
+            remove(record)
+        }
+    }
+
+    private func remove(_ record: ScrobbleRecord) {
+        guard record.modelContext != nil, !record.isDeleted else { return } // deleted twice
         queue.delete(record)
         refreshCounts()
     }

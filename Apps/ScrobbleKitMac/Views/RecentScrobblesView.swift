@@ -16,7 +16,9 @@ struct RecentScrobblesView: View {
             } label: {
                 Label("Delete", systemImage: "trash")
             }
-            if !record.isFullySent {
+            // Only plays a send failed on: a play waiting for a service that
+            // isn't connected has nothing to retry.
+            if record.permanentlyFailed || record.lastError != nil {
                 Button {
                     controller.retry(record)
                 } label: {
