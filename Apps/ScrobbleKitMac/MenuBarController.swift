@@ -55,10 +55,14 @@ final class MenuBarController {
     @ObservationIgnored private var latestSync: Task<Void, Never>?
     @ObservationIgnored private let listenbrainzClient = ListenBrainzClient()
     /// 2 pages = the last 60 tracks, plenty for a check every 3 minutes.
-    @ObservationIgnored private let poller = RecentPlaysPoller(pages: 2)
+    @ObservationIgnored private let poller: RecentPlaysPoller
     @ObservationIgnored private let recentSync: RecentPlaysSync
-    @ObservationIgnored private let captureCheck = CaptureCheck()
+    @ObservationIgnored private let captureCheck: CaptureCheck
     @ObservationIgnored private var otherDevicesTask: Task<Void, Never>?
+    /// Where the app's own settings and the queue's, poller's and capture
+    /// check's state live: apart from the real app's in a preview run.
+    @ObservationIgnored private let defaults: UserDefaults
+    @ObservationIgnored private let isPreview: Bool
 
     private enum Keys {
         static let catchOtherDevices = "catchOtherDevices"
@@ -68,12 +72,16 @@ final class MenuBarController {
         #if DEBUG
         let preview = PreviewMode.isOn
         let keychain = preview ? PreviewMode.keychain() : KeychainStore()
-        let queueDefaults = preview ? PreviewMode.defaults() : .standard
+        let defaults = preview ? PreviewMode.defaults() : .standard
         #else
         let preview = false
         let keychain = KeychainStore()
-        let queueDefaults = UserDefaults.standard
+        let defaults = UserDefaults.standard
         #endif
+        self.defaults = defaults
+        isPreview = preview
+        poller = RecentPlaysPoller(pages: 2, defaults: defaults)
+        captureCheck = CaptureCheck(defaults: defaults)
         do {
             container = try ModelContainer(
                 for: ScrobbleRecord.self, MBIDCache.self,
@@ -104,11 +112,11 @@ final class MenuBarController {
                     listenbrainzToken: listenbrainzAuth.token
                 )
             },
-            defaults: queueDefaults
+            defaults: defaults
         )
 
         recentSync = RecentPlaysSync(poller: poller, queue: queue)
-        catchOtherDevices = UserDefaults.standard.bool(forKey: Keys.catchOtherDevices)
+        catchOtherDevices = defaults.bool(forKey: Keys.catchOtherDevices)
         musicAuthorized = MusicAuthorization.currentStatus == .authorized
         listenbrainzUser = listenbrainzAuth.username
         refreshCounts()
@@ -216,6 +224,12 @@ final class MenuBarController {
     /// from a fresh baseline, so plays from before it was on aren't sent.
     func setCatchOtherDevices(_ on: Bool) async {
         otherDevicesError = nil
+        if isPreview {
+            // Only the setting flips: no Apple Music prompt, no polling.
+            catchOtherDevices = on
+            defaults.set(on, forKey: Keys.catchOtherDevices)
+            return
+        }
         if on {
             if MusicAuthorization.currentStatus != .authorized {
                 _ = await MusicAuthorization.request()
@@ -235,7 +249,7 @@ final class MenuBarController {
             lastOtherDevicesCheck = nil
         }
         catchOtherDevices = on
-        UserDefaults.standard.set(on, forKey: Keys.catchOtherDevices)
+        defaults.set(on, forKey: Keys.catchOtherDevices)
         if on { startOtherDevicesLoop() }
     }
 
@@ -254,7 +268,7 @@ final class MenuBarController {
     /// false when the check failed; `otherDevicesError` says why.
     @discardableResult
     func checkOtherDevices() async -> Bool {
-        guard catchOtherDevices else { return true }
+        guard catchOtherDevices, !isPreview else { return true }
         musicAuthorized = MusicAuthorization.currentStatus == .authorized
         guard musicAuthorized else {
             otherDevicesError = "ScrobbleKit lost access to Apple Music. Allow it in System Settings → Privacy & Security → Media & Apple Music."
