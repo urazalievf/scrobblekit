@@ -2,9 +2,10 @@ import XCTest
 @testable import ScrobbleCore
 
 final class ScrobbleCoreTests: XCTestCase {
-    func testVersionIsThreePartSemver() {
+    /// MAJOR.MINOR.PATCH, plus a fourth number for a bug-fix release.
+    func testVersionIsMajorMinorPatchWithOptionalFix() {
         let parts = ScrobbleCore.version.split(separator: ".")
-        XCTAssertEqual(parts.count, 3)
+        XCTAssertTrue((3...4).contains(parts.count))
         XCTAssertTrue(parts.allSatisfy { Int($0) != nil })
     }
 }
