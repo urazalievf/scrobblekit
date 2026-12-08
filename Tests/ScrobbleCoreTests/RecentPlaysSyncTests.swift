@@ -12,7 +12,7 @@ final class RecentPlaysSyncTests: XCTestCase {
         container = try ModelContainer(
             for: ScrobbleRecord.self, configurations: ModelConfiguration(isStoredInMemoryOnly: true)
         )
-        defaults = UserDefaults(suiteName: "RecentPlaysSyncTests-\(UUID())")
+        defaults = MemoryDefaults()
     }
 
     private final class Feed: @unchecked Sendable {

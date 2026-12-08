@@ -61,7 +61,7 @@ final class RecentPlaysPollerTests: XCTestCase {
     private let now = Date(timeIntervalSince1970: 1_700_000_000)
 
     override func setUp() {
-        defaults = UserDefaults(suiteName: "RecentPlaysPollerTests-\(UUID())")
+        defaults = MemoryDefaults()
     }
 
     private func page(_ ids: [String], more: Bool) -> Data {
