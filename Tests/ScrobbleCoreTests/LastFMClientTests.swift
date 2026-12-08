@@ -233,4 +233,22 @@ final class LastFMClientTests: XCTestCase {
             _ = try await self.client(transport).getSession(token: "t")
         }
     }
+
+    // MARK: Form encoding
+
+    func testFormEncodingKeepsOnlyUnreservedCharacters() {
+        XCTAssertEqual("AZaz09-._~".percentEncodedUnreserved, "AZaz09-._~")
+        XCTAssertEqual("Rock & Roll = +1".percentEncodedUnreserved, "Rock%20%26%20Roll%20%3D%20%2B1")
+        XCTAssertEqual("Sigur Rós".percentEncodedUnreserved, "Sigur%20R%C3%B3s")
+        XCTAssertEqual("🎵".percentEncodedUnreserved, "%F0%9F%8E%B5")
+    }
+
+    // A badly tagged title from the music library can hold half of a UTF-16
+    // surrogate pair. NSString's encoder returns nil for it (String's does
+    // too on macOS 14 and iOS 17); sending the play mustn't crash.
+    func testFormEncodingSurvivesAnUnpairedSurrogate() {
+        let broken = NSString(characters: [0x0041, 0xD800, 0x0042], length: 3)
+        XCTAssertNil(broken.addingPercentEncoding(withAllowedCharacters: .alphanumerics), "the case being guarded")
+        XCTAssertEqual((broken as String).percentEncodedUnreserved, "A%EF%BF%BDB", "the lone half becomes U+FFFD")
+    }
 }

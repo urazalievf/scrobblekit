@@ -41,25 +41,39 @@ public actor MusicBrainzClient {
     static let durationTolerance: TimeInterval = 10
 
     private let transport: any HTTPTransport
-    private let now: @Sendable () -> Date
+    /// Seconds on a clock that only moves forward. With the wall clock, setting
+    /// it back two hours made the next lookup sleep two hours, and every later
+    /// lookup queue behind that one.
+    private let seconds: @Sendable () -> TimeInterval
     private let sleep: @Sendable (TimeInterval) async throws -> Void
-    private var nextSlot = Date.distantPast
+    private var nextSlot = -TimeInterval.infinity
 
     public init(transport: any HTTPTransport = URLSession.shared) {
+        let clock = ContinuousClock()
+        let start = clock.now
         self.init(
             transport: transport,
-            now: { Date() },
+            seconds: { start.duration(to: clock.now).timeInterval },
             sleep: { try await Task.sleep(nanoseconds: UInt64($0 * 1_000_000_000)) }
         )
     }
 
+    /// For tests: `now` stands in for the clock.
     init(
         transport: any HTTPTransport,
         now: @escaping @Sendable () -> Date,
         sleep: @escaping @Sendable (TimeInterval) async throws -> Void
     ) {
+        self.init(transport: transport, seconds: { now().timeIntervalSinceReferenceDate }, sleep: sleep)
+    }
+
+    init(
+        transport: any HTTPTransport,
+        seconds: @escaping @Sendable () -> TimeInterval,
+        sleep: @escaping @Sendable (TimeInterval) async throws -> Void
+    ) {
         self.transport = transport
-        self.now = now
+        self.seconds = seconds
         self.sleep = sleep
     }
 
@@ -85,10 +99,10 @@ public actor MusicBrainzClient {
     /// Reserves the next start slot synchronously (no await between reading
     /// and updating `nextSlot`), then sleeps until it arrives.
     private func waitForTurn() async throws {
-        let current = now()
+        let current = seconds()
         let slot = max(current, nextSlot)
-        nextSlot = slot.addingTimeInterval(Self.minimumInterval)
-        let wait = slot.timeIntervalSince(current)
+        nextSlot = slot + Self.minimumInterval
+        let wait = slot - current
         if wait > 0 {
             try await sleep(wait)
         }
@@ -209,5 +223,12 @@ public actor MusicBrainzClient {
             case id, title, length, releases
             case artistCredit = "artist-credit"
         }
+    }
+}
+
+private extension Duration {
+    var timeInterval: TimeInterval {
+        let (seconds, attoseconds) = components
+        return TimeInterval(seconds) + TimeInterval(attoseconds) / 1e18
     }
 }
