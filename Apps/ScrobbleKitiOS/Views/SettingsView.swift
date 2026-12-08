@@ -41,13 +41,13 @@ struct SettingsView: View {
                     MusicAccessButton()
 
                     LabeledContent("Background App Refresh") {
-                        StateLabel(refresh.label, isOn: refresh.isOn, isPaused: refresh.status == .available)
+                        StateLabel(refresh.label, isOn: refresh.isOn, isPaused: refresh.isPaused)
                     }
                     if let note = refresh.note {
                         Text(note).font(.footnote).foregroundStyle(.secondary)
                     }
                     // One button serves both: Settings shows them on the same page.
-                    if refresh.status == .denied && model.musicAccess != .denied {
+                    if refresh.isSwitchedOff && model.musicAccess != .denied {
                         OpenSettingsButton()
                     }
                 } header: {

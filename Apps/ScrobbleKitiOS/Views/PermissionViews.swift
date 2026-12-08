@@ -77,30 +77,35 @@ struct OpenSettingsButton: View {
     }
 }
 
-/// Background App Refresh, as Settings shows it.
+/// Background App Refresh, as Settings shows it. Low Power Mode comes
+/// before "off": iOS can report refresh as denied while it's on, and then
+/// the switch in Settings isn't what to change.
 struct BackgroundRefreshState: Equatable {
     let status: UIBackgroundRefreshStatus
     let lowPowerMode: Bool
 
     var isOn: Bool { status == .available && !lowPowerMode }
+    var isPaused: Bool { lowPowerMode && status != .restricted }
+    /// Off by the user's choice: the switch in Settings turns it back on.
+    var isSwitchedOff: Bool { status == .denied && !lowPowerMode }
 
     var label: String {
-        switch status {
-        case .denied: "Off"
-        case .restricted: "Restricted"
-        default: lowPowerMode ? "Paused" : "On"
-        }
+        if status == .restricted { return "Restricted" }
+        if lowPowerMode { return "Paused" }
+        return status == .denied ? "Off" : "On"
     }
 
     /// What's wrong and what to do, or nil when background checks can run.
     var note: String? {
-        switch status {
-        case .denied:
-            "iOS won't run ScrobbleKit's background checks. In Settings, turn on Background App Refresh for ScrobbleKit, and under General › Background App Refresh if it's off there."
-        case .restricted:
-            "Screen Time or a device profile turned off Background App Refresh on this iPhone, so iOS won't run ScrobbleKit's background checks."
-        default:
-            lowPowerMode ? "Low Power Mode is on, so iOS pauses background checks until it's off." : nil
+        if status == .restricted {
+            return "Screen Time or a device profile turned off Background App Refresh on this iPhone, so iOS won't run ScrobbleKit's background checks."
         }
+        if lowPowerMode {
+            return "Low Power Mode is on, so iOS pauses background checks until it's off."
+        }
+        if status == .denied {
+            return "iOS won't run ScrobbleKit's background checks. In Settings, turn on Background App Refresh for ScrobbleKit, and under General › Background App Refresh if it's off there."
+        }
+        return nil
     }
 }
