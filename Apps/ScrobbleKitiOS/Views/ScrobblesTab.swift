@@ -26,7 +26,9 @@ struct ScrobblesTab: View {
                 Button(role: .destructive) { model.delete(record) } label: {
                     Label("Delete", systemImage: "trash")
                 }
-                if !record.isFullySent {
+                // Only plays that failed: one just waiting for a service that
+                // isn't connected, or for its track to end, has nothing to retry.
+                if !record.isFullySent && (record.permanentlyFailed || record.lastError != nil) {
                     Button { model.retry(record) } label: {
                         Label("Retry", systemImage: "arrow.clockwise")
                     }
@@ -42,56 +44,42 @@ struct ScrobblesTab: View {
 
 private struct StatusCard: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     /// Opens Settings: nil for the list, or one account.
     let openSettings: (ServiceKind?) -> Void
 
+    private var nothingConnected: Bool { model.lastfmUser == nil && model.listenbrainzUser == nil }
+
     var body: some View {
         let summary = model.summary
-        let nothingConnected = model.lastfmUser == nil && model.listenbrainzUser == nil
         VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 10) {
-                StatusDot(summary.level)
-                Text(summary.headline)
-                    .font(.subheadline.weight(.semibold))
-                    .lineLimit(2)
-                    .contentTransition(.opacity)
-                Spacer(minLength: 8)
-                if !nothingConnected {
-                    Button {
-                        Task { await model.sync() }
-                    } label: {
-                        HStack(spacing: 5) {
-                            if model.isSyncing {
-                                ProgressView().controlSize(.mini).tint(.white)
-                            } else {
-                                Image(systemName: "arrow.triangle.2.circlepath")
-                            }
-                            Text("Sync")
-                        }
-                        .font(.caption.weight(.semibold))
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .buttonBorderShape(.capsule)
-                    .controlSize(.small)
-                    .disabled(model.isSyncing)
+            // At accessibility sizes the button goes under the headline, which
+            // then has the card's whole width to wrap in.
+            if dynamicTypeSize.isAccessibilitySize {
+                headline(summary)
+                if !nothingConnected { syncButton }
+            } else {
+                HStack(spacing: 10) {
+                    headline(summary)
+                    Spacer(minLength: 8)
+                    if !nothingConnected { syncButton }
                 }
             }
 
-            HStack(spacing: 8) {
-                ServiceChip(kind: .listenbrainz, status: model.listenbrainzStatus) { openSettings(.listenbrainz) }
-                ServiceChip(kind: .lastfm, status: model.lastfmStatus) { openSettings(.lastfm) }
-                Spacer(minLength: 4)
-                if !nothingConnected {
-                    Group {
-                        if let lastSync = model.lastSync {
-                            Text(lastSync, format: .relative(presentation: .named))
-                        } else {
-                            Text("Not synced yet")
-                        }
-                    }
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+            // Side by side when they fit, otherwise one under the other.
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    chips
+                    Spacer(minLength: 4)
+                    lastSyncText
+                }
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 8) { chips }
+                    lastSyncText
+                }
+                VStack(alignment: .leading, spacing: 8) {
+                    chips
+                    lastSyncText
                 }
             }
 
@@ -136,6 +124,73 @@ private struct StatusCard: View {
         .animation(.smooth, value: model.musicAccess)
     }
 
+    private func headline(_ summary: StatusSummary) -> some View {
+        let font = Font.subheadline.weight(.semibold)
+        return HStack(alignment: .firstTextBaseline, spacing: 10) {
+            // As tall as a line of the headline, so the dot stays on its
+            // first line when it wraps.
+            Text(" ").font(font).hidden()
+                .frame(width: 9)
+                .overlay { StatusDot(summary.level) }
+            Text(summary.headline)
+                .font(font)
+                .fixedSize(horizontal: false, vertical: true)
+                .contentTransition(.opacity)
+        }
+    }
+
+    /// Sync, or Retry when failed plays are the headline: they can be on any
+    /// day, so the list's swipe actions are no way to find them all.
+    private var syncButton: some View {
+        let retries = model.failuresLead
+        return Button {
+            Task {
+                if retries { await model.retryFailed() } else { await model.sync() }
+            }
+        } label: {
+            HStack(spacing: 5) {
+                if model.isSyncing {
+                    ProgressView().controlSize(.mini).tint(.white)
+                } else {
+                    Image(systemName: retries ? "arrow.clockwise" : "arrow.triangle.2.circlepath")
+                }
+                Text(retries ? "Retry" : "Sync")
+            }
+            .font(.caption.weight(.semibold))
+        }
+        .buttonStyle(.borderedProminent)
+        .buttonBorderShape(.capsule)
+        .controlSize(.small)
+        .disabled(model.isSyncing)
+        .accessibilityHint(retries ? Text("Sends the failed scrobbles again") : Text(""))
+    }
+
+    @ViewBuilder
+    private var chips: some View {
+        ServiceChip(kind: .listenbrainz, status: model.listenbrainzStatus) { openSettings(.listenbrainz) }
+        ServiceChip(kind: .lastfm, status: model.lastfmStatus) { openSettings(.lastfm) }
+    }
+
+    @ViewBuilder
+    private var lastSyncText: some View {
+        if !nothingConnected {
+            Group {
+                if let lastSync = model.lastSync {
+                    // Formatted again every few seconds, so "2 minutes ago"
+                    // keeps up while the app stays open.
+                    TimelineView(.periodic(from: .now, by: 10)) { _ in
+                        Text(lastSync.formatted(.relative(presentation: .named)))
+                    }
+                } else {
+                    Text("Not synced yet")
+                }
+            }
+            .font(.caption2)
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+        }
+    }
+
     private var connectButton: some View {
         Button {
             openSettings(.listenbrainz)
@@ -158,7 +213,11 @@ private struct ServiceChip: View {
         Button(action: action) {
             HStack(spacing: 6) {
                 ServiceIcon(kind, size: 18)
-                Text(kind.name).font(.caption.weight(.semibold))
+                // Shrinks rather than breaking the name over lines.
+                Text(kind.name)
+                    .font(.caption.weight(.semibold))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.5)
                 Circle()
                     .fill(status.tone.color)
                     .frame(width: 7, height: 7)

@@ -130,9 +130,18 @@ final class AppModel {
         AccountStatus.listenBrainz(user: listenbrainzUser, state: queue.status.listenbrainz)
     }
 
+    var summary: StatusSummary { summary(failed: failedCount) }
+
+    /// True when failed plays are the headline (nothing more urgent is
+    /// wrong), so the status card offers to retry them. The failed count only
+    /// changes the summary when it's the headline.
+    var failuresLead: Bool {
+        failedCount > 0 && summary != summary(failed: 0)
+    }
+
     /// Without Apple Music access nothing new can be caught, so that comes
     /// before anything about the accounts.
-    var summary: StatusSummary {
+    private func summary(failed: Int) -> StatusSummary {
         if let headline = musicAccess.headline {
             return StatusSummary(level: .problem, headline: headline)
         }
@@ -141,7 +150,7 @@ final class AppModel {
             lastfmConnected: lastfmUser != nil,
             listenbrainzConnected: listenbrainzUser != nil,
             pending: pendingCount,
-            failed: failedCount
+            failed: failed
         )
     }
 
@@ -322,6 +331,16 @@ final class AppModel {
     func retry(_ record: ScrobbleRecord) {
         queue.retryNow(record)
         Task { await flush() }
+    }
+
+    /// Gives every failed play another try, whatever day it's on, then syncs.
+    func retryFailed() async {
+        let failed = FetchDescriptor<ScrobbleRecord>(predicate: #Predicate { $0.permanentlyFailed == true })
+        for record in (try? container.mainContext.fetch(failed)) ?? [] {
+            queue.retryNow(record)
+        }
+        refreshCounts()
+        await sync()
     }
 
     func delete(_ record: ScrobbleRecord) {
