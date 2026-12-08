@@ -76,6 +76,13 @@ public final class ScrobbleQueue {
 
     static let lastfmBatchSize = LastFMClient.maxBatchSize
     static let listenbrainzBatchSize = 100
+    /// How long a deleted play is remembered, so Recently Played doesn't
+    /// bring it back.
+    static let deletedPlayMemory: TimeInterval = 30 * 24 * 60 * 60
+    /// Recently Played lists a few hundred plays at most; more deletions
+    /// than this only lose the oldest.
+    static let deletedPlayLimit = 1000
+    private static let deletedPlaysKey = "queue.deletedPlays"
     /// The Last.fm error code that stopped sending, kept across launches.
     private static let rejectedCodeKey = "lastfm.apiKeyRejectedCode"
     /// Written by 0.1.0 for error 26; read once and replaced by `rejectedCodeKey`.
@@ -524,12 +531,58 @@ public final class ScrobbleQueue {
         save()
     }
 
-    /// Safe while a flush or MusicBrainz lookup runs: they leave deleted
-    /// plays alone.
-    public func delete(_ record: ScrobbleRecord) {
+    /// Deletes the play and remembers it for 30 days (`recentlyDeleted`), so
+    /// a Recently Played check can tell it from a new play. Safe while a
+    /// flush or MusicBrainz lookup runs: they leave deleted plays alone.
+    public func delete(_ record: ScrobbleRecord, now: Date = Date()) {
         guard isStored(record) else { return }
+        var deleted = deletedPlays(now: now)
+        deleted.append(DeletedPlay(record.scrobble, deletedAt: now))
+        if let data = try? JSONEncoder().encode(Array(deleted.suffix(Self.deletedPlayLimit))) {
+            defaults.set(data, forKey: Self.deletedPlaysKey)
+        }
         context.delete(record)
         save()
+    }
+
+    /// Plays deleted in the last 30 days, oldest deletion first. Recently
+    /// Played only compares against stored plays, so without these it would
+    /// store and send a deleted play again.
+    public func recentlyDeleted(now: Date = Date()) -> [Scrobble] {
+        deletedPlays(now: now).map(\.scrobble)
+    }
+
+    private func deletedPlays(now: Date) -> [DeletedPlay] {
+        guard let data = defaults.data(forKey: Self.deletedPlaysKey),
+              let plays = try? JSONDecoder().decode([DeletedPlay].self, from: data)
+        else { return [] }
+        return plays.filter { now.timeIntervalSince($0.deletedAt) < Self.deletedPlayMemory }
+    }
+
+    /// What's kept of a deleted play: enough to recognise it in Recently Played.
+    private struct DeletedPlay: Codable {
+        var artist: String
+        var track: String
+        var album: String?
+        var albumArtist: String?
+        var durationSec: Int?
+        var listenedAt: Date
+        var deletedAt: Date
+
+        init(_ scrobble: Scrobble, deletedAt: Date) {
+            artist = scrobble.artist
+            track = scrobble.track
+            album = scrobble.album
+            albumArtist = scrobble.albumArtist
+            durationSec = scrobble.durationSec
+            listenedAt = scrobble.listenedAt
+            self.deletedAt = deletedAt
+        }
+
+        var scrobble: Scrobble {
+            Scrobble(artist: artist, track: track, album: album, albumArtist: albumArtist,
+                     durationSec: durationSec, listenedAt: listenedAt)
+        }
     }
 
     /// Turns Last.fm back on after it rejected the API key, for example once

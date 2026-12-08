@@ -661,6 +661,32 @@ final class ScrobbleQueueTests: XCTestCase {
         let neither = queue(lastfm: StubTransport(), listenbrainz: StubTransport(), sessionKey: nil, token: nil)
         XCTAssertEqual(neither.pendingCount(now: now), 0)
     }
+
+    // MARK: Deleted plays
+
+    // Recently Played only compares against stored plays, so a deleted play
+    // came back at the next check. The queue remembers it for 30 days.
+    func testDeletedPlayIsRememberedForThirtyDays() async throws {
+        let queue = queue(lastfm: StubTransport(), listenbrainz: StubTransport())
+        let records = try await enqueue(queue, ["One", "Two"])
+        let deleted = records[0].scrobble
+        queue.delete(records[0], now: now)
+
+        XCTAssertEqual(try container.mainContext.fetch(FetchDescriptor<ScrobbleRecord>()).map(\.track), ["Two"])
+        XCTAssertEqual(queue.recentlyDeleted(now: now + 29 * 86400), [deleted])
+        let relaunched = self.queue(lastfm: StubTransport(), listenbrainz: StubTransport())
+        XCTAssertEqual(relaunched.recentlyDeleted(now: now), [deleted], "kept across launches")
+        XCTAssertTrue(queue.recentlyDeleted(now: now + 31 * 86400).isEmpty)
+    }
+
+    func testDeletingAPlayTwiceIsHarmless() async throws {
+        let queue = queue(lastfm: StubTransport(), listenbrainz: StubTransport())
+        let record = try await enqueue(queue, ["One"])[0]
+        queue.delete(record, now: now)
+        queue.delete(record, now: now)
+        queue.retryNow(record)
+        XCTAssertEqual(queue.recentlyDeleted(now: now).count, 1)
+    }
 }
 
 final class AuthTests: XCTestCase {
