@@ -398,7 +398,7 @@ final class AuthTests: XCTestCase {
         XCTAssertEqual(auth.sessionKey, "SK1")
         XCTAssertEqual(auth.username, "feruz")
 
-        auth.logOut()
+        try auth.logOut()
         XCTAssertNil(auth.sessionKey)
         XCTAssertNil(auth.username)
     }

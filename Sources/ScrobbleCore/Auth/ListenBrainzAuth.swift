@@ -13,8 +13,8 @@ public struct ListenBrainzAuth: Sendable {
     }
 
     /// Validates and stores the token. Throws `ListenBrainzError.invalidToken`
-    /// when ListenBrainz rejects it (or nothing was pasted). Returns the user
-    /// name.
+    /// when ListenBrainz rejects it (or nothing was pasted), and the
+    /// Keychain's error when it won't store it. Returns the user name.
     @discardableResult
     public func connect(token rawToken: String) async throws -> String {
         let token = Self.normalizedToken(rawToken)
@@ -22,8 +22,16 @@ public struct ListenBrainzAuth: Sendable {
         guard let username = try await client.validateToken(token) else {
             throw ListenBrainzError.invalidToken
         }
-        try keychain.setString(token, service: .listenbrainz, account: Account.token)
-        try keychain.setString(username, service: .listenbrainz, account: Account.username)
+        // The token, which the queue sends with, goes last. If a write fails,
+        // what was written is taken back, so one account's name never sits
+        // beside another's token.
+        do {
+            try keychain.setString(username, service: .listenbrainz, account: Account.username)
+            try keychain.setString(token, service: .listenbrainz, account: Account.token)
+        } catch {
+            try? clear()
+            throw error
+        }
         Log.auth.info("Connected ListenBrainz as \(username, privacy: .public)")
         return username
     }
@@ -44,11 +52,35 @@ public struct ListenBrainzAuth: Sendable {
     }
 
     public var token: String? { try? keychain.getString(service: .listenbrainz, account: Account.token) }
-    public var username: String? { try? keychain.getString(service: .listenbrainz, account: Account.username) }
+    /// Nil without a token: a name left behind by a removal that stopped
+    /// halfway isn't a connection.
+    public var username: String? {
+        guard token != nil else { return nil }
+        return try? keychain.getString(service: .listenbrainz, account: Account.username)
+    }
 
-    public func disconnect() {
-        try? keychain.delete(service: .listenbrainz, account: Account.token)
-        try? keychain.delete(service: .listenbrainz, account: Account.username)
+    /// Forgets the token and user name.
+    ///
+    /// Returns the Keychain's error when the token couldn't be removed. It is
+    /// then still saved, the queue still sends with it and it would be back
+    /// on the next launch, so show the account as still connected.
+    /// `try disconnect().get()` throws it.
+    @discardableResult
+    public func disconnect() -> Result<Void, Error> {
+        do {
+            try clear()
+        } catch {
+            Log.auth.error("Couldn't remove the ListenBrainz token: \(error.localizedDescription, privacy: .public)")
+            return .failure(error)
+        }
+        return .success(())
+    }
+
+    /// The token first: once it's gone nothing more is sent to the account.
+    /// Stops at the first Keychain error.
+    private func clear() throws {
+        try keychain.delete(service: .listenbrainz, account: Account.token)
+        try keychain.delete(service: .listenbrainz, account: Account.username)
     }
 
     private enum Account {
