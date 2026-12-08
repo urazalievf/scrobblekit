@@ -364,8 +364,10 @@ final class AppModel {
     }
 
     /// After Last.fm refused the key: asks Last.fm whether it takes it now
-    /// (for example after a problem on Last.fm's side) and, if so, sends what waited.
-    func recheckLastFMKey() async throws {
+    /// (for example after a problem on Last.fm's side) and, if so, sends what
+    /// waited. Any key gets a token, so only the send tells whether Last.fm
+    /// takes scrobbles again: returns Last.fm's state after it.
+    func recheckLastFMKey() async throws -> ServiceState {
         guard let client = lastfm.client else { throw LastFMKeyError.noAPIKey }
         do {
             _ = try await client.getToken()
@@ -374,9 +376,14 @@ final class AppModel {
             throw error
         }
         // Replaced while Last.fm answered: the new key already started fresh.
-        guard lastfm.client?.apiKey == client.apiKey else { return }
+        guard lastfm.client?.apiKey == client.apiKey else { return queue.status.lastfm }
         queue.resumeLastFM()
-        await flush()
+        // Sends now, or makes a flush under way go round once more; a sync
+        // under way is waited for, so the state is read after Last.fm was tried.
+        await queue.flush()
+        if let syncTask { _ = await syncTask.value }
+        refreshCounts()
+        return queue.status.lastfm
     }
 
     func connectListenBrainz(token: String) async throws {
