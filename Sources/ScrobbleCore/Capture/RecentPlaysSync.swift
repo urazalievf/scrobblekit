@@ -30,9 +30,12 @@ public struct RecentPlaysSync {
     ///     current track and ones it saw recently (even if skipped before they
     ///     counted), and plays the user deleted. See
     ///     `OtherDeviceFilter.isSeenHere` for how they match.
+    ///   - resolvingMBIDs: false skips the MusicBrainz lookups (a second per
+    ///     new track), for a background run with little time; the plays are
+    ///     sent without them.
     public func run(
         listenbrainzUser: String?, checkListenBrainz: Bool, captureCheck: CaptureCheck? = nil,
-        skipping extra: [Scrobble] = [], now: Date = Date()
+        skipping extra: [Scrobble] = [], resolvingMBIDs: Bool = true, now: Date = Date()
     ) async throws -> Outcome {
         var records: [ScrobbleRecord] = []
         var saveError: Error?
@@ -56,6 +59,9 @@ public struct RecentPlaysSync {
                 result.plays, history: history, previousCheck: result.previousCheck, now: now
             ).filter { !OtherDeviceFilter.isSeenHere($0, seen: extra, previousCheck: result.previousCheck, now: now) }
 
+            // Cancelled (the app's time ran out, or the check was turned off):
+            // store nothing, and the plays are found again next time.
+            if Task.isCancelled { return plays }
             // Store every play first, then look up MusicBrainz, which takes a
             // second per new track. Plays that fail to store are found again
             // next time.
@@ -70,7 +76,7 @@ public struct RecentPlaysSync {
             }
             return unsaved
         }
-        await queue.resolveMissingMBIDs(records, now: now)
+        if resolvingMBIDs { await queue.resolveMissingMBIDs(records, now: now) }
         if let saveError { throw saveError }
         return Outcome(found: result.plays.count, stored: records.count)
     }

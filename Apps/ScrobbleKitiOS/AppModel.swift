@@ -48,11 +48,9 @@ final class AppModel {
     /// 4 pages = the last 120 tracks: background checks can be hours apart.
     @ObservationIgnored private let poller = RecentPlaysPoller(pages: 4)
     @ObservationIgnored private let recentSync: RecentPlaysSync
-    /// The same Recently Played check for background runs, storing plays
-    /// through a queue without a MusicBrainz resolver: iOS gives a background
-    /// run about 30 seconds, too few to spend on lookups at one a second
-    /// before anything is sent. Those plays go out without a MusicBrainz ID.
-    @ObservationIgnored private let backgroundRecentSync: RecentPlaysSync
+    /// Plays the foreground monitor saw start in the last few hours, so a
+    /// Recently Played check doesn't store them a second time.
+    @ObservationIgnored private var seenLive: [Scrobble] = []
     /// The sync under way. Every caller joins it rather than starting another.
     @ObservationIgnored private var syncTask: Task<FlushReport, Never>?
     @ObservationIgnored private let listenbrainzClient = ListenBrainzClient()
@@ -104,11 +102,6 @@ final class AppModel {
         )
 
         recentSync = RecentPlaysSync(poller: poller, queue: queue)
-        let storingQueue = ScrobbleQueue(
-            context: container.mainContext, lastfm: nil, listenbrainz: ListenBrainzClient(), resolver: nil,
-            credentials: { Credentials(lastfmSessionKey: nil, listenbrainzToken: nil) }
-        )
-        backgroundRecentSync = RecentPlaysSync(poller: poller, queue: storingQueue)
         listenbrainzUser = listenbrainzAuth.username
         musicAccess = MusicAuthorization.currentStatus
         lowPowerMode = ProcessInfo.processInfo.isLowPowerModeEnabled
@@ -211,6 +204,7 @@ final class AppModel {
     private func handle(_ event: PlaybackTracker.Event) {
         switch event {
         case .nowPlaying(let scrobble):
+            seenLive.append(scrobble)
             Task {
                 await queue.sendNowPlaying(scrobble)
                 let lookup = try? await resolver.resolve(
@@ -272,9 +266,12 @@ final class AppModel {
             var report = FlushReport()
             if inBackground {
                 report = await queue.flush()
-                if !Task.isCancelled { await pollRecentlyPlayed(using: backgroundRecentSync) }
+                // iOS gives a background run about 30 seconds, too few for
+                // MusicBrainz lookups at one a second: those plays go out
+                // without a MusicBrainz ID.
+                if !Task.isCancelled { await pollRecentlyPlayed(resolvingMBIDs: false) }
             } else {
-                await pollRecentlyPlayed(using: recentSync)
+                await pollRecentlyPlayed(resolvingMBIDs: true)
             }
             if !Task.isCancelled { report.add(await queue.flush()) }
             refreshCounts()
@@ -295,12 +292,18 @@ final class AppModel {
         refreshCounts()
     }
 
-    private func pollRecentlyPlayed(using recentPlays: RecentPlaysSync) async {
+    private func pollRecentlyPlayed(resolvingMBIDs: Bool) async {
         guard musicAuthorized else { return }
         do {
             // Plays another device already scrobbled show up in the user's
             // ListenBrainz history; with "Ignore other devices" on, skip those.
-            _ = try await recentPlays.run(listenbrainzUser: listenbrainzUser, checkListenBrainz: ignoreOtherDevices)
+            // Plays seen live here, or deleted, are skipped too.
+            let cutoff = Date().addingTimeInterval(-6 * 3600)
+            seenLive.removeAll { $0.listenedAt < cutoff }
+            _ = try await recentSync.run(
+                listenbrainzUser: listenbrainzUser, checkListenBrainz: ignoreOtherDevices,
+                skipping: seenLive + queue.recentlyDeleted(), resolvingMBIDs: resolvingMBIDs
+            )
         } catch {
             Log.capture.error("Recently Played poll failed: \(error.localizedDescription, privacy: .public)")
         }

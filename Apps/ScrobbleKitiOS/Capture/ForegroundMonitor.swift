@@ -37,7 +37,8 @@ final class ForegroundMonitor {
     /// plays meanwhile is Recently Played's job.
     func stop() {
         guard !observers.isEmpty else { return }
-        emit(tracker.handle(track: nil, state: .stopped, at: Date()))
+        emit(tracker.endCurrent(at: Date()))
+        onChange?(nil, false)
         observers.forEach(NotificationCenter.default.removeObserver)
         observers = []
         player.endGeneratingPlaybackNotifications()
