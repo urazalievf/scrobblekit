@@ -94,9 +94,9 @@ public struct LastFMSessionStore: Sendable {
     }
 
     /// Saves the login. The session key, which the queue sends with, is
-    /// written last; if any write fails, what was written is taken back and
-    /// the error thrown, so one login's name never sits beside another's
-    /// session.
+    /// written last. If a write fails, the error is thrown and the saved
+    /// login, an older one included, is removed, so one login's name never
+    /// sits beside another's session.
     public func save(_ session: LastFMSession, apiKey: String) throws {
         do {
             try keychain.setString(apiKey, service: .lastfm, account: Account.apiKey)

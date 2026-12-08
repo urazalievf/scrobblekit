@@ -23,8 +23,8 @@ public struct ListenBrainzAuth: Sendable {
             throw ListenBrainzError.invalidToken
         }
         // The token, which the queue sends with, goes last. If a write fails,
-        // what was written is taken back, so one account's name never sits
-        // beside another's token.
+        // the saved connection, an older one included, is removed, so one
+        // account's name never sits beside another's token.
         do {
             try keychain.setString(username, service: .listenbrainz, account: Account.username)
             try keychain.setString(token, service: .listenbrainz, account: Account.token)
