@@ -91,6 +91,9 @@ public struct ServiceBadge: View {
 
     private var state: String { sent ? "sent" : failed ? "failed" : "waiting" }
 
+    /// How far the mark reaches past the tile, ring included.
+    private var overhang: CGFloat { mark * 0.4 + 1 }
+
     public var body: some View {
         ServiceIcon(kind, size: tile)
             .saturation(sent ? 1 : 0)
@@ -115,6 +118,11 @@ public struct ServiceBadge: View {
                     .offset(x: mark * 0.4, y: mark * 0.4)
                 }
             }
+            // Room for the mark, kept in every state: the badge stays inside
+            // the row, lines up with the time above it, and doesn't move
+            // when the play is sent.
+            .padding(.trailing, overhang)
+            .padding(.bottom, overhang)
             .help("\(kind.name): \(state)")
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(Text("\(kind.name) \(state)"))
@@ -250,7 +258,8 @@ public struct ScrobbleRowView: View {
             VStack(alignment: .trailing, spacing: 4) {
                 Text(time == .clock ? DayLabel.time(record.listenedAt) : DayLabel.short(for: record.listenedAt))
                     .font(.caption2.monospacedDigit()).foregroundStyle(.secondary).lineLimit(1)
-                HStack(spacing: 6) {
+                // Each badge already keeps room for its mark on the right.
+                HStack(spacing: 3) {
                     ForEach(Self.badges(for: connected)) { service in
                         ServiceBadge(service, sent: record.isSent(to: service), failed: record.hasFailed(on: service))
                     }
