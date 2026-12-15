@@ -75,6 +75,10 @@ public struct PlaybackTracker: Sendable {
     /// A jump from near the end back to within this many seconds of the
     /// start is the track playing again.
     static let restartWindow: TimeInterval = 30
+    /// Without a position, a "playing" notice this close to the track's
+    /// length is the track playing again: Music's length can be rounded up,
+    /// so its Repeat One notice may come before the clock reaches it.
+    static let repeatNoticeTolerance: TimeInterval = 10
 
     /// What `begin` needs to pick up a play that ended (`endCurrent`) and
     /// turns out to be still going.
@@ -199,11 +203,12 @@ public struct PlaybackTracker: Sendable {
     /// With a position, only that jump counts: back to the start, after the
     /// playhead or the clock says the track reached its end. Scrubbing back
     /// is the same play, and restarting there would scrobble it again within
-    /// seconds. Without a position (the Mac), wall-clock time past the
-    /// track's length counts only when the player has just said it's playing
-    /// (`notified`). The timer alone can't tell a repeat from scrubbing back,
-    /// or from a player that quit without saying so, and would restart the
-    /// play every track length.
+    /// seconds. Without a position (the Mac), wall-clock time within
+    /// `repeatNoticeTolerance` of the track's length counts only when the
+    /// player has just said it's playing (`notified`) while it was playing.
+    /// The timer alone can't tell a repeat from scrubbing back, or from a
+    /// player that quit without saying so, and would restart the play every
+    /// track length.
     private mutating func restartIfLooped(
         _ track: PlayingTrack, position: TimeInterval?, notified: Bool, at now: Date
     ) -> [Event]? {
@@ -213,7 +218,7 @@ public struct PlaybackTracker: Sendable {
         let looped = if let position {
             reachedEnd && position < Self.restartWindow && position + Self.restartWindow < furthestPosition
         } else {
-            notified && playingSince != nil && wallClock(at: now) >= length
+            notified && playingSince != nil && wallClock(at: now) >= length - Self.repeatNoticeTolerance
         }
         guard looped else { return nil }
 

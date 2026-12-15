@@ -187,6 +187,37 @@ final class CaptureReliabilityTests: XCTestCase {
         XCTAssertEqual(scrobbles(events).map(\.listenedAt), [now])
     }
 
+    // MARK: Repeat One on the Mac (bug 4)
+
+    // A 199.6-second song Music reports as 200 seconds: with Repeat One its
+    // "Playing" notice comes every 199.6 seconds, before the clock reaches
+    // the reported length.
+    func testRepeatOneWithRoundedUpLengthRestarts() {
+        var tracker = PlaybackTracker()
+        let song = PlayingTrack(id: "pid:1", artist: "Low", title: "Words", durationSec: 200)
+        var events = tracker.handle(track: song, state: .playing, at: now)
+        for loop in [0.0, 199.6] {
+            for second in stride(from: 5.0, to: 199.6, by: 5) {
+                events += tracker.tick(at: now + loop + second)
+            }
+            events += tracker.handle(track: song, state: .playing, at: now + loop + 199.6)
+        }
+        XCTAssertEqual(scrobbles(events).map(\.listenedAt), [now, now + 199.6])
+        XCTAssertEqual(finished(events).map(\.playedSec), [200, 200])
+    }
+
+    // Pausing a few seconds before the end and playing on isn't a repeat.
+    func testResumingNearTheEndIsNotARepeat() {
+        var tracker = PlaybackTracker()
+        let song = PlayingTrack(id: "pid:1", artist: "Low", title: "Words", durationSec: 200)
+        _ = tracker.handle(track: song, state: .playing, at: now)
+        XCTAssertEqual(scrobbles(tracker.tick(at: now + 100)).count, 1)
+        _ = tracker.handle(track: song, state: .paused, at: now + 195)
+        let resumed = tracker.handle(track: song, state: .playing, at: now + 600)
+        XCTAssertTrue(finished(resumed).isEmpty)
+        XCTAssertTrue(nowPlaying(resumed).isEmpty)
+    }
+
     // Plays seen live are kept for 6 hours, whether or not a check runs.
     func testSeenLivePlaysAreKeptForSixHours() {
         var seen = SeenLivePlays()
