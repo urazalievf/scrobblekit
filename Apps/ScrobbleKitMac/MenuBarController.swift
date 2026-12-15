@@ -221,6 +221,9 @@ final class MenuBarController {
             // ListenBrainz gets the play now, with how long it played.
             queue.recordPlayedTime(scrobble)
             Task { await syncNow() }
+        case .abandoned:
+            // Only the iPhone ends a play early (`endCurrent`).
+            break
         }
     }
 

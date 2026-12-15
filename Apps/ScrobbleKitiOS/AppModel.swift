@@ -50,7 +50,7 @@ final class AppModel {
     @ObservationIgnored private let recentSync: RecentPlaysSync
     /// Plays the foreground monitor saw start in the last few hours, so a
     /// Recently Played check doesn't store them a second time.
-    @ObservationIgnored private var seenLive: [Scrobble] = []
+    @ObservationIgnored private var seenLive = SeenLivePlays()
     /// The sync under way. Every caller joins it rather than starting another.
     @ObservationIgnored private var syncTask: Task<FlushReport, Never>?
     @ObservationIgnored private let listenbrainzClient = ListenBrainzClient()
@@ -202,9 +202,9 @@ final class AppModel {
     }
 
     private func handle(_ event: PlaybackTracker.Event) {
+        seenLive.note(event)
         switch event {
         case .nowPlaying(let scrobble):
-            seenLive.append(scrobble)
             Task {
                 await queue.sendNowPlaying(scrobble)
                 let lookup = try? await resolver.resolve(
@@ -217,6 +217,9 @@ final class AppModel {
             }
         case .scrobble(let scrobble):
             if nowPlaying?.title == scrobble.track { nowPlayingScrobbled = true }
+            // Left before it counted, then picked up again: a background
+            // check may have stored it meanwhile.
+            guard !seenLive.wasStoredWhileAway(scrobble, queue: queue) else { return }
             finishInBackground("Save a scrobble", Task {
                 do {
                     try await queue.enqueue(scrobble, source: .foreground)
@@ -229,6 +232,10 @@ final class AppModel {
             // ListenBrainz gets the play now, with how long it played.
             queue.recordPlayedTime(scrobble)
             finishInBackground("Send a scrobble", Task { await flush() })
+        case .abandoned:
+            // The app left before it counted. `seenLive` drops it, so a
+            // Recently Played check catches it if it plays on.
+            break
         }
     }
 
@@ -298,11 +305,10 @@ final class AppModel {
             // Plays another device already scrobbled show up in the user's
             // ListenBrainz history; with "Ignore other devices" on, skip those.
             // Plays seen live here, or deleted, are skipped too.
-            let cutoff = Date().addingTimeInterval(-6 * 3600)
-            seenLive.removeAll { $0.listenedAt < cutoff }
+            seenLive.trim()
             _ = try await recentSync.run(
                 listenbrainzUser: listenbrainzUser, checkListenBrainz: ignoreOtherDevices,
-                skipping: seenLive + queue.recentlyDeleted(), resolvingMBIDs: resolvingMBIDs
+                skipping: seenLive.plays + queue.recentlyDeleted(), resolvingMBIDs: resolvingMBIDs
             )
         } catch {
             Log.capture.error("Recently Played poll failed: \(error.localizedDescription, privacy: .public)")

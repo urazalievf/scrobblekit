@@ -174,11 +174,16 @@ final class PlaybackDuplicateTests: XCTestCase {
         XCTAssertEqual(finished(ended).count, 1)
     }
 
-    func testEndCurrentOfAShortPlayOrNothingSaysNothing() {
+    // A play that hadn't counted isn't scrobbled: it's reported as
+    // abandoned, for Recently Played to catch if it plays on.
+    func testEndCurrentOfAShortPlayOnlyReportsItAbandoned() {
         var tracker = PlaybackTracker()
         XCTAssertTrue(tracker.endCurrent(at: t0).isEmpty)
         _ = tracker.handle(track: track(), state: .playing, at: t0)
-        XCTAssertTrue(tracker.endCurrent(at: t0 + 10).isEmpty)
+        let ended = tracker.endCurrent(at: t0 + 10)
+        XCTAssertTrue(scrobbles(ended).isEmpty)
+        XCTAssertTrue(finished(ended).isEmpty)
+        XCTAssertEqual(ended.count, 1)
     }
 
     // The iPhone app went to the background, and the same song was played

@@ -1,0 +1,150 @@
+import SwiftData
+import XCTest
+@testable import ScrobbleCore
+
+/// Live capture and Recently Played checks that must neither lose nor double
+/// a play: the song the iPhone app was following when it left the screen,
+/// reopening the app on the same play, Repeat One on the Mac, and checks for
+/// plays from other devices.
+@MainActor
+final class CaptureReliabilityTests: XCTestCase {
+    private let now = Date(timeIntervalSince1970: 1_800_000_000)
+    private var container: ModelContainer!
+    private var defaults: UserDefaults!
+
+    override func setUpWithError() throws {
+        container = try ModelContainerFactory.inMemory()
+        defaults = MemoryDefaults()
+    }
+
+    /// Recently Played as the Apple Music API lists it: undated, 200 seconds
+    /// each, artist "Low", the title as the ID.
+    private final class Feed: @unchecked Sendable {
+        var tracks: [String]
+        init(_ tracks: [String]) { self.tracks = tracks }
+
+        func page() -> Data {
+            let items = tracks.map {
+                #"{"id":"\#($0)","type":"songs","attributes":{"name":"\#($0)","artistName":"Low","durationInMillis":200000}}"#
+            }.joined(separator: ",")
+            return Data(#"{"data":[\#(items)]}"#.utf8)
+        }
+    }
+
+    private func makeQueue() -> ScrobbleQueue {
+        ScrobbleQueue(context: container.mainContext, lastfm: nil, listenbrainz: ListenBrainzClient(transport: StubTransport()),
+                      resolver: nil, credentials: { Credentials(lastfmSessionKey: nil, listenbrainzToken: nil) },
+                      defaults: defaults)
+    }
+
+    private func makeSync(_ feed: Feed, _ queue: ScrobbleQueue, listenbrainz: HTTPTransport = StubTransport()) -> RecentPlaysSync {
+        let poller = RecentPlaysPoller(pages: 1, defaults: defaults, fetchPage: { _ in feed.page() }, fetchDated: { [] })
+        return RecentPlaysSync(poller: poller, queue: queue, listenbrainz: ListenBrainzClient(transport: listenbrainz))
+    }
+
+    private func stored(_ queue: ScrobbleQueue) -> [Scrobble] {
+        queue.scrobbles(from: .distantPast, to: .distantFuture)
+    }
+
+    private func scrobbles(_ events: [PlaybackTracker.Event]) -> [Scrobble] {
+        events.compactMap { if case .scrobble(let s) = $0 { s } else { nil } }
+    }
+
+    private let words = PlayingTrack(id: "pid:1", artist: "Low", title: "Words", durationSec: 200)
+
+    // MARK: The play the iPhone app was following when it left (bug 2)
+
+    // The app leaves the screen 30 seconds into a 4-minute song.
+    func testEndCurrentBeforeHalfReportsAbandoned() {
+        var tracker = PlaybackTracker()
+        let song = PlayingTrack(id: "pid:1", artist: "Low", title: "Words", durationSec: 240)
+        _ = tracker.handle(track: song, state: .playing, position: 0, at: now)
+        _ = tracker.tick(position: 30, at: now + 30)
+        XCTAssertEqual(tracker.endCurrent(at: now + 30),
+                       [.abandoned(Scrobble(artist: "Low", track: "Words", durationSec: 240, listenedAt: now))])
+    }
+
+    // Plays that could never count aren't reported: nothing to catch later.
+    func testEndCurrentReportsNothingForAPlayThatCouldNotCount() {
+        var paused = PlaybackTracker()
+        _ = paused.handle(track: words, state: .paused, position: 30, at: now)
+        XCTAssertTrue(paused.endCurrent(at: now + 10).isEmpty, "never seen playing")
+
+        var short = PlaybackTracker()
+        _ = short.handle(track: PlayingTrack(id: "pid:2", artist: "Low", title: "Intro", durationSec: 25),
+                         state: .playing, position: 0, at: now)
+        XCTAssertTrue(short.endCurrent(at: now + 10).isEmpty, "too short to scrobble")
+
+        let podcast = PlayingTrack(id: "pid:3", artist: "Show", title: "Episode", durationSec: 3600, isPodcast: true)
+        var episode = PlaybackTracker()
+        _ = episode.handle(track: podcast, state: .playing, position: 0, at: now)
+        XCTAssertTrue(episode.endCurrent(at: now + 10).isEmpty, "podcasts never scrobble")
+    }
+
+    // It played on in the background: Recently Played must not skip it as
+    // a play seen here.
+    func testAbandonedPlayIsCaughtByRecentlyPlayed() async throws {
+        let feed = Feed(["Old"])
+        let queue = makeQueue()
+        let sync = makeSync(feed, queue)
+        _ = try await sync.run(listenbrainzUser: nil, checkListenBrainz: false, now: now)
+
+        var seen = SeenLivePlays()
+        var tracker = PlaybackTracker()
+        var events = tracker.handle(track: words, state: .playing, position: 0, at: now + 100)
+        events += tracker.tick(position: 30, at: now + 130)
+        events += tracker.endCurrent(at: now + 130)
+        events.forEach { seen.note($0, now: now + 130) }
+
+        feed.tracks = ["Words", "Old"]
+        _ = try await sync.run(listenbrainzUser: nil, checkListenBrainz: false, skipping: seen.plays, now: now + 600)
+        _ = try await sync.run(listenbrainzUser: nil, checkListenBrainz: false, skipping: seen.plays, now: now + 1200)
+        XCTAssertEqual(stored(queue).map(\.track), ["Words"])
+    }
+
+    // A check stored the play while the app was away; the app comes back
+    // while it plays on, picks up the same play, and it counts.
+    func testLiveReplayAfterPollDoesNotDouble() async throws {
+        let queue = makeQueue()
+        var seen = SeenLivePlays()
+        var tracker = PlaybackTracker()
+        var events = tracker.handle(track: words, state: .playing, position: 0, at: now + 100)
+        events += tracker.tick(position: 30, at: now + 130)
+        events += tracker.endCurrent(at: now + 130)
+        try await queue.enqueue(Scrobble(artist: "Low", track: "Words", durationSec: 200, listenedAt: now + 40),
+                                source: .inferred, now: now + 150, resolvingMBID: false)
+
+        events += tracker.handle(track: words, state: .playing, position: 60, at: now + 160)
+        events += tracker.tick(position: 100, at: now + 200)
+        XCTAssertEqual(scrobbles(events).map(\.listenedAt), [now + 100])
+        for event in events {
+            seen.note(event, now: now + 200)
+            if case .scrobble(let play) = event, !seen.wasStoredWhileAway(play, queue: queue, now: now + 200) {
+                try await queue.enqueue(play, source: .foreground, now: now + 200, resolvingMBID: false)
+            }
+        }
+        XCTAssertEqual(stored(queue).count, 1)
+    }
+
+    // Another device played the song just before; this play is a new one.
+    func testLivePlayOfASongAnotherDeviceJustPlayedIsStored() async throws {
+        let queue = makeQueue()
+        try await queue.enqueue(Scrobble(artist: "Low", track: "Words", durationSec: 200, listenedAt: now - 300),
+                                source: .poll, now: now - 60, resolvingMBID: false)
+        var seen = SeenLivePlays()
+        var tracker = PlaybackTracker()
+        let events = tracker.handle(track: words, state: .playing, position: 0, at: now)
+            + tracker.tick(position: 100, at: now + 100)
+        events.forEach { seen.note($0, now: now + 100) }
+        let play = try XCTUnwrap(scrobbles(events).first)
+        XCTAssertFalse(seen.wasStoredWhileAway(play, queue: queue, now: now + 100))
+    }
+
+    // Plays seen live are kept for 6 hours, whether or not a check runs.
+    func testSeenLivePlaysAreKeptForSixHours() {
+        var seen = SeenLivePlays()
+        seen.note(.nowPlaying(Scrobble(artist: "Low", track: "Words", listenedAt: now)), now: now)
+        seen.note(.nowPlaying(Scrobble(artist: "Low", track: "Lullaby", listenedAt: now + 6 * 3600)), now: now + 6 * 3600 + 1)
+        XCTAssertEqual(seen.plays.map(\.track), ["Lullaby"])
+    }
+}

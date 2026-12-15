@@ -63,6 +63,10 @@ public struct PlaybackTracker: Sendable {
         /// Same artist, track and start time as its `.scrobble`, with
         /// `playedSec` set to the time actually spent playing.
         case finished(Scrobble)
+        /// A play that hadn't counted yet when the app stopped following the
+        /// player (`endCurrent`). It may play on, so it isn't a play seen
+        /// here: Recently Played catches it if it does.
+        case abandoned(Scrobble)
     }
 
     public static let minimumDuration = 30
@@ -168,13 +172,18 @@ public struct PlaybackTracker: Sendable {
 
     /// Ends the current play as if the player had stopped: a play that has
     /// qualified by now is scrobbled, and one that scrobbled gets its
-    /// `.finished`; otherwise nothing. For when the app stops hearing about
-    /// the player (iOS suspends it): what plays meanwhile is Recently
-    /// Played's job. The next report starts a new play, unless it's this one
-    /// still playing (the playhead is where this play would be), which keeps
-    /// its start time.
+    /// `.finished`. One that was seen playing and could still count gets
+    /// `.abandoned`. For when the app stops hearing about the player (iOS
+    /// suspends it): what plays meanwhile is Recently Played's job. The next
+    /// report starts a new play, unless it's this one still playing (the
+    /// playhead is where this play would be), which keeps its start time.
     public mutating func endCurrent(at now: Date) -> [Event] {
-        finish(at: now)
+        guard let track = current else { return [] }
+        var events = finish(at: now)
+        if announced, !scrobbled, Self.canCount(track) {
+            events.append(.abandoned(scrobble(for: track)))
+        }
+        return events
     }
 
     /// The same track again after it played through: Repeat One reports the
@@ -295,6 +304,13 @@ public struct PlaybackTracker: Sendable {
             artist: track.artist, track: track.title, album: track.album, albumArtist: track.albumArtist,
             durationSec: track.durationSec, listenedAt: startedAt
         )
+    }
+
+    /// Podcasts and tracks of 30 seconds or less never scrobble.
+    private static func canCount(_ track: PlayingTrack) -> Bool {
+        guard !track.isPodcast else { return false }
+        guard let duration = track.durationSec, duration > 0 else { return true }
+        return duration > minimumDuration
     }
 
     private static func offset(_ position: TimeInterval, in track: PlayingTrack) -> TimeInterval {
