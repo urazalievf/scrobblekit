@@ -207,23 +207,23 @@ public final class ScrobbleQueue {
     // MARK: Sending
 
     /// Sends now-playing to both services. Failures are logged, not retried:
-    /// a now-playing update is only useful while the track plays.
+    /// a now-playing update is only useful while the track plays. An error
+    /// for a login replaced meanwhile is ignored.
     public func sendNowPlaying(_ scrobble: Scrobble) async {
-        let credentials = credentials()
-        if let lastfm, let sessionKey = lastfmSession(credentials), !status.lastfm.waitsForUser {
+        if let lastfm, let sessionKey = lastfmSession(credentials()), !status.lastfm.waitsForUser {
             do {
                 try await lastfm.updateNowPlaying(scrobble, sessionKey: sessionKey)
             } catch {
                 if Self.isCancellation(error) { return }
-                handleLastFM(error, from: lastfm)
+                if lastfmSession(credentials()) == sessionKey { handleLastFM(error, from: lastfm) }
             }
         }
-        if let token = credentials.listenbrainzToken, status.listenbrainz != .needsLogin {
+        if let token = credentials().listenbrainzToken, status.listenbrainz != .needsLogin {
             do {
                 try await listenbrainz.submit([scrobble], as: .playingNow, token: token)
             } catch {
                 if Self.isCancellation(error) { return }
-                handleListenBrainz(error)
+                if credentials().listenbrainzToken == token { handleListenBrainz(error) }
             }
         }
     }
@@ -233,6 +233,12 @@ public final class ScrobbleQueue {
     /// per flush, even if both services fail; it counts toward giving up
     /// unless every error was transient (`RetryPolicy.isTransient`). Missing
     /// credentials, expired logins and cancellation aren't failures.
+    ///
+    /// Each batch goes with the login the flush started with. Once that
+    /// login is gone or replaced (log out, another account), the flush stops
+    /// sending to that service: a batch already out stays sent, the rest
+    /// waits for the next flush and the new login, and an error about the
+    /// old login is ignored.
     ///
     /// Asked for while a flush runs, it waits for that flush, which then runs
     /// once more so a new login or key isn't left waiting, and returns the
@@ -339,10 +345,15 @@ public final class ScrobbleQueue {
             status.lastfm = .notConnected
             return
         }
+        /// The key and the login are still the ones this flush started with.
+        func isCurrent() -> Bool {
+            self.lastfm?.apiKey == lastfm.apiKey && lastfmSession(credentials()) == sessionKey
+        }
         for batch in pending.chunked(into: Self.lastfmBatchSize) {
             if Task.isCancelled { return }
-            // The key was replaced mid-flush: the next flush uses the new one.
-            guard self.lastfm?.apiKey == lastfm.apiKey else { return }
+            // The key or the login changed mid-flush: the next flush sends
+            // the rest with the new one.
+            guard isCurrent() else { return }
             // Plays deleted while an earlier batch was out are left out.
             let batch = batch.filter(isStored)
             guard !batch.isEmpty else { continue }
@@ -362,12 +373,14 @@ public final class ScrobbleQueue {
                         ignore(record, code)
                     }
                 }
-                if self.lastfm?.apiKey == lastfm.apiKey { status.lastfm = .ok }
+                if isCurrent() { status.lastfm = .ok }
                 // Saved now, so an app killed before the flush ends doesn't
                 // send this batch again.
                 save()
             } catch {
                 if Self.isCancellation(error) { return }
+                // An answer about a key or login no longer in use.
+                guard isCurrent() else { return }
                 if case .failing(let message)? = handleLastFM(error, from: lastfm) {
                     fail(batch, Failure(message: message, transient: RetryPolicy.isTransient(error)))
                 }
@@ -385,9 +398,14 @@ public final class ScrobbleQueue {
             status.listenbrainz = .notConnected
             return
         }
+        /// The token is still the one this flush started with.
+        func isCurrent() -> Bool { credentials().listenbrainzToken == token }
         var batches = pending.chunked(into: Self.listenbrainzBatchSize)
         while !batches.isEmpty {
             if Task.isCancelled { return }
+            // Disconnected or connected to another account mid-flush: the
+            // next flush sends the rest with the new token.
+            guard isCurrent() else { return }
             // Plays deleted while an earlier batch was out are left out.
             let batch = batches.removeFirst().filter(isStored)
             guard !batch.isEmpty else { continue }
@@ -399,9 +417,9 @@ public final class ScrobbleQueue {
                     accepted(record)
                     report.listenbrainzSent += 1
                 }
-                status.listenbrainz = .ok
+                if isCurrent() { status.listenbrainz = .ok }
                 save()
-            } catch ListenBrainzError.badRequest(let message) {
+            } catch ListenBrainzError.badRequest(let message) where isCurrent() {
                 if batch.count > 1 {
                     // One listen ListenBrainz won't take refuses the whole
                     // request. Halves are sent until each refused listen is
@@ -417,6 +435,8 @@ public final class ScrobbleQueue {
                 }
             } catch {
                 if Self.isCancellation(error) { return }
+                // An answer about a token no longer in use.
+                guard isCurrent() else { return }
                 if case .failing(let message) = handleListenBrainz(error) {
                     let delay: TimeInterval? = if case ListenBrainzError.rateLimited(let after) = error { after } else { nil }
                     fail(batch, Failure(message: message, transient: RetryPolicy.isTransient(error), minimumDelay: delay))

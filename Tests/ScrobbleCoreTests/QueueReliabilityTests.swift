@@ -196,6 +196,124 @@ final class QueueReliabilityTests: XCTestCase {
             "Last.fm ignored it: too old", "Last.fm ignored it: too new", "Last.fm ignored it (code 9)",
         ])
     }
+
+    // MARK: Q3: accounts changing mid-send
+
+    // Disconnecting ListenBrainz while a backlog went out used to send the
+    // rest to the old account and mark it sent. The batch already out stays
+    // sent; nothing more goes with the old token, and the rest waits for the
+    // next account.
+    func testDisconnectMidFlushStopsListenBrainzBatches() async throws {
+        let token = LockedBox<String?>("OLD")
+        let lb = GatedTransport(StubTransport(Self.lbOK, Self.lbOK, Self.lbOK))
+        let queue = queue(lastfm: StubTransport(), listenbrainz: lb, sessionKey: LockedBox(nil), token: token)
+        let records = try store(250)
+
+        let flushing = Task { await queue.flush(now: now) }
+        await lb.waitUntilHeld()
+        token.value = nil
+        queue.credentialsChanged()
+        lb.release()
+        let report = await flushing.value
+
+        XCTAssertEqual(lb.inner.requests.map(\.authorization), ["Token OLD"], "no batch after the change")
+        XCTAssertEqual(report.listenbrainzSent, 100, "the batch already out went to the old account")
+        let rest = records.filter { !$0.listenbrainzSent }
+        XCTAssertEqual(rest.count, 150)
+        XCTAssertTrue(rest.allSatisfy { $0.attempts == 0 && $0.transientFailures == 0 && $0.lastError == nil })
+        XCTAssertEqual(queue.status.listenbrainz, .unknown, "the old account's answer isn't the new state")
+
+        token.value = "NEW"
+        queue.credentialsChanged()
+        _ = await queue.flush(now: now + 60)
+        XCTAssertEqual(lb.inner.requests.map(\.authorization), ["Token OLD", "Token NEW", "Token NEW"])
+        XCTAssertTrue(records.allSatisfy(\.listenbrainzSent))
+    }
+
+    func testLastFMLogoutMidFlushStops() async throws {
+        let session = LockedBox<String?>("OLD")
+        let lastfm = GatedTransport(StubTransport(Self.lastfmAnswer(50), Self.lastfmAnswer(50), Self.lastfmAnswer(20)))
+        let queue = queue(lastfm: lastfm, listenbrainz: StubTransport(), sessionKey: session, token: LockedBox(nil))
+        let records = try store(120)
+
+        let flushing = Task { await queue.flush(now: now) }
+        await lastfm.waitUntilHeld()
+        session.value = nil
+        queue.credentialsChanged()
+        lastfm.release()
+        let report = await flushing.value
+
+        XCTAssertEqual(lastfm.inner.requests.map { $0.formParameters["sk"] }, ["OLD"], "no batch after the logout")
+        XCTAssertEqual(report.lastfmSent, 50)
+        let rest = records.filter { !$0.lastfmSent }
+        XCTAssertEqual(rest.count, 70)
+        XCTAssertTrue(rest.allSatisfy { $0.attempts == 0 && $0.lastError == nil })
+        XCTAssertEqual(queue.status.lastfm, .unknown)
+
+        session.value = "NEW"
+        queue.credentialsChanged()
+        _ = await queue.flush(now: now + 60)
+        XCTAssertEqual(lastfm.inner.requests.map { $0.formParameters["sk"] }, ["OLD", "NEW", "NEW"])
+        XCTAssertTrue(records.allSatisfy(\.lastfmSent))
+    }
+
+    // The old login's "log in again" arriving after the user logged in anew
+    // used to flag the new login as expired and stop sending.
+    func testStaleLoginErrorDoesNotFlagNewLogin() async throws {
+        let token = LockedBox<String?>("OLD")
+        let lbUnauthorized = StubTransport.Response.json(#"{"code":401,"error":"Invalid token"}"#, status: 401)
+        let lb = GatedTransport(StubTransport(lbUnauthorized, Self.lbOK))
+        let listenbrainzOnly = queue(lastfm: StubTransport(), listenbrainz: lb, sessionKey: LockedBox(nil), token: token)
+        let record = try store(1)[0]
+
+        let flushing = Task { await listenbrainzOnly.flush(now: now) }
+        await lb.waitUntilHeld()
+        token.value = "NEW"
+        listenbrainzOnly.credentialsChanged()
+        lb.release()
+        _ = await flushing.value
+        XCTAssertNotEqual(listenbrainzOnly.status.listenbrainz, .needsLogin)
+        XCTAssertEqual(record.attempts, 0)
+        XCTAssertNil(record.lastError)
+        _ = await listenbrainzOnly.flush(now: now + 60)
+        XCTAssertTrue(record.listenbrainzSent, "the new login sends it")
+
+        let session = LockedBox<String?>("OLD")
+        let expired = StubTransport.Response.json(#"{"error":9,"message":"Invalid session key"}"#, status: 403)
+        let lastfm = GatedTransport(StubTransport(expired, Self.lastfmAnswer(1)))
+        let lastfmOnly = queue(lastfm: lastfm, listenbrainz: StubTransport(), sessionKey: session, token: LockedBox(nil))
+
+        let sending = Task { await lastfmOnly.flush(now: now) }
+        await lastfm.waitUntilHeld()
+        session.value = "NEW"
+        lastfmOnly.credentialsChanged()
+        lastfm.release()
+        _ = await sending.value
+        XCTAssertNotEqual(lastfmOnly.status.lastfm, .needsLogin)
+        XCTAssertEqual(record.attempts, 0)
+        _ = await lastfmOnly.flush(now: now + 60)
+        XCTAssertTrue(record.lastfmSent, "the new login sends it")
+    }
+
+    // The same for now playing, which also goes to the current account.
+    func testStaleNowPlayingErrorDoesNotFlagNewLogin() async throws {
+        let token = LockedBox<String?>("OLD")
+        let session = LockedBox<String?>("OLD")
+        let lastfm = GatedTransport(StubTransport(.json(#"{"error":9,"message":"Invalid session key"}"#, status: 403)))
+        let lb = StubTransport(Self.lbOK)
+        let queue = queue(lastfm: lastfm, listenbrainz: lb, sessionKey: session, token: token)
+        let playing = Scrobble(artist: "Artist", track: "Track", durationSec: 200, listenedAt: now)
+
+        let sending = Task { await queue.sendNowPlaying(playing) }
+        await lastfm.waitUntilHeld()
+        token.value = "NEW"
+        session.value = "NEW"
+        queue.credentialsChanged()
+        lastfm.release()
+        await sending.value
+        XCTAssertEqual(queue.status.lastfm, .unknown, "the old session's answer is ignored")
+        XCTAssertEqual(lb.requests.map(\.authorization), ["Token NEW"])
+    }
 }
 
 // MARK: - Helpers
@@ -245,4 +363,6 @@ private extension URLRequest {
 
     /// The Last.fm method the request calls.
     var lastfmMethod: String? { formParameters["method"] }
+
+    var authorization: String? { value(forHTTPHeaderField: "Authorization") }
 }
