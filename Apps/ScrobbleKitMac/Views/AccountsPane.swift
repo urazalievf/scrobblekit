@@ -18,7 +18,7 @@ struct AccountsPane: View {
                             .tag(kind)
                     }
                 } footer: {
-                    Text("Every play goes to each connected account. ListenBrainz alone is a complete setup.")
+                    Text("Every play goes to each connected account.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .padding(.top, 6)
@@ -75,7 +75,7 @@ private struct ListenBrainzAccountPane: View {
         AccountHeader(
             kind: .listenbrainz,
             title: controller.listenbrainzUser ?? "ListenBrainz",
-            subtitle: controller.listenbrainzUser == nil ? AccountCopy.listenbrainzAbout : "Every play goes to your ListenBrainz history.",
+            subtitle: controller.listenbrainzUser == nil ? ServiceKind.listenbrainz.tagline : nil,
             status: controller.listenbrainzStatus
         )
         .padding(.bottom, 6)
@@ -83,11 +83,10 @@ private struct ListenBrainzAccountPane: View {
 
     @ViewBuilder
     private func connected(_ user: String) -> some View {
+        // The header already shows the account and its status.
         Section {
-            LabeledContent("Account", value: user)
-            LabeledContent("Status") { AccountStatusBadge(controller.listenbrainzStatus) }
-            if case .failing(let message) = controller.queue.status.listenbrainz {
-                Text(message).font(.callout).foregroundStyle(.orange)
+            if case .failing = controller.queue.status.listenbrainz {
+                Text("Sending to ListenBrainz failed. ScrobbleKit will retry.").font(.callout).foregroundStyle(.orange)
             }
             if let profile = ServiceKind.listenbrainz.profileURL(user: user) {
                 LabeledContent("Profile") {
@@ -100,7 +99,7 @@ private struct ListenBrainzAccountPane: View {
         if controller.queue.status.listenbrainz == .needsLogin {
             Section {
                 NoticeCard(symbol: "key.slash", tint: .red, title: "ListenBrainz stopped accepting the token",
-                           message: "It may have been reset on listenbrainz.org. Disconnect, then paste the new token. Plays wait here until then.")
+                           message: "Disconnect, then paste your new token. Plays wait here until then.")
             }
         }
         Section {
@@ -121,7 +120,7 @@ private struct ListenBrainzAccountPane: View {
                     }
                 }
             } message: {
-                Text("Plays already sent stay on ListenBrainz. New plays wait in ScrobbleKit until you connect again.")
+                Text("New plays wait here until you connect again.")
             }
         }
     }
@@ -129,7 +128,7 @@ private struct ListenBrainzAccountPane: View {
     @ViewBuilder
     private var setup: some View {
         Section {
-            SetupStep(1, "Sign in to ListenBrainz", detail: "It's free. You sign in with a MusicBrainz account, or make one there.")
+            SetupStep(1, "Sign in to ListenBrainz", detail: "Free, with a MusicBrainz account.")
             SetupStep(2, "Copy your user token", detail: "On the Settings page, under User token, click Copy.") {
                 Button {
                     openURL(ServiceLinks.listenbrainzSettings)
@@ -139,7 +138,7 @@ private struct ListenBrainzAccountPane: View {
                 .controlSize(.small)
                 .padding(.top, 4)
             }
-            SetupStep(3, "Paste it below", detail: "ScrobbleKit checks it with ListenBrainz before keeping it.")
+            SetupStep(3, "Paste it below")
         } header: {
             header
         }
@@ -169,11 +168,13 @@ private struct ListenBrainzAccountPane: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 Spacer()
-                if isConnecting { ProgressView().controlSize(.small) }
-                Button(isConnecting ? "Checking…" : "Connect", action: connect)
-                    .buttonStyle(.borderedProminent)
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(token.isBlank || isConnecting)
+                SpinnerSlot(busy: isConnecting)
+                Button(action: connect) {
+                    SteadyLabel(busy: isConnecting) { Text("Connect") } working: { Text("Checking…") }
+                }
+                .buttonStyle(.borderedProminent)
+                .keyboardShortcut(.defaultAction)
+                .disabled(token.isBlank || isConnecting)
             }
         }
     }
@@ -244,18 +245,12 @@ private struct LastFMAccountPane: View {
 
     private var header: some View {
         VStack(spacing: 14) {
-            AccountHeader(kind: .lastfm, title: lastfm.username ?? "Last.fm", subtitle: subtitle, status: controller.lastfmStatus)
+            AccountHeader(kind: .lastfm, title: lastfm.username ?? "Last.fm", status: controller.lastfmStatus)
             if case .keyRejected(let code) = controller.queue.status.lastfm {
                 rejected(code)
             }
         }
         .padding(.bottom, 6)
-    }
-
-    private var subtitle: String {
-        if lastfm.username != nil { return "Every play goes to your Last.fm profile." }
-        if lastfm.keys == nil { return AccountCopy.lastfmKeyNeeded }
-        return "Log in to send your plays to Last.fm."
     }
 
     // MARK: Sections
@@ -268,12 +263,12 @@ private struct LastFMAccountPane: View {
         ) {
             HStack(spacing: 8) {
                 Button(action: recheck) {
-                    Text(busy == .checking ? "Checking…" : "Check Again")
+                    SteadyLabel(busy: busy == .checking) { Text("Check Again") } working: { Text("Checking…") }
                 }
                 .disabled(busy != nil)
                 Button("Use Another Key…") { showingKeyForm = true }
                     .disabled(busy == .saving)
-                if busy == .checking { ProgressView().controlSize(.small) }
+                SpinnerSlot(busy: busy == .checking)
             }
             .controlSize(.small)
             .padding(.top, 2)
@@ -291,8 +286,8 @@ private struct LastFMAccountPane: View {
                 .font(.callout)
                 .padding(.top, 2)
             }
-            SetupStep(2, "Paste the API key and shared secret", detail: "ScrobbleKit checks them with Last.fm before keeping them.")
-            SetupStep(3, "Log in with Last.fm", detail: "Allow ScrobbleKit on Last.fm and you come straight back.")
+            SetupStep(2, "Paste the API key and shared secret")
+            SetupStep(3, "Log in with Last.fm")
         } header: {
             header
         }
@@ -320,7 +315,7 @@ private struct LastFMAccountPane: View {
                 Link("Find a key you already made", destination: ServiceLinks.lastfmAPIAccounts)
                     .font(.callout)
                 Spacer()
-                if busy == .saving { ProgressView().controlSize(.small) }
+                SpinnerSlot(busy: busy == .saving)
                 if showingKeyForm {
                     Button("Cancel") {
                         showingKeyForm = false
@@ -329,10 +324,12 @@ private struct LastFMAccountPane: View {
                     .keyboardShortcut(.cancelAction)
                     .disabled(busy == .saving)
                 }
-                Button(busy == .saving ? "Checking with Last.fm…" : "Check and Save Key", action: saveKey)
-                    .buttonStyle(.borderedProminent)
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(apiKey.isBlank || secret.isBlank || busy != nil)
+                Button(action: saveKey) {
+                    SteadyLabel(busy: busy == .saving) { Text("Check and Save Key") } working: { Text("Checking…") }
+                }
+                .buttonStyle(.borderedProminent)
+                .keyboardShortcut(.defaultAction)
+                .disabled(apiKey.isBlank || secret.isBlank || busy != nil)
             }
         } header: {
             Text("Your API key")
@@ -360,16 +357,22 @@ private struct LastFMAccountPane: View {
     private var login: some View {
         Section {
             HStack {
-                Text("Last.fm opens in a secure window. Choose Yes, allow access, and you come straight back.")
+                Text("Choose Yes, Allow Access on Last.fm.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
                 Spacer()
-                if busy == .loggingIn { ProgressView().controlSize(.small) }
-                Button(busy == .loggingIn ? "Waiting for Last.fm…" : "Log In with Last.fm…", action: logIn)
-                    .buttonStyle(.borderedProminent)
-                    // With the key form open below, Return saves the key.
-                    .keyboardShortcut(showingKeyForm ? nil : .defaultAction)
-                    .disabled(busy != nil || controller.queue.status.lastfm.isKeyRejected)
+                SpinnerSlot(busy: busy == .loggingIn)
+                Button(action: logIn) {
+                    SteadyLabel(busy: busy == .loggingIn) {
+                        Text("Log In with Last.fm…")
+                    } working: {
+                        Text("Waiting for Last.fm…")
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                // With the key form open below, Return saves the key.
+                .keyboardShortcut(showingKeyForm ? nil : .defaultAction)
+                .disabled(busy != nil || controller.queue.status.lastfm.isKeyRejected)
             }
             if let message, placement == .login {
                 InlineMessage(message, kind: messageKind)
@@ -381,11 +384,10 @@ private struct LastFMAccountPane: View {
 
     @ViewBuilder
     private func account(_ user: String) -> some View {
+        // The header already shows the account and its status.
         Section {
-            LabeledContent("Account", value: user)
-            LabeledContent("Status") { AccountStatusBadge(controller.lastfmStatus) }
-            if case .failing(let text) = controller.queue.status.lastfm {
-                Text(text).font(.callout).foregroundStyle(.orange)
+            if case .failing = controller.queue.status.lastfm {
+                Text("Sending to Last.fm failed. ScrobbleKit will retry.").font(.callout).foregroundStyle(.orange)
             }
             if let profile = ServiceKind.lastfm.profileURL(user: user) {
                 LabeledContent("Profile") {

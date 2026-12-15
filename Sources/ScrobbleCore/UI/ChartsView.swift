@@ -25,7 +25,6 @@ public struct ChartsView: View {
 
     private let load: Load
     private let sourceLabel: String
-    private let weekNote: String?
     private let refreshID: Int
 
     @AppStorage("chartsRange") private var range: ReportRange = .week
@@ -45,19 +44,18 @@ public struct ChartsView: View {
         Key(range: range, source: sourceLabel)
     }
 
-    /// `sourceLabel` says where counted plays come from; `weekNote` is an
-    /// optional sentence about this week; a new `refreshID` (for example
-    /// after a sync) loads the period again.
-    public init(sourceLabel: String, weekNote: String? = nil, refreshID: Int = 0, load: @escaping Load) {
+    /// `sourceLabel` says where counted plays come from; a new `refreshID`
+    /// (for example after a sync) loads the period again.
+    public init(sourceLabel: String, refreshID: Int = 0, load: @escaping Load) {
         self.load = load
         self.sourceLabel = sourceLabel
-        self.weekNote = weekNote
         self.refreshID = refreshID
     }
 
     public var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
+                // The same place in every state: loading, failed or loaded.
                 HStack(spacing: 10) {
                     Picker("Period", selection: $range) {
                         ForEach(ReportRange.allCases) { Text($0.name).tag($0) }
@@ -65,6 +63,10 @@ public struct ChartsView: View {
                     .pickerStyle(.segmented)
                     .labelsHidden()
                     #if os(macOS)
+                    .fixedSize()
+                    #endif
+                    #if os(macOS)
+                    Spacer(minLength: 0)
                     Button { Task { await refresh(range) } } label: {
                         Image(systemName: "arrow.clockwise")
                     }
@@ -74,6 +76,7 @@ public struct ChartsView: View {
                     .keyboardShortcut("r", modifiers: .command)
                     #endif
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
 
                 if let report = reports[key(range)] {
                     // The last good report stays, with what went wrong loading it again.
@@ -90,11 +93,13 @@ public struct ChartsView: View {
                     } actions: {
                         Button("Try Again") { Task { await refresh(range) } }
                     }
+                    .frame(maxWidth: .infinity)
                 } else {
                     ProgressView()
                         .frame(maxWidth: .infinity, minHeight: 240)
                 }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             .padding()
             .frame(maxWidth: 760)
             .frame(maxWidth: .infinity)
@@ -189,7 +194,7 @@ public struct ChartsView: View {
         guard report.plays > 0 else { return [] }
         var facts: [String] = []
         if let perDay = report.averagePerDay(now: Date(), calendar: .reports) {
-            facts.append(perDay >= 10 ? "\(Int(perDay.rounded())) a day" : "\(perDay.formatted(.number.precision(.fractionLength(0...1)))) a day")
+            facts.append(perDay >= 10 ? "\(Int(perDay.rounded()).formatted()) a day" : "\(perDay.formatted(.number.precision(.fractionLength(0...1)))) a day")
         }
         // The busiest slice of a sample says little about the whole period.
         if report.sampleSize == nil, let busiest = report.activity.max(by: { $0.plays < $1.plays }),
@@ -219,16 +224,11 @@ public struct ChartsView: View {
 
     @ViewBuilder
     private func note(_ report: ListeningReport) -> some View {
-        if report.range == .week, let weekNote {
-            Text(weekNote)
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-        }
         if let sample = report.sampleSize {
-            let wait = report.range == .year || report.range == .allTime ? ", until ListenBrainz's statistics are ready" : ""
-            Text("The chart and top lists count your latest \(sample.formatted()) listens\(wait).")
+            let wait = report.range == .year || report.range == .allTime ? " until ListenBrainz's statistics are ready" : ""
+            Text("Counts your latest \(sample.formatted()) listens\(wait).")
                 .font(.callout)
+                .monospacedDigit()
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
@@ -300,8 +300,9 @@ public struct ChartsView: View {
 }
 
 /// The period and its facts ("Dec 6 – 12", "23 a day", "Busiest: Saturday")
-/// in one row, or stacked when they don't fit (large text, a narrow
-/// window), so a pill never wraps inside its capsule.
+/// on one line whatever they say, so the chart under them never moves: a
+/// pill that doesn't fit is cut short. Stacked only at accessibility text
+/// sizes, which is decided by the text size, not by what the pills say.
 struct FactsRow: View {
     let period: String
     let facts: [String]
@@ -311,18 +312,18 @@ struct FactsRow: View {
         if dynamicTypeSize.isAccessibilitySize {
             stacked
         } else {
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 8) {
-                    periodText
-                    ForEach(facts, id: \.self) { pill($0, stacked: false) }
-                }
-                stacked
+            HStack(spacing: 8) {
+                periodText
+                    .lineLimit(1)
+                    .layoutPriority(1)
+                ForEach(facts, id: \.self) { pill($0, stacked: false) }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
     private var periodText: some View {
-        Text(period).font(.subheadline.weight(.medium))
+        Text(period).font(.subheadline.weight(.medium)).monospacedDigit()
     }
 
     private var stacked: some View {
@@ -335,6 +336,8 @@ struct FactsRow: View {
     private func pill(_ fact: String, stacked: Bool) -> some View {
         Text(fact)
             .font(.caption.weight(.medium))
+            .monospacedDigit()
+            .lineLimit(stacked ? nil : 1)
             .fixedSize(horizontal: false, vertical: stacked)
             .padding(.horizontal, 8)
             .padding(.vertical, 3)
@@ -363,9 +366,13 @@ struct ActivityChart: View {
             }
         }
         .chartYAxis {
-            AxisMarks(position: .trailing, values: .automatic(desiredCount: 3)) { _ in
+            AxisMarks(position: .trailing, values: .automatic(desiredCount: 3)) { value in
                 AxisGridLine()
-                AxisValueLabel()
+                AxisValueLabel {
+                    if let plays = value.as(Double.self), plays == plays.rounded() {
+                        AxisCount(plays: Int(plays))
+                    }
+                }
             }
         }
         .accessibilityLabel("Scrobbles over \(report.range == .day ? "the day" : "the period")")
@@ -402,6 +409,22 @@ struct ActivityChart: View {
     }
 }
 
+/// A count on the chart's side, in a slot as wide as "000K" whatever the
+/// count, so 5 and 1,000 leave the bars where they are.
+private struct AxisCount: View {
+    let plays: Int
+
+    var body: some View {
+        ZStack(alignment: .leading) {
+            Text(verbatim: "000K").hidden()
+            Text(plays, format: .number.notation(.compactName))
+        }
+        .font(.caption2)
+        .monospacedDigit()
+        .lineLimit(1)
+    }
+}
+
 /// A ranked row with a bar sized against the first row, as on Last.fm.
 struct TopRow: View {
     struct Item {
@@ -418,10 +441,14 @@ struct TopRow: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            Text("\(rank)")
+            // As wide as "00" in this font, so row 10's title lines up with row 9's.
+            Text(verbatim: "00")
+                .hidden()
+                .overlay(alignment: .trailing) {
+                    Text(rank, format: .number)
+                        .foregroundStyle(.secondary)
+                }
                 .font(.callout.weight(.semibold).monospacedDigit())
-                .foregroundStyle(.secondary)
-                .frame(minWidth: 16, alignment: .trailing)
             if showsArtwork {
                 ArtworkView(releaseMBID: row.releaseMBID, size: 38)
             }
@@ -437,6 +464,7 @@ struct TopRow: View {
                     Text(row.count, format: .number)
                         .font(.callout.monospacedDigit())
                         .foregroundStyle(.secondary)
+                        .contentTransition(.numericText(value: Double(row.count)))
                 }
                 GeometryReader { proxy in
                     Capsule()

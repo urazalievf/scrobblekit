@@ -119,14 +119,15 @@ public struct AccountSummaryRow: View {
     }
 }
 
-/// The top of an account screen: a large tile, the name and one line.
+/// The top of an account screen: a large tile, the name, at most one line
+/// under it, and the status. The status shows here only, not again below.
 public struct AccountHeader: View {
     let kind: ServiceKind
     let title: String
-    let subtitle: String
+    let subtitle: String?
     let status: AccountStatus
 
-    public init(kind: ServiceKind, title: String, subtitle: String, status: AccountStatus) {
+    public init(kind: ServiceKind, title: String, subtitle: String? = nil, status: AccountStatus) {
         self.kind = kind
         self.title = title
         self.subtitle = subtitle
@@ -140,11 +141,13 @@ public struct AccountHeader: View {
                 .font(.title2.weight(.bold))
                 .foregroundStyle(.primary)
                 .multilineTextAlignment(.center)
-            Text(subtitle)
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-                .fixedSize(horizontal: false, vertical: true)
+            if let subtitle {
+                Text(subtitle)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             AccountStatusBadge(status)
         }
         // Also used as a form section's header, which would otherwise

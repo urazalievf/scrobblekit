@@ -50,11 +50,10 @@ struct ChartsTab: View {
 
     var body: some View {
         NavigationStack {
-            ChartsView(sourceLabel: model.historySourceLabel, weekNote: model.recapSentence, refreshID: refreshID) { range in
+            ChartsView(sourceLabel: model.historySourceLabel, refreshID: refreshID) { range in
                 try await model.history.report(range)
             }
             .navigationTitle("Charts")
-            .task { await model.refreshRecap() }
         }
     }
 

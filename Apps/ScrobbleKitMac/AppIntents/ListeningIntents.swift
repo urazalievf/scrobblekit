@@ -31,7 +31,7 @@ enum ListeningPeriod: String, AppEnum {
 struct ListeningOnDayIntent: AppIntent {
     static let title: LocalizedStringResource = "What Did I Listen To"
     static let description = IntentDescription(
-        "Says how many tracks you played on a day and which artists you played most. Uses ListenBrainz when it's connected (every device), otherwise this device's scrobbles."
+        "How many tracks you played on a day, and your top artists."
     )
     static let openAppWhenRun = false
 
@@ -61,7 +61,7 @@ struct ListeningOnDayIntent: AppIntent {
 struct TopArtistsIntent: AppIntent {
     static let title: LocalizedStringResource = "Top Artists"
     static let description = IntentDescription(
-        "Your most played artists for a period, from ListenBrainz's statistics when it's connected."
+        "Your most played artists for a period."
     )
     static let openAppWhenRun = false
 
@@ -84,7 +84,7 @@ struct TopArtistsIntent: AppIntent {
 struct TopTracksIntent: AppIntent {
     static let title: LocalizedStringResource = "Top Tracks"
     static let description = IntentDescription(
-        "Your most played tracks for a period, from ListenBrainz's statistics when it's connected."
+        "Your most played tracks for a period."
     )
     static let openAppWhenRun = false
 
@@ -107,7 +107,7 @@ struct TopTracksIntent: AppIntent {
 struct LoveTrackIntent: AppIntent {
     static let title: LocalizedStringResource = "Love This Song"
     static let description = IntentDescription(
-        "Loves what's playing (or the last scrobble) on Last.fm and on ListenBrainz, where it needs a MusicBrainz match."
+        "Loves what's playing, or the last scrobble, on Last.fm and ListenBrainz."
     )
     static let openAppWhenRun = false
 

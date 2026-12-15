@@ -763,7 +763,7 @@ final class StatusSummaryTests: XCTestCase {
         XCTAssertEqual(summary(pending: 3).level, .attention)
         XCTAssertEqual(summary(pending: 3).headline, "3 scrobbles waiting")
         XCTAssertEqual(summary(listenbrainz: .failing("ListenBrainz HTTP 503"), pending: 1).headline,
-                       "Retrying: ListenBrainz HTTP 503")
+                       "Retrying ListenBrainz")
         XCTAssertEqual(summary(pending: 2, failed: 1).headline, "1 scrobble failed")
         XCTAssertEqual(summary(lastfm: .keyRejected(code: 10), failed: 4).headline,
                        "Last.fm refused the API key")

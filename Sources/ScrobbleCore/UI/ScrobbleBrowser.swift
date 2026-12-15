@@ -9,7 +9,7 @@ import SwiftUI
 /// Rows show send badges for `\.connectedServices`; set it on this view
 /// or above.
 public struct ScrobbleBrowser<Header: View, Actions: View>: View {
-    @State private var day = Calendar.current.startOfDay(for: Date())
+    @State private var day = BrowserDays.firstDay()
     /// Today as of the last check. It moves on at midnight, when the time
     /// zone changes and when the app comes back, taking `day` with it when
     /// today was showing.
@@ -62,6 +62,17 @@ public struct ScrobbleBrowser<Header: View, Actions: View>: View {
 
 /// The day and week arithmetic behind the browser, apart from the views.
 enum BrowserDays {
+    /// Today. In debug builds `-ScrobbleKitWeeksBack <n>` starts that many
+    /// weeks back instead, for screenshots of an earlier week.
+    static func firstDay(calendar: Calendar = .current) -> Date {
+        let today = calendar.startOfDay(for: Date())
+        #if DEBUG
+        let weeks = UserDefaults.standard.integer(forKey: "ScrobbleKitWeeksBack")
+        if weeks > 0, let day = calendar.date(byAdding: .weekOfYear, value: -weeks, to: today) { return day }
+        #endif
+        return today
+    }
+
     /// Whether `week` holds `date`. Weeks are half-open: last week's
     /// interval ends at the first moment of this one, which belongs to this
     /// week only (`DateInterval.contains` counts it in both).
@@ -152,7 +163,7 @@ private struct WeekSections<Actions: View>: View {
                     .foregroundStyle(.primary)
                 Spacer()
                 if !plays.isEmpty {
-                    Text("\(plays.count) \(plays.count == 1 ? "scrobble" : "scrobbles")")
+                    Text("\(plays.count.formatted()) \(plays.count == 1 ? "scrobble" : "scrobbles")")
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(.secondary)
                         .contentTransition(.numericText(value: Double(plays.count)))
@@ -167,6 +178,7 @@ private struct WeekSections<Actions: View>: View {
 /// Seven days with their scrobble counts; tap a day to show it, or move a
 /// week back or forward.
 struct WeekStrip: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let week: DateInterval
     let counts: [Date: Int]
     @Binding var day: Date
@@ -180,29 +192,38 @@ struct WeekStrip: View {
         let most = max(1, counts.values.max() ?? 1)
 
         VStack(spacing: 12) {
-            HStack(spacing: 12) {
-                Button { move(by: -1) } label: {
-                    Image(systemName: "chevron.left")
+            // Two slots of equal width either side, so the title stays in the
+            // middle whether or not "Today" shows. "Today" keeps its place
+            // in this week too, just hidden. From xxxLarge text the title
+            // gets a line of its own, above the buttons, so it's never cut.
+            Group {
+                if titleOnItsOwnLine {
+                    VStack(spacing: 8) {
+                        title(calendar: calendar)
+                        HStack(spacing: 12) {
+                            previousButton
+                            Spacer(minLength: 0)
+                            todayButton(isThisWeek: isThisWeek)
+                            nextButton(isThisWeek: isThisWeek)
+                        }
+                    }
+                } else {
+                    HStack(spacing: 8) {
+                        HStack(spacing: 12) {
+                            previousButton
+                            Spacer(minLength: 0)
+                        }
+                        .frame(maxWidth: .infinity)
+                        title(calendar: calendar)
+                            .layoutPriority(1)
+                        HStack(spacing: 12) {
+                            Spacer(minLength: 0)
+                            todayButton(isThisWeek: isThisWeek)
+                            nextButton(isThisWeek: isThisWeek)
+                        }
+                        .frame(maxWidth: .infinity)
+                    }
                 }
-                .accessibilityLabel("Previous week")
-                Spacer()
-                VStack(spacing: 1) {
-                    Text(BrowserDays.title(of: week, today: today, calendar: calendar)).font(.headline)
-                    let total = counts.values.reduce(0, +)
-                    Text("\(total) \(total == 1 ? "scrobble" : "scrobbles")")
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                }
-                Spacer()
-                if !isThisWeek {
-                    Button("Today") { day = today }
-                        .font(.callout.weight(.semibold))
-                }
-                Button { move(by: 1) } label: {
-                    Image(systemName: "chevron.right")
-                }
-                .disabled(isThisWeek)
-                .accessibilityLabel("Next week")
             }
             .buttonStyle(.borderless)
 
@@ -227,6 +248,48 @@ struct WeekStrip: View {
         })
         #endif
         .animation(.smooth, value: day)
+    }
+
+    private var titleOnItsOwnLine: Bool { dynamicTypeSize >= .xxxLarge }
+
+    private func title(calendar: Calendar) -> some View {
+        VStack(spacing: 1) {
+            Text(BrowserDays.title(of: week, today: today, calendar: calendar))
+                .font(.headline)
+                .lineLimit(titleOnItsOwnLine ? 2 : 1)
+                .multilineTextAlignment(.center)
+            let total = counts.values.reduce(0, +)
+            Text("\(total.formatted()) \(total == 1 ? "scrobble" : "scrobbles")")
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .contentTransition(.numericText(value: Double(total)))
+        }
+    }
+
+    private var previousButton: some View {
+        Button { move(by: -1) } label: {
+            Image(systemName: "chevron.left")
+        }
+        .accessibilityLabel("Previous week")
+    }
+
+    private func todayButton(isThisWeek: Bool) -> some View {
+        Button("Today") { day = today }
+            .font(.callout.weight(.semibold))
+            .lineLimit(1)
+            .fixedSize()
+            .opacity(isThisWeek ? 0 : 1)
+            .disabled(isThisWeek)
+            .accessibilityHidden(isThisWeek)
+    }
+
+    private func nextButton(isThisWeek: Bool) -> some View {
+        Button { move(by: 1) } label: {
+            Image(systemName: "chevron.right")
+        }
+        .disabled(isThisWeek)
+        .accessibilityLabel("Next week")
     }
 
     /// Shows the most recent day of the week before or after that isn't in
@@ -256,6 +319,10 @@ private struct DayCell: View {
                 Text(date.formatted(.dateTime.day()))
                     .font(.callout.weight(isSelected || isToday ? .bold : .medium).monospacedDigit())
                     .foregroundStyle(isSelected ? Color.white : isToday ? Color.accentColor : Color.primary)
+                    // Large text shrinks to fit the circle rather than turning into "…".
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.5)
+                    .padding(2)
                     .frame(width: 34, height: 34)
                     .background {
                         Circle().fill(isSelected ? Color.accentColor : Color.clear)
@@ -264,7 +331,7 @@ private struct DayCell: View {
                 Capsule()
                     .fill(plays > 0 ? Color.accentColor.opacity(0.75) : Color.secondary.opacity(0.2))
                     .frame(width: 4 + 18 * CGFloat(plays) / CGFloat(most), height: 4)
-                Text(plays > 0 ? "\(plays)" : " ")
+                Text(plays > 0 ? plays.formatted() : " ")
                     .font(.caption2.monospacedDigit())
                     .foregroundStyle(.secondary)
             }

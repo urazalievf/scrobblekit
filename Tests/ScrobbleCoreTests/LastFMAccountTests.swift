@@ -321,11 +321,13 @@ final class ConnectionMessageTests: XCTestCase {
         XCTAssertTrue(timeout.contains("Last.fm"), timeout)
     }
 
-    func testOtherErrorsUseTheirOwnDescription() {
+    func testServiceErrorsSayWhatToDo() {
         XCTAssertEqual(
             ConnectionMessage.text(for: ListenBrainzError.invalidToken, service: "ListenBrainz"),
-            ListenBrainzError.invalidToken.localizedDescription
+            "ListenBrainz didn't accept that token. Copy it again from listenbrainz.org/settings."
         )
+        XCTAssertEqual(ConnectionMessage.text(for: LastFMKeyError.noAPIKey, service: "Last.fm"),
+                       LastFMKeyError.noAPIKey.localizedDescription, "a short description is used as it is")
     }
 }
 

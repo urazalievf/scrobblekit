@@ -43,8 +43,8 @@ struct SyncNowIntent: AppIntent {
         if !listenbrainz && !lastfm {
             let waiting = switch unsent {
             case 0: "Nothing was sent: no account is connected."
-            case 1: "1 play is waiting on this iPhone because no account is connected."
-            default: "\(unsent) plays are waiting on this iPhone because no account is connected."
+            case 1: "1 play waits on this iPhone."
+            default: "\(unsent.formatted()) plays wait on this iPhone."
             }
             sentences.append(waiting + " Connect ListenBrainz or Last.fm in ScrobbleKit.")
             return sentences.joined(separator: " ")
