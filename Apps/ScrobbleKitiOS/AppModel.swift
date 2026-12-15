@@ -50,7 +50,7 @@ final class AppModel {
     @ObservationIgnored private let recentSync: RecentPlaysSync
     /// Plays the foreground monitor saw start in the last few hours, so a
     /// Recently Played check doesn't store them a second time.
-    @ObservationIgnored private var seenLive: [Scrobble] = []
+    @ObservationIgnored private var seenLive = SeenLivePlays()
     /// The sync under way. Every caller joins it rather than starting another.
     @ObservationIgnored private var syncTask: Task<FlushReport, Never>?
     @ObservationIgnored private let listenbrainzClient = ListenBrainzClient()
@@ -195,16 +195,16 @@ final class AppModel {
     private func trackChanged(_ track: PlayingTrack?, playing: Bool) {
         if track?.id != nowPlaying?.id {
             nowPlayingReleaseMBID = nil
-            nowPlayingScrobbled = false
+            nowPlayingScrobbled = monitor.playHasScrobbled
         }
         nowPlaying = track
         isPlaying = playing
     }
 
     private func handle(_ event: PlaybackTracker.Event) {
+        seenLive.note(event)
         switch event {
         case .nowPlaying(let scrobble):
-            seenLive.append(scrobble)
             Task {
                 await queue.sendNowPlaying(scrobble)
                 let lookup = try? await resolver.resolve(
@@ -217,6 +217,9 @@ final class AppModel {
             }
         case .scrobble(let scrobble):
             if nowPlaying?.title == scrobble.track { nowPlayingScrobbled = true }
+            // Left before it counted, then picked up again: a background
+            // check may have stored it meanwhile.
+            guard !seenLive.wasStoredWhileAway(scrobble, context: container.mainContext) else { return }
             finishInBackground("Save a scrobble", Task {
                 do {
                     try await queue.enqueue(scrobble, source: .foreground)
@@ -226,9 +229,19 @@ final class AppModel {
                 await flush()
             })
         case .finished(let scrobble):
+            // The play that scrobbled is over. If the same track goes on
+            // (Repeat One), that's a new play that hasn't counted yet, and
+            // `trackChanged` doesn't reset this because the ID is the same.
+            if nowPlaying?.title == scrobble.track && nowPlaying?.artist == scrobble.artist {
+                nowPlayingScrobbled = false
+            }
             // ListenBrainz gets the play now, with how long it played.
             queue.recordPlayedTime(scrobble)
             finishInBackground("Send a scrobble", Task { await flush() })
+        case .abandoned:
+            // The app left before it counted. `seenLive` drops it, so a
+            // Recently Played check catches it if it plays on.
+            break
         }
     }
 
@@ -297,12 +310,13 @@ final class AppModel {
         do {
             // Plays another device already scrobbled show up in the user's
             // ListenBrainz history; with "Ignore other devices" on, skip those.
-            // Plays seen live here, or deleted, are skipped too.
-            let cutoff = Date().addingTimeInterval(-6 * 3600)
-            seenLive.removeAll { $0.listenedAt < cutoff }
+            // Plays seen live here, or deleted, are skipped too. The play
+            // still being followed waits until it counts or the app leaves it.
+            seenLive.trim()
             _ = try await recentSync.run(
                 listenbrainzUser: listenbrainzUser, checkListenBrainz: ignoreOtherDevices,
-                skipping: seenLive + queue.recentlyDeleted(), resolvingMBIDs: resolvingMBIDs
+                skipping: seenLive.plays + queue.recentlyDeleted(), playingHere: monitor.playInProgress,
+                resolvingMBIDs: resolvingMBIDs
             )
         } catch {
             Log.capture.error("Recently Played poll failed: \(error.localizedDescription, privacy: .public)")
@@ -483,7 +497,7 @@ final class AppModel {
 /// One `beginBackgroundTask` grant, ended once whether the work finishes or
 /// the time runs out first.
 @MainActor
-private final class BackgroundTime {
+final class BackgroundTime {
     var id = UIBackgroundTaskIdentifier.invalid
 
     func end() {

@@ -14,6 +14,14 @@ final class ForegroundMonitor {
     private var observers: [NSObjectProtocol] = []
     private var timer: Timer?
 
+    /// Whether the play `onChange` reported has scrobbled. A play picked up
+    /// again when the app comes back may have before it left.
+    var playHasScrobbled: Bool { tracker.hasScrobbled }
+
+    /// The play being followed, while it could still count: a Recently
+    /// Played check holds it back rather than remember it as seen here.
+    var playInProgress: Scrobble? { tracker.playInProgress }
+
     func start() {
         guard observers.isEmpty, MPMediaLibrary.authorizationStatus() == .authorized else { return }
         player.beginGeneratingPlaybackNotifications()
@@ -53,6 +61,7 @@ final class ForegroundMonitor {
         case .stopped: .stopped
         default: .paused
         }
+        tracker.repeatsOne = player.repeatMode == .one
         emit(tracker.handle(track: track, state: state, position: position, at: Date()))
         onChange?(tracker.currentTrack, tracker.isPlaying)
     }
