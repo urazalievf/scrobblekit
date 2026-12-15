@@ -200,7 +200,7 @@ public final class MCPServer {
                 isError: true
             )
         }
-        let history = ListeningHistory(client: client, listenbrainzUser: user) { _, _ in [] }
+        let history = ListeningHistory(client: client, listenbrainzUser: user) { _, _, _ in [] }
         let now = configuration.now()
         do {
             switch tool {

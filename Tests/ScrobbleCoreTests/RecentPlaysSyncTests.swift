@@ -201,7 +201,7 @@ final class ListeningHistoryTests: XCTestCase {
     func testUsesThisDeviceWithoutListenBrainz() async throws {
         let local = [Scrobble(artist: "Low", track: "Words", listenedAt: now - 60)]
         let history = ListeningHistory(client: ListenBrainzClient(transport: StubTransport()), listenbrainzUser: nil,
-                                       localPlays: { _, _ in local })
+                                       localPlays: { _, _, _ in local })
         XCTAssertEqual(history.source, .thisDevice)
         let summary = try await history.summary(ofDay: now)
         XCTAssertEqual(summary.plays, 1)
@@ -212,7 +212,7 @@ final class ListeningHistoryTests: XCTestCase {
     func testLongRangesUseListenBrainzStatistics() async throws {
         let stats = StubTransport(.json(#"{"payload":{"artists":[{"artist_name":"Can","listen_count":99}]}}"#))
         let history = ListeningHistory(client: ListenBrainzClient(transport: stats), listenbrainzUser: "me",
-                                       localPlays: { _, _ in [] })
+                                       localPlays: { _, _, _ in [] })
         let top = try await history.topArtists(.allTime, now: now)
         XCTAssertEqual(top, [ArtistCount(name: "Can", listens: 99)])
         XCTAssertTrue(stats.requests.first?.url?.path.contains("stats/user/me/artists") ?? false)

@@ -10,7 +10,8 @@ public struct ListeningHistory {
         case thisDevice
     }
 
-    public typealias LocalPlays = @MainActor (_ from: Date, _ to: Date) -> [Scrobble]
+    /// Up to `limit` plays in `from...to`, newest first, read off the main actor.
+    public typealias LocalPlays = @Sendable (_ from: Date, _ to: Date, _ limit: Int) async throws -> [Scrobble]
 
     private let client: ListenBrainzClient
     private let listenbrainzUser: String?
@@ -38,7 +39,7 @@ public struct ListeningHistory {
         if let listenbrainzUser {
             return try await client.listens(user: listenbrainzUser, from: from, to: to, limit: limit)
         }
-        return Array(localPlays(from, to).sorted { $0.listenedAt > $1.listenedAt }.prefix(limit))
+        return Array(try await localPlays(from, to, limit).prefix(limit))
     }
 
     /// The calendar day containing `day`.
@@ -58,7 +59,7 @@ public struct ListeningHistory {
     /// Up to `periodLimit` plays, counted; `top` artists and tracks.
     private func counted(from: Date, to: Date, top: Int = 5) async throws -> ListeningSummary {
         let plays = try await plays(from: from, to: to, limit: periodLimit)
-        var summary = ListeningSummary.make(plays, limit: top)
+        var summary = await offMainActor { ListeningSummary.make(plays, limit: top) }
         summary.reachedLimit = plays.count >= periodLimit
         return summary
     }
@@ -76,13 +77,13 @@ public struct ListeningHistory {
         }
         let start = range.interval(containing: now, calendar: calendar)?.start ?? .distantPast
         guard let listenbrainzUser else {
-            return ListeningReport.make(range, plays: try await plays(from: start, to: now, limit: .max),
-                                        now: now, calendar: calendar)
+            let plays = try await plays(from: start, to: now, limit: .max)
+            return await offMainActor { ListeningReport.make(range, plays: plays, now: now, calendar: calendar) }
         }
         let limit = range == .year || range == .allTime ? sampleLimit : periodLimit
         let plays = try await plays(from: start, to: now, limit: limit)
         guard plays.count >= limit else {
-            return ListeningReport.make(range, plays: plays, now: now, calendar: calendar)
+            return await offMainActor { ListeningReport.make(range, plays: plays, now: now, calendar: calendar) }
         }
         // Only the newest plays were counted. For all time, the account's
         // total and first listen are known anyway.
@@ -94,7 +95,10 @@ public struct ListeningHistory {
             total = await count
             firstListen = await first ?? nil
         }
-        var report = ListeningReport.make(range, plays: plays, now: now, calendar: calendar, firstPlay: firstListen)
+        let counted = firstListen
+        var report = await offMainActor {
+            ListeningReport.make(range, plays: plays, now: now, calendar: calendar, firstPlay: counted)
+        }
         report.sampleSize = plays.count
         if let total, total > report.plays { report.plays = total }
         return report
@@ -187,6 +191,12 @@ public struct ListeningHistory {
         }
         return (try await counted(from: recent, to: now, top: top), .lastDays(days))
     }
+}
+
+/// Runs counting work on a background thread so a long list of plays never
+/// holds up the main actor.
+private func offMainActor<T: Sendable>(_ work: @escaping @Sendable () -> T) async -> T {
+    await Task.detached(priority: .userInitiated, operation: work).value
 }
 
 /// How many of this Mac's exactly-captured plays Apple Music's Recently
