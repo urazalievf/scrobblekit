@@ -61,7 +61,7 @@ final class ForegroundMonitor {
         case .stopped: .stopped
         default: .paused
         }
-        tracker.repeatsOne = player.repeatMode == .one
+        tracker.repeatMode = Self.repeatMode(player.repeatMode)
         emit(tracker.handle(track: track, state: state, position: position, at: Date()))
         onChange?(tracker.currentTrack, tracker.isPlaying)
     }
@@ -78,6 +78,18 @@ final class ForegroundMonitor {
 
     private func emit(_ events: [PlaybackTracker.Event]) {
         events.forEach { onEvent?($0) }
+    }
+
+    /// `.default` is the player's own default, which may not be the Music
+    /// app's setting, so the tracker treats it as unknown.
+    static func repeatMode(_ mode: MPMusicRepeatMode) -> PlaybackTracker.RepeatMode {
+        switch mode {
+        case .none: .off
+        case .all: .all
+        case .one: .one
+        case .default: .unknown
+        @unknown default: .unknown
+        }
     }
 
     /// Radio tracks may have neither a persistent ID nor a store ID; they're

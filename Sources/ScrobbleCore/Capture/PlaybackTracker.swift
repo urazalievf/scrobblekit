@@ -120,9 +120,18 @@ public struct PlaybackTracker: Sendable {
     /// Whether the current play has scrobbled. One picked up again (see
     /// `begin`) may have done so before this report.
     public var hasScrobbled: Bool { current != nil && scrobbled }
-    /// The player's Repeat One setting, for telling a play picked up again
-    /// (see `begin`) from a later loop of it.
-    public var repeatsOne = false
+    /// How the player repeats, as far as the app can tell.
+    public enum RepeatMode: Sendable {
+        case off, all, one
+        /// The player didn't say: iOS can report its default mode rather
+        /// than the Music app's setting.
+        case unknown
+    }
+
+    /// The player's repeat setting, for telling a play picked up again (see
+    /// `begin`) from a later Repeat One loop of it. `.unknown` is treated as
+    /// Repeat One there.
+    public var repeatMode = RepeatMode.off
 
     /// The current play, if it has been seen playing and hasn't counted yet
     /// but still could. A Recently Played check that lists it holds it
@@ -284,11 +293,14 @@ public struct PlaybackTracker: Sendable {
     /// loop of a play that ended while playing at `left`: playing on since,
     /// it would have reached the end and come round to `position` or
     /// further. Back in the same loop, or paused (it may have been paused in
-    /// the same loop), it's the same play.
+    /// the same loop), it's the same play. An unknown repeat mode gets the
+    /// same rule: a return a full loop behind continuous play, while
+    /// playing, is a loop or a deliberate replay either way.
     private func hasLooped(
         _ ended: EndedPlay, from left: TimeInterval, to position: TimeInterval, playing: Bool, at now: Date
     ) -> Bool {
-        guard repeatsOne, playing, ended.wasPlaying, let duration = ended.track.durationSec, duration > 0 else {
+        guard repeatMode == .one || repeatMode == .unknown, playing, ended.wasPlaying,
+              let duration = ended.track.durationSec, duration > 0 else {
             return false
         }
         let nextLoopPosition = left + now.timeIntervalSince(ended.endedAt) - Double(duration)

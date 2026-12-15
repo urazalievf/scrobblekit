@@ -279,7 +279,7 @@ final class CaptureReliabilityTests: XCTestCase {
     // back 170 seconds into the next loop. That loop is a play of its own.
     func testReturnIntoARepeatOneLoopIsANewPlay() {
         var tracker = PlaybackTracker()
-        tracker.repeatsOne = true
+        tracker.repeatMode = .one
         var events = tracker.handle(track: words, state: .playing, position: 0, at: now)
         events += tracker.tick(position: 100, at: now + 100)
         events += tracker.tick(position: 150, at: now + 150)
@@ -292,10 +292,38 @@ final class CaptureReliabilityTests: XCTestCase {
         XCTAssertEqual(scrobbles(events).map(\.listenedAt), [now, now + 200, now + 400])
     }
 
+    // The iPhone may not say whether Repeat One is on: it can report its
+    // default mode instead of the Music app's setting. A return while
+    // playing, a full loop behind continuous play, is then a later loop too;
+    // a short absence is still the same play. Repeat off or all: as before.
+    func testReturnIntoALoopWithAnUnknownRepeatModeIsANewPlay() {
+        func scrobbled(_ mode: PlaybackTracker.RepeatMode, backAt time: TimeInterval, position: TimeInterval,
+                       until end: TimeInterval) -> [Date] {
+            var tracker = PlaybackTracker()
+            tracker.repeatMode = mode
+            var events = tracker.handle(track: words, state: .playing, position: 0, at: now)
+            events += tracker.tick(position: 100, at: now + 100)
+            events += tracker.tick(position: 150, at: now + 150)
+            events += tracker.endCurrent(at: now + 152)
+
+            events += tracker.handle(track: words, state: .playing, position: position, at: now + time)
+            for second in stride(from: time + 5, through: end, by: 5) {
+                events += tracker.tick(position: (second - time + position).truncatingRemainder(dividingBy: 200), at: now + second)
+            }
+            return scrobbles(events).map(\.listenedAt)
+        }
+        XCTAssertEqual(scrobbled(.unknown, backAt: 370, position: 170, until: 505), [now, now + 200, now + 400])
+        XCTAssertEqual(scrobbled(.unknown, backAt: 162, position: 155, until: 197), [now], "back too soon for a loop")
+        for mode in [PlaybackTracker.RepeatMode.off, .all] {
+            XCTAssertEqual(scrobbled(mode, backAt: 370, position: 170, until: 505), [now, now + 400],
+                           "\(mode): picked up as the same play, as before")
+        }
+    }
+
     // Repeat One, but back 10 seconds later: too soon for another loop.
     func testRepeatOneShortAbsenceIsTheSamePlay() {
         var tracker = PlaybackTracker()
-        tracker.repeatsOne = true
+        tracker.repeatMode = .one
         var events = tracker.handle(track: words, state: .playing, position: 0, at: now)
         events += tracker.tick(position: 100, at: now + 100)
         events += tracker.tick(position: 150, at: now + 150)
@@ -310,7 +338,7 @@ final class CaptureReliabilityTests: XCTestCase {
     // that counted. The next loop starts when the playhead goes back to 0.
     func testRepeatOneReturnNearTheEndOfTheSameLoopIsTheSamePlay() {
         var tracker = PlaybackTracker()
-        tracker.repeatsOne = true
+        tracker.repeatMode = .one
         var events = tracker.handle(track: words, state: .playing, position: 0, at: now)
         events += tracker.tick(position: 100, at: now + 100)
         events += tracker.tick(position: 150, at: now + 150)
@@ -330,7 +358,7 @@ final class CaptureReliabilityTests: XCTestCase {
         let queue = makeQueue()
         var seen = SeenLivePlays()
         var tracker = PlaybackTracker()
-        tracker.repeatsOne = true
+        tracker.repeatMode = .one
         try await storeLive(tracker.handle(track: words, state: .playing, position: 0, at: now), seen: &seen, in: queue, at: now)
         try await storeLive(tracker.tick(position: 50, at: now + 50) + tracker.endCurrent(at: now + 50),
                             seen: &seen, in: queue, at: now + 50)
