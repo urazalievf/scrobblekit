@@ -2,13 +2,19 @@ import Foundation
 
 /// One Recently Played check, as both apps run it: poll, drop plays another
 /// capture path already has, store the rest. Sending is left to the caller.
+///
+/// A play that may still be playing, or have only just ended, on another
+/// device waits for a later check: that device may not have sent it to
+/// ListenBrainz yet. A dated play waits until its length and
+/// `OtherDeviceFilter.sendingLag` have passed since Apple's date; the newest
+/// undated one until they have since a check first found it.
 @MainActor
 public struct RecentPlaysSync {
     public struct Outcome: Sendable, Equatable {
         /// New plays Recently Played listed since the previous check.
         public var found: Int
-        /// How many of them were stored (the rest were already scrobbled, or
-        /// seen here).
+        /// How many of them were stored (the rest were already scrobbled,
+        /// seen here, or wait for a later check).
         public var stored: Int
     }
 
@@ -51,9 +57,19 @@ public struct RecentPlaysSync {
                                previousCheck: result.previousCheck, now: now)
 
             var history = exact
-            if checkListenBrainz, let listenbrainzUser,
-               let listens = try? await listenbrainz.listens(user: listenbrainzUser, from: start, to: now) {
-                history += Self.otherDevicesListens(listens, storedHere: stored, exactHere: exact)
+            if checkListenBrainz, let listenbrainzUser {
+                do {
+                    let listens = try await listenbrainz.listens(user: listenbrainzUser, from: start, to: now)
+                    history += Self.otherDevicesListens(listens, storedHere: stored, exactHere: exact)
+                } catch {
+                    // Plays another device already sent can't be told apart
+                    // without it: store nothing, and find them all again
+                    // next time.
+                    if !Task.isCancelled {
+                        Log.capture.error("ListenBrainz listens didn't load, so no plays were stored: \(error.localizedDescription, privacy: .public)")
+                    }
+                    return result.plays
+                }
             }
             let plays = OtherDeviceFilter.removingAlreadyScrobbled(
                 result.plays, history: history, previousCheck: result.previousCheck, now: now
@@ -62,11 +78,12 @@ public struct RecentPlaysSync {
             // Cancelled (the app's time ran out, or the check was turned off):
             // store nothing, and the plays are found again next time.
             if Task.isCancelled { return plays }
+            let waiting = plays.filter { $0.mayBeUnsent(now: now) }
             // Store every play first, then look up MusicBrainz, which takes a
             // second per new track. Plays that fail to store are found again
             // next time.
-            var unsaved: [DetectedPlay] = []
-            for play in plays {
+            var unsaved = waiting
+            for play in plays where !play.mayBeUnsent(now: now) {
                 do {
                     records.append(try await queue.enqueue(play.scrobble, source: play.source, now: now, resolvingMBID: false))
                 } catch {

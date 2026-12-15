@@ -39,9 +39,10 @@ final class RecentPlaysSyncTests: XCTestCase {
         let sync = RecentPlaysSync(poller: poller, queue: queue, listenbrainz: ListenBrainzClient(transport: StubTransport()))
         _ = try await sync.run(listenbrainzUser: nil, checkListenBrainz: false, now: now)
 
-        // Played "Words" on this Mac (exact), "Sunflower" on the phone.
+        // Played "Sunflower" on the phone, then "Words" on this Mac (exact).
+        // The newest play is this Mac's, so the phone's isn't still playing.
         try await queue.enqueue(Scrobble(artist: "Low", track: "Words", listenedAt: now + 30), source: .mac, now: now + 30)
-        feed.tracks = ["Sunflower", "Words", "Old"]
+        feed.tracks = ["Words", "Sunflower", "Old"]
         let check = CaptureCheck(defaults: defaults)
         check.start(at: now)
         let outcome = try await sync.run(listenbrainzUser: nil, checkListenBrainz: false, captureCheck: check, now: now + 600)
@@ -111,7 +112,8 @@ final class RecentPlaysSyncTests: XCTestCase {
     }
 
     // A check cancelled once it has the list (the app's time ran out, or the
-    // Mac's check was turned off) stores nothing; the next check finds the plays.
+    // Mac's check was turned off) stores nothing; the next check finds the
+    // plays (once the newest can't be playing any more).
     func testCancelledCheckStoresNothingAndTheNextFindsThePlays() async throws {
         let feed = Feed()
         feed.tracks = ["Old"]
@@ -129,7 +131,7 @@ final class RecentPlaysSyncTests: XCTestCase {
         _ = try? await cancelled.value
         XCTAssertTrue(queue.scrobbles(from: .distantPast, to: .distantFuture).isEmpty)
 
-        let outcome = try await sync.run(listenbrainzUser: nil, checkListenBrainz: false, now: now + 700)
+        let outcome = try await sync.run(listenbrainzUser: nil, checkListenBrainz: false, now: now + 1000)
         XCTAssertEqual(outcome.stored, 1)
         XCTAssertEqual(queue.scrobbles(from: .distantPast, to: .distantFuture).map(\.track), ["Sunflower"])
     }

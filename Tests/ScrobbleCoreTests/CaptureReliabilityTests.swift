@@ -218,6 +218,91 @@ final class CaptureReliabilityTests: XCTestCase {
         XCTAssertTrue(nowPlaying(resumed).isEmpty)
     }
 
+    // MARK: Checks for plays from other devices (bugs 5, 9)
+
+    private let noListens = StubTransport.Response.json(#"{"payload":{"count":0,"listens":[]}}"#)
+
+    private func listens(_ track: String, at time: Date) -> StubTransport.Response {
+        .json(#"{"payload":{"count":1,"listens":[{"listened_at":\#(Int(time.timeIntervalSince1970)),"track_metadata":{"artist_name":"Low","track_name":"\#(track)"}}]}}"#)
+    }
+
+    // Without ListenBrainz's answer, plays another device already sent
+    // can't be told apart: store nothing, and find them all again next time.
+    func testListenBrainzReadFailureStoresNothing() async throws {
+        let feed = Feed(["Old"])
+        let queue = makeQueue()
+        let sync = makeSync(feed, queue, listenbrainz: StubTransport(.failure(URLError(.timedOut)), noListens))
+        _ = try await sync.run(listenbrainzUser: "me", checkListenBrainz: true, now: now)
+
+        feed.tracks = ["Sunflower", "Old"]
+        let failed = try await sync.run(listenbrainzUser: "me", checkListenBrainz: true, now: now + 600)
+        XCTAssertEqual(failed, .init(found: 1, stored: 0))
+        XCTAssertTrue(stored(queue).isEmpty)
+
+        let next = try await sync.run(listenbrainzUser: "me", checkListenBrainz: true, now: now + 2000)
+        XCTAssertEqual(next, .init(found: 1, stored: 1))
+    }
+
+    // Sunflower is playing on the iPhone: Recently Played lists it before
+    // the iPhone has sent it to ListenBrainz. The next check finds it there.
+    func testNewestNewPlayDeferredWhileItMayBePlaying() async throws {
+        let feed = Feed(["Old"])
+        let queue = makeQueue()
+        let sync = makeSync(feed, queue, listenbrainz: StubTransport(noListens, listens("Sunflower", at: now + 450)))
+        _ = try await sync.run(listenbrainzUser: "me", checkListenBrainz: true, now: now)
+
+        feed.tracks = ["Sunflower", "Old"]
+        let playing = try await sync.run(listenbrainzUser: "me", checkListenBrainz: true, now: now + 600)
+        XCTAssertEqual(playing, .init(found: 1, stored: 0))
+
+        let next = try await sync.run(listenbrainzUser: "me", checkListenBrainz: true, now: now + 1000)
+        XCTAssertEqual(next, .init(found: 1, stored: 0))
+        XCTAssertTrue(stored(queue).isEmpty)
+    }
+
+    // A device that sends nothing (a HomePod), or no ListenBrainz at all:
+    // the newest play is stored once it can't be playing any more, with the
+    // time estimated when it was first found.
+    func testNewestUndatedPlayIsStoredOnceItCannotBePlaying() async throws {
+        let feed = Feed(["Old"])
+        let queue = makeQueue()
+        let sync = makeSync(feed, queue)
+        _ = try await sync.run(listenbrainzUser: nil, checkListenBrainz: false, now: now)
+
+        feed.tracks = ["Sunflower", "Old"]
+        let first = try await sync.run(listenbrainzUser: nil, checkListenBrainz: false, now: now + 600)
+        let second = try await sync.run(listenbrainzUser: nil, checkListenBrainz: false, now: now + 800)
+        XCTAssertEqual([first.stored, second.stored], [0, 0], "found at 600, it may play until 800")
+
+        let third = try await sync.run(listenbrainzUser: nil, checkListenBrainz: false, now: now + 1000)
+        XCTAssertEqual(third.stored, 1)
+        XCTAssertEqual(stored(queue).map(\.listenedAt), [now + 400])
+    }
+
+    // A dated play waits until its length and 2 minutes have passed since
+    // Apple's date; one below a newer play is stored at once.
+    func testDatedPlayWaitsForItsLengthAndTwoMinutes() async throws {
+        let feed = Feed(["Old"])
+        let queue = makeQueue()
+        final class Dates: @unchecked Sendable { var plays: [RecentPlay] = [] }
+        let dates = Dates()
+        let poller = RecentPlaysPoller(pages: 1, defaults: defaults, fetchPage: { _ in feed.page() },
+                                       fetchDated: { dates.plays })
+        let sync = RecentPlaysSync(poller: poller, queue: queue, listenbrainz: ListenBrainzClient(transport: StubTransport()))
+        _ = try await sync.run(listenbrainzUser: nil, checkListenBrainz: false, now: now)
+
+        feed.tracks = ["Sunflower", "Words", "Old"]
+        dates.plays = [RecentPlay(id: "Sunflower", artist: "Low", title: "Sunflower", album: nil, durationSec: 200,
+                                  lastPlayedDate: now + 500)]
+        let early = try await sync.run(listenbrainzUser: nil, checkListenBrainz: false, now: now + 600)
+        XCTAssertEqual(early, .init(found: 2, stored: 1))
+        XCTAssertEqual(stored(queue).map(\.track), ["Words"])
+
+        let late = try await sync.run(listenbrainzUser: nil, checkListenBrainz: false, now: now + 821)
+        XCTAssertEqual(late.stored, 1)
+        XCTAssertEqual(stored(queue).map(\.listenedAt).first, now + 500)
+    }
+
     // Plays seen live are kept for 6 hours, whether or not a check runs.
     func testSeenLivePlaysAreKeptForSixHours() {
         var seen = SeenLivePlays()
