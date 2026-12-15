@@ -109,7 +109,9 @@ final class ScrobbleQueueTests: XCTestCase {
         XCTAssertFalse(records[1].lastfmSent, "code 5 (daily limit) is retried later")
         XCTAssertNil(records[1].lastfmIgnored)
         XCTAssertTrue(records[1].owesLastFM)
-        XCTAssertEqual(records[1].attempts, 1)
+        XCTAssertEqual(records[1].attempts, 0, "the daily limit isn't the play's fault")
+        XCTAssertEqual(records[1].transientFailures, 1)
+        XCTAssertEqual(records[1].nextAttemptAt, now + 3600, "and Last.fm isn't asked again for an hour")
     }
 
     func testMissingCredentialsLeaveRecordsPendingWithoutCountingAttempts() async throws {

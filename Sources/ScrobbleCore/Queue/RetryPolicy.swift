@@ -7,6 +7,10 @@ import Foundation
 /// transient failure (no connection, a timeout, the service down or limiting
 /// requests) waits 30 s, 2 min, 10 min, then every hour, and never uses up
 /// the play's tries: a week offline doesn't give anything up.
+///
+/// A server error (`isServerError`) is transient too, but one play can cause
+/// it. Once a batch's plays have waited the longest transient wait, the
+/// queue splits the batch to find the play, which then counts tries.
 public enum RetryPolicy {
     public static let schedule: [TimeInterval] = [30, 2 * 60, 10 * 60, 60 * 60, 6 * 60 * 60, 24 * 60 * 60]
     public static let transientSchedule: [TimeInterval] = [30, 2 * 60, 10 * 60, 60 * 60]
@@ -27,6 +31,19 @@ public enum RetryPolicy {
     /// Stores the error and sets the next attempt time. A failure counts as
     /// an attempt unless it's `transient`. `minimumDelay` (a server's
     /// Retry-After) lengthens the wait but never shortens it.
+    /// True once the record has waited the longest transient wait: a
+    /// server error on its batch is then looked into (`isServerError`).
+    public static func reachedTransientCap(_ record: ScrobbleRecord) -> Bool {
+        record.transientFailures >= transientSchedule.count
+    }
+
+    /// True while the record waits only because sending failed for reasons
+    /// that weren't its fault. Once the service takes a request again, the
+    /// wait is over.
+    public static func waitsOnlyOnTransientErrors(_ record: ScrobbleRecord) -> Bool {
+        record.attempts == 0 && record.transientFailures > 0
+    }
+
     public static func recordFailure(
         on record: ScrobbleRecord, error: String, transient: Bool = false, now: Date = Date(),
         minimumDelay: TimeInterval? = nil
@@ -49,26 +66,38 @@ public enum RetryPolicy {
     }
 
     /// True for errors that say nothing about the play: no connection, a
-    /// timeout, the service down (HTTP 5xx, Last.fm 11 and 16) or limiting
-    /// requests (Last.fm 29, HTTP 429). Sending the same play later can work.
+    /// timeout, the service down (Last.fm 11 and 16, and server errors) or
+    /// limiting requests (Last.fm 29, HTTP 429). Sending the same play later
+    /// can work.
     public static func isTransient(_ error: Error) -> Bool {
+        if isServerError(error) { return true }
         switch error {
         case let error as URLError:
-            transientNetworkErrors.contains(error.code)
+            return transientNetworkErrors.contains(error.code)
         case let error as LastFMError:
-            switch error {
-            case .serviceOffline, .temporaryError, .rateLimitExceeded: true
-            case .httpStatus(let status): status == 429 || (500..<600).contains(status)
-            default: false
-            }
+            return error == .serviceOffline || error == .temporaryError || error == .rateLimitExceeded
+                || error == .httpStatus(429)
         case let error as ListenBrainzError:
-            switch error {
-            case .rateLimited: true
-            case .httpStatus(let status): (500..<600).contains(status)
-            default: false
-            }
+            if case .rateLimited = error { return true }
+            return false
         default:
-            false
+            return false
+        }
+    }
+
+    /// A server error: HTTP 5xx without a Last.fm error code, or Last.fm's
+    /// error 8 ("operation failed, try again"). Usually the service is down,
+    /// but one play the server chokes on gets it for its whole batch.
+    public static func isServerError(_ error: Error) -> Bool {
+        switch error {
+        case let error as LastFMError:
+            if case .httpStatus(let status) = error { return (500..<600).contains(status) }
+            return error.code == 8
+        case let error as ListenBrainzError:
+            if case .httpStatus(let status) = error { return (500..<600).contains(status) }
+            return false
+        default:
+            return false
         }
     }
 
@@ -76,6 +105,8 @@ public enum RetryPolicy {
     private static let transientNetworkErrors: Set<URLError.Code> = [
         .notConnectedToInternet, .timedOut, .networkConnectionLost, .cannotFindHost, .cannotConnectToHost,
         .dnsLookupFailed, .dataNotAllowed, .internationalRoamingOff, .callIsActive,
+        // A Wi-Fi login page answering in the service's place.
+        .secureConnectionFailed,
     ]
 
     /// True when the record still has a service to send to, hasn't given up,
