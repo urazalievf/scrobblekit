@@ -2,7 +2,7 @@
 
 Last updated: November 20, 2026
 
-ScrobbleKit (the iPhone app, the Mac app and `scrobblekit-mcp`) is made by
+ScrobbleKit (the iPhone app and the Mac app) is made by
 Feruz Urazaliev. ScrobbleKit runs no servers and collects nothing for its
 developer. There are no accounts, no analytics, no ads and no tracking.
 
@@ -39,15 +39,10 @@ ScrobbleKit talks only to these services, and only for these purposes:
 What ListenBrainz and Last.fm do with your plays is covered by their own
 privacy policies. Listening history on ListenBrainz is public.
 
-## Siri, the weekly recap and AI assistants
+## Siri and Shortcuts
 
 - **Siri and Shortcuts answers** are worked out on your device from your
   scrobbles, or fetched from your ListenBrainz history.
-- **The recap's one-sentence summary** is written on your device by Apple's
-  on-device model. Only the week's counts go into it, and nothing leaves the
-  device.
-- **`scrobblekit-mcp`** runs on your Mac and reads your public ListenBrainz
-  history for the AI app you connect it to. It sends nothing anywhere else.
 
 ## TestFlight
 
