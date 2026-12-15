@@ -60,6 +60,11 @@ public final class ScrobbleRecord {
     public var lastError: String?
     /// When `RetryPolicy` allows the next attempt; nil if never failed.
     public var nextAttemptAt: Date?
+    /// When the service asked not to be sent the play before (Retry-After,
+    /// Last.fm's daily limit); nil unless the last failure came with such a
+    /// wait. A Sync Now that retries waits (`ScrobbleQueue.flush`) keeps
+    /// it. Optional so existing stores migrate without a default.
+    public var retryAfter: Date?
     public var createdAt: Date
     public var permanentlyFailed: Bool
     /// Why ListenBrainz refused this listen (HTTP 400), as shown to the user;
@@ -93,6 +98,7 @@ public final class ScrobbleRecord {
         transientFailures = 0
         lastError = nil
         nextAttemptAt = nil
+        retryAfter = nil
         self.createdAt = createdAt
         permanentlyFailed = false
         listenbrainzRefusal = nil

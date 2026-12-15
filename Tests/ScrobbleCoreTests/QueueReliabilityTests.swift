@@ -342,6 +342,82 @@ final class QueueReliabilityTests: XCTestCase {
         XCTAssertTrue(ignored.owesLastFM)
     }
 
+    // Sync Now right after the connection is back: nothing is due yet (each
+    // play waits out its backoff), so a plain flush sends nothing. Asked to
+    // retry waits, it sends every play that was only waiting on the network.
+    func testRetryingWaitsSendsPlaysWaitingOnTheNetwork() async throws {
+        let online = LockedBox(false)
+        let lastfm = ClosureTransport { request in
+            online.value ? Self.lastfmAnswer(request.scrobbledTracks.count) : Self.offline
+        }
+        let lb = ClosureTransport { _ in online.value ? Self.lbOK : Self.offline }
+        let queue = queue(lastfm: lastfm, listenbrainz: lb)
+        let records = try store(30)
+        var clock = now
+        for _ in 1...RetryPolicy.transientSchedule.count {
+            _ = await queue.flush(now: clock)
+            clock = records[0].nextAttemptAt! + 1
+        }
+        clock = records[0].nextAttemptAt! - 600
+        XCTAssertTrue(records.allSatisfy { !RetryPolicy.isDue($0, now: clock) }, "every play is waiting")
+
+        online.value = true
+        let requestsBefore = lastfm.requests.count + lb.requests.count
+        let plain = await queue.flush(now: clock)
+        XCTAssertEqual(plain.lastfmSent + plain.listenbrainzSent, 0)
+        XCTAssertEqual(lastfm.requests.count + lb.requests.count, requestsBefore, "nothing due, nothing sent")
+
+        let retried = await queue.flush(now: clock, retryingWaits: true)
+        XCTAssertEqual(retried.lastfmSent, 30)
+        XCTAssertEqual(retried.listenbrainzSent, 30)
+        XCTAssertTrue(records.allSatisfy { $0.lastfmSent && $0.listenbrainzSent })
+    }
+
+    // Retrying waits skips plays the server asked to wait (Retry-After,
+    // Last.fm's daily limit) and plays whose wait comes from a counted try.
+    func testRetryingWaitsKeepsServerWaitsAndCountedTries() async throws {
+        let lastfm = ClosureTransport { request in
+            Self.lastfmAnswer(request.scrobbledTracks.count, ignoredCodes: Array(repeating: 5, count: request.scrobbledTracks.count))
+        }
+        let queue = queue(lastfm: lastfm, listenbrainz: StubTransport(), token: LockedBox(nil))
+        let records = try store(3)
+        let (offline, overLimit, playError) = (records[0], records[1], records[2])
+        RetryPolicy.recordFailure(on: offline, error: "offline", transient: true, now: now)
+        RetryPolicy.recordFailure(on: overLimit, error: "Last.fm daily scrobble limit reached", transient: true, now: now,
+                                  minimumDelay: 3600)
+        RetryPolicy.recordFailure(on: playError, error: "Last.fm error 6: Invalid parameters", now: now)
+        XCTAssertEqual(overLimit.retryAfter, now + 3600)
+        XCTAssertNil(offline.retryAfter)
+
+        let soon = now + 10
+        XCTAssertTrue(RetryPolicy.isDue(offline, now: soon, retryingWaits: true))
+        XCTAssertFalse(RetryPolicy.isDue(overLimit, now: soon, retryingWaits: true), "the server asked to wait")
+        XCTAssertFalse(RetryPolicy.isDue(playError, now: soon, retryingWaits: true), "a counted try keeps its wait")
+
+        _ = await queue.flush(now: soon, retryingWaits: true)
+        XCTAssertEqual(lastfm.requests.map(\.scrobbledTracks), [["Track 1"]])
+    }
+
+    // A flush asked for while one runs, with retrying waits, makes the
+    // follow-up flush retry them.
+    func testRetryingWaitsJoinsARunningFlush() async throws {
+        let lb = GatedTransport(StubTransport(.json(#"{"code":503}"#, status: 503), Self.lbOK))
+        let queue = queue(lastfm: StubTransport(), listenbrainz: lb, sessionKey: LockedBox(nil))
+        let records = try store(2)
+        RetryPolicy.recordFailure(on: records[1], error: "offline", transient: true, now: now)
+
+        // The running flush's request fails, so it sends nothing else.
+        let first = Task { await queue.flush(now: now) }
+        await lb.waitUntilHeld()
+        let second = Task { await queue.flush(now: now, retryingWaits: true) }
+        await Task.yield()
+        lb.release()
+        _ = await first.value
+        let report = await second.value
+        XCTAssertEqual(report.listenbrainzSent, 2, "the follow-up flush retried both waits")
+        XCTAssertTrue(records.allSatisfy(\.listenbrainzSent))
+    }
+
     // Last.fm's daily limit isn't the play's fault: plays over it wait an
     // hour without using up tries, and aren't resent at every flush.
     func testDailyLimitWaitsWithoutCountingOrRepeating() async throws {
@@ -370,6 +446,7 @@ final class QueueReliabilityTests: XCTestCase {
         container.mainContext.insert(later)
         _ = await queue.flush(now: now + 900)
         XCTAssertTrue((first + [next, later]).allSatisfy(\.lastfmSent), "once Last.fm takes plays again, all go")
+        XCTAssertTrue(first.allSatisfy { $0.retryAfter == nil })
     }
 
     func testIgnoredReasons() {

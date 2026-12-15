@@ -85,6 +85,8 @@ public final class ScrobbleQueue {
     /// A flush was asked for while one ran; it runs again when that ends, so
     /// a new login or key isn't left waiting for the next trigger.
     @ObservationIgnored private var flushAgain = false
+    /// That flush asked to retry waits.
+    @ObservationIgnored private var retryWaitsAgain = false
     /// Played times that arrived before their play was stored, by dedup key.
     @ObservationIgnored private var earlyPlayedTimes: [String: Int] = [:]
 
@@ -270,19 +272,26 @@ public final class ScrobbleQueue {
     /// waits for the next flush and the new login, and an error about the
     /// old login is ignored.
     ///
+    /// With `retryingWaits` (Sync Now, pull to refresh, the Sync intent),
+    /// plays waiting only on transient errors are sent now instead of when
+    /// their backoff ends: right after the connection is back, nothing may
+    /// be due yet. Waits the server asked for (Retry-After, Last.fm's daily
+    /// limit) and waits after a counted try are kept.
+    ///
     /// Asked for while a flush runs, it waits for that flush, which then runs
     /// once more so a new login or key isn't left waiting, and returns the
     /// report of both. Cancelling any caller (an iOS background task running
     /// out of time) stops the flush for all of them: what was sent stays
     /// sent, and the rest waits for the next flush.
     @discardableResult
-    public func flush(now: Date = Date()) async -> FlushReport {
+    public func flush(now: Date = Date(), retryingWaits: Bool = false) async -> FlushReport {
         let task: Task<FlushReport, Never>
         if let running {
             flushAgain = true
+            if retryingWaits { retryWaitsAgain = true }
             task = running
         } else {
-            task = Task { await self.flushUntilSettled(now: now) }
+            task = Task { await self.flushUntilSettled(now: now, retryingWaits: retryingWaits) }
             running = task
         }
         return await withTaskCancellationHandler {
@@ -292,16 +301,19 @@ public final class ScrobbleQueue {
         }
     }
 
-    private func flushUntilSettled(now: Date) async -> FlushReport {
+    private func flushUntilSettled(now: Date, retryingWaits: Bool) async -> FlushReport {
         defer {
             running = nil
             flushAgain = false
+            retryWaitsAgain = false
         }
         let started = Date()
-        var report = await flushOnce(now: now)
+        var report = await flushOnce(now: now, retryingWaits: retryingWaits)
         while flushAgain, !Task.isCancelled {
             flushAgain = false
-            let more = await flushOnce(now: now.addingTimeInterval(Date().timeIntervalSince(started)))
+            let retrying = retryWaitsAgain
+            retryWaitsAgain = false
+            let more = await flushOnce(now: now.addingTimeInterval(Date().timeIntervalSince(started)), retryingWaits: retrying)
             report.lastfmSent += more.lastfmSent
             report.listenbrainzSent += more.listenbrainzSent
             report.failed += more.failed
@@ -309,7 +321,7 @@ public final class ScrobbleQueue {
         return report
     }
 
-    private func flushOnce(now: Date) async -> FlushReport {
+    private func flushOnce(now: Date, retryingWaits: Bool) async -> FlushReport {
         var report = FlushReport()
         guard !Task.isCancelled else { return report }
         let credentials = credentials()
@@ -328,8 +340,8 @@ public final class ScrobbleQueue {
         /// request in this flush, so the queue empties as soon as the
         /// connection is back, not as each wait runs out.
         func dueAndWaiting(_ records: [ScrobbleRecord]) -> (due: [ScrobbleRecord], waiting: [ScrobbleRecord]) {
-            (records.filter { RetryPolicy.isDue($0, now: now) },
-             records.filter { !RetryPolicy.isDue($0, now: now) && RetryPolicy.waitsOnlyOnTransientErrors($0) })
+            let isDue = { RetryPolicy.isDue($0, now: now, retryingWaits: retryingWaits) }
+            return (records.filter(isDue), records.filter { !isDue($0) && RetryPolicy.waitsOnlyOnTransientErrors($0) })
         }
 
         var failures: [ObjectIdentifier: Failure] = [:]
@@ -738,6 +750,7 @@ public final class ScrobbleQueue {
         record.attempts = 0
         record.transientFailures = 0
         record.nextAttemptAt = nil
+        record.retryAfter = nil
         record.lastError = record.listenbrainzRefusal ?? record.lastfmIgnoredReason
     }
 
@@ -867,6 +880,7 @@ public final class ScrobbleQueue {
         record.transientFailures = 0
         record.permanentlyFailed = false
         record.nextAttemptAt = nil
+        record.retryAfter = nil
         record.lastError = nil
         record.listenbrainzRefusal = nil
         record.lastfmIgnored = nil

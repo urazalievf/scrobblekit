@@ -28,9 +28,6 @@ public enum RetryPolicy {
         transientSchedule[min(max(failure, 1), transientSchedule.count) - 1]
     }
 
-    /// Stores the error and sets the next attempt time. A failure counts as
-    /// an attempt unless it's `transient`. `minimumDelay` (a server's
-    /// Retry-After) lengthens the wait but never shortens it.
     /// True once the record has waited the longest transient wait: a
     /// server error on its batch is then looked into (`isServerError`).
     public static func reachedTransientCap(_ record: ScrobbleRecord) -> Bool {
@@ -44,11 +41,16 @@ public enum RetryPolicy {
         record.attempts == 0 && record.transientFailures > 0
     }
 
+    /// Stores the error and sets the next attempt time. A failure counts as
+    /// an attempt unless it's `transient`. `minimumDelay` (a server's
+    /// Retry-After, Last.fm's daily limit) lengthens the wait but never
+    /// shortens it, and is kept in `retryAfter`.
     public static func recordFailure(
         on record: ScrobbleRecord, error: String, transient: Bool = false, now: Date = Date(),
         minimumDelay: TimeInterval? = nil
     ) {
         record.lastError = error
+        record.retryAfter = minimumDelay.flatMap { $0 > 0 ? now.addingTimeInterval($0) : nil }
         if transient {
             record.transientFailures += 1
             let wait = max(delay(afterTransientFailure: record.transientFailures), minimumDelay ?? 0)
@@ -112,9 +114,13 @@ public enum RetryPolicy {
     /// True when the record still has a service to send to, hasn't given up,
     /// and its wait (if any) is over. A listen ListenBrainz refused, or a
     /// play Last.fm ignored, is no longer owed to that service.
-    public static func isDue(_ record: ScrobbleRecord, now: Date = Date()) -> Bool {
+    ///
+    /// With `retryingWaits` (Sync Now), a wait that comes only from
+    /// transient errors is over too, unless the server asked for it
+    /// (`retryAfter`). A wait after a counted try is kept.
+    public static func isDue(_ record: ScrobbleRecord, now: Date = Date(), retryingWaits: Bool = false) -> Bool {
         guard !record.permanentlyFailed, record.owesLastFM || record.owesListenBrainz else { return false }
-        guard let next = record.nextAttemptAt else { return true }
-        return next <= now
+        guard let next = record.nextAttemptAt, next > now else { return true }
+        return retryingWaits && waitsOnlyOnTransientErrors(record) && (record.retryAfter.map { $0 <= now } ?? true)
     }
 }
