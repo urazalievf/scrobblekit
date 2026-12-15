@@ -320,6 +320,32 @@ final class CaptureReliabilityTests: XCTestCase {
         }
     }
 
+    // A play that counted, scrubbed back to 100 and then to the start just
+    // before the clock reached its length: once the clock gets there, the
+    // play restarts, once. It used to restart again at every tick until the
+    // playhead passed 30 seconds, each time announcing it anew.
+    func testScrubbedBackToTheStartLateRestartsOnce() {
+        var tracker = PlaybackTracker()
+        var events = tracker.handle(track: words, state: .playing, position: 0, at: now)
+        for second in stride(from: 5.0, through: 160, by: 5) {
+            events += tracker.tick(position: second, at: now + second)
+        }
+        for second in stride(from: 165.0, through: 190, by: 5) {
+            events += tracker.tick(position: second - 60, at: now + second)
+        }
+        events += tracker.tick(position: 2, at: now + 195)
+        XCTAssertEqual(scrobbles(events).map(\.listenedAt), [now])
+        XCTAssertEqual(nowPlaying(events).count, 1)
+
+        var later: [PlaybackTracker.Event] = []
+        for second in stride(from: 200.0, through: 290, by: 5) {
+            later += tracker.tick(position: second - 193, at: now + second)
+        }
+        XCTAssertEqual(finished(later).map(\.listenedAt), [now], "the first play ends once")
+        XCTAssertEqual(nowPlaying(later).map(\.listenedAt), [now + 193], "the restart is announced once")
+        XCTAssertTrue(scrobbles(later).isEmpty, "the new play hasn't counted yet")
+    }
+
     // Repeat One, but back 10 seconds later: too soon for another loop.
     func testRepeatOneShortAbsenceIsTheSamePlay() {
         var tracker = PlaybackTracker()

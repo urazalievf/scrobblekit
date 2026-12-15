@@ -252,6 +252,11 @@ public struct PlaybackTracker: Sendable {
         guard looped else { return nil }
 
         var events = finish(at: now)
+        // A new play, never the one that just ended picked up again: that
+        // one's playhead may be behind `position` (scrubbed back before the
+        // clock reached the length), and carrying it over would restart it
+        // again at every report until the playhead passed `restartWindow`.
+        lastEnded = nil
         begin(track, playing: true, position: position, at: now)
         events += announceIfNeeded()
         return events
