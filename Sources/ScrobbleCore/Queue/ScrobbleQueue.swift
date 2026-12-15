@@ -196,9 +196,9 @@ public final class ScrobbleQueue {
     public func recordPlayedTime(_ scrobble: Scrobble) {
         guard let played = scrobble.playedSec else { return }
         let key = Dedup.key(artist: scrobble.artist, track: scrobble.track, listenedAt: scrobble.listenedAt)
-        var descriptor = FetchDescriptor<ScrobbleRecord>(predicate: #Predicate { $0.dedupKey == key })
-        descriptor.fetchLimit = 1
-        guard let record = (try? context.fetch(descriptor))?.first else {
+        let descriptor = FetchDescriptor<ScrobbleRecord>(predicate: #Predicate { $0.dedupKey == key })
+        // Repeat One can leave two plays of a short track in one minute.
+        guard let record = Dedup.closest(to: scrobble.listenedAt, in: (try? context.fetch(descriptor)) ?? []) else {
             earlyPlayedTimes[key] = played
             return
         }
@@ -635,9 +635,11 @@ public final class ScrobbleQueue {
         }.count
     }
 
-    /// Plays given up on, and plays ListenBrainz refused.
+    /// Plays given up on. A play ListenBrainz refused or Last.fm ignored
+    /// shows why on the play itself; it isn't counted here, since Retry All
+    /// can't change it.
     public func failedCount() -> Int {
-        let failed = #Predicate<ScrobbleRecord> { $0.permanentlyFailed == true || $0.listenbrainzRefusal != nil }
+        let failed = #Predicate<ScrobbleRecord> { $0.permanentlyFailed == true }
         return (try? context.fetchCount(FetchDescriptor(predicate: failed))) ?? 0
     }
 

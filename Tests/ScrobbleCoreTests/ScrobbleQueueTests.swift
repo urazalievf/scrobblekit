@@ -592,7 +592,7 @@ final class ScrobbleQueueTests: XCTestCase {
         XCTAssertFalse(records[2].permanentlyFailed, "Last.fm can still take it")
         XCTAssertEqual(report.listenbrainzSent, 3)
         XCTAssertEqual(report.failed, 1)
-        XCTAssertEqual(queue.failedCount(), 1)
+        XCTAssertEqual(queue.failedCount(), 0, "the refusal shows on the play, not as a failed count")
         XCTAssertEqual(queue.status.listenbrainz, .ok)
 
         _ = await queue.flush(now: now + 3600)

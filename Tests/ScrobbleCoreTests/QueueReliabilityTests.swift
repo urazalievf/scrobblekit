@@ -412,6 +412,82 @@ final class QueueReliabilityTests: XCTestCase {
         }
         XCTAssertEqual(try container.mainContext.fetchCount(FetchDescriptor<ScrobbleRecord>()), 0)
     }
+
+    // MARK: Q5: the failed headline, and short Repeat One plays
+
+    // One play ListenBrainz refused kept "1 scrobble failed" in red for good,
+    // and Retry All (which retries given-up plays) couldn't clear it. The
+    // refusal shows on the play instead.
+    func testRefusedPlayNotCountedAsFailed() async throws {
+        let refused = StubTransport.Response.json(#"{"code":400,"error":"Value for track_name is too long."}"#, status: 400)
+        let queue = queue(lastfm: StubTransport(Self.lastfmAnswer(1)), listenbrainz: StubTransport(refused))
+        let records = try store(2)
+        records[0].permanentlyFailed = true
+
+        _ = await queue.flush(now: now)
+        XCTAssertNotNil(records[1].listenbrainzRefusal)
+        XCTAssertTrue(records[1].lastfmSent)
+        XCTAssertEqual(queue.failedCount(), 1, "only the play given up on")
+    }
+
+    /// 12:00:00 in some minute: `now` is a whole minute.
+    private var minuteStart: Date { now }
+
+    private func live(at seconds: TimeInterval, duration: Int? = 45) -> Scrobble {
+        Scrobble(artist: "Artist", track: "Short", durationSec: duration, listenedAt: minuteStart + seconds)
+    }
+
+    private func storedCount() throws -> Int {
+        try container.mainContext.fetchCount(FetchDescriptor<ScrobbleRecord>())
+    }
+
+    // Repeat One on a 30-59 s track plays it twice in one minute; the two
+    // plays used to merge into one.
+    func testTwoLivePlaysOfShortTrackInSameMinuteBothKept() async throws {
+        let queue = queue(lastfm: StubTransport(), listenbrainz: StubTransport())
+        XCTAssertEqual(Int(minuteStart.timeIntervalSince1970) % 60, 0)
+
+        try await queue.enqueue(live(at: 5), source: .mac, now: now)
+        try await queue.enqueue(live(at: 50), source: .mac, now: now)
+        XCTAssertEqual(try storedCount(), 2, "two plays, 45 s apart")
+
+        // The same play reported again, a few seconds off, is still one play.
+        try await queue.enqueue(live(at: 8), source: .mac, now: now)
+        XCTAssertEqual(try storedCount(), 2)
+        // A replay starts a bit under the stored length after the first: the
+        // length is rounded to whole seconds.
+        try await queue.enqueue(live(at: 0.4, duration: 30).renamed("Thirty"), source: .foreground, now: now)
+        try await queue.enqueue(live(at: 29.9, duration: 30).renamed("Thirty"), source: .foreground, now: now)
+        XCTAssertEqual(try storedCount(), 4)
+    }
+
+    func testPollAndLivePlayInSameMinuteStillMerge() async throws {
+        let queue = queue(lastfm: StubTransport(), listenbrainz: StubTransport())
+        let first = try await queue.enqueue(live(at: 5), source: .mac, now: now)
+        let found = try await queue.enqueue(live(at: 50), source: .poll, now: now)
+        XCTAssertTrue(found === first, "Recently Played found the play already captured")
+        XCTAssertEqual(try storedCount(), 1)
+
+        // Unknown length: live plays under 30 s apart are one play.
+        try await queue.enqueue(live(at: 0, duration: nil).renamed("Unknown"), source: .mac, now: now)
+        try await queue.enqueue(live(at: 20, duration: nil).renamed("Unknown"), source: .mac, now: now)
+        try await queue.enqueue(live(at: 55, duration: nil).renamed("Unknown"), source: .mac, now: now)
+        XCTAssertEqual(try storedCount(), 3)
+    }
+
+    // With two plays of one track in a minute, a played time goes to the
+    // play it belongs to.
+    func testPlayedTimeGoesToTheRightRepeat() async throws {
+        let queue = queue(lastfm: StubTransport(), listenbrainz: StubTransport())
+        let first = try await queue.enqueue(live(at: 5), source: .mac, now: now)
+        let second = try await queue.enqueue(live(at: 50), source: .mac, now: now)
+
+        var ended = live(at: 50)
+        ended.playedSec = 44
+        queue.recordPlayedTime(ended)
+        XCTAssertNil(first.playedSec)
+        XCTAssertEqual(second.playedSec, 44)
+    }
 }
 
 // MARK: - Helpers
@@ -449,6 +525,14 @@ private final class ClosureTransport: HTTPTransport, @unchecked Sendable {
             url: request.url!, statusCode: response.status, httpVersion: "HTTP/1.1", headerFields: response.headers
         )!
         return (response.body, http)
+    }
+}
+
+private extension Scrobble {
+    func renamed(_ track: String) -> Scrobble {
+        var copy = self
+        copy.track = track
+        return copy
     }
 }
 

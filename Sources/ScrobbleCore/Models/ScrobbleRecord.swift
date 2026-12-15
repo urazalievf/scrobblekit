@@ -29,7 +29,8 @@ public final class ScrobbleRecord {
     @Attribute(.unique) public var id: UUID
     /// `Dedup.key` of artist, track and listen minute. Not unique on purpose:
     /// a unique attribute would make SwiftData overwrite the existing row
-    /// instead of letting `Dedup` merge into it.
+    /// instead of letting `Dedup` merge into it, and two Repeat One plays of
+    /// a short track can share it.
     public private(set) var dedupKey: String
     public var artist: String
     public var track: String
