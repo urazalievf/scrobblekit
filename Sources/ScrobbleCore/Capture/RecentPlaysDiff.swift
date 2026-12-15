@@ -32,8 +32,8 @@ public struct DetectedPlay: Sendable, Equatable {
     public var source: ScrobbleSource
     /// The Recently Played entry it came from.
     var itemID: String?
-    /// When a play that may still be going on ends at the latest; nil when
-    /// it's over (a newer play is listed above an undated one).
+    /// When the play ended, or ends if it may still be going on, at the
+    /// latest.
     var latestEnd: Date?
 
     /// Whether the device playing it may not have sent it anywhere yet: it
@@ -94,6 +94,10 @@ public enum RecentPlaysDiff {
         let earliestNew = previousCheck?.addingTimeInterval(-OtherDeviceFilter.appleListingLag)
         var plays: [DetectedPlay] = []
         var cursor = now
+        // When the play listed above the current item started, at the
+        // latest: the current item's play had ended by then. Nil above the
+        // first item, which may still be playing.
+        var newerStart: Date?
         for (index, item) in items.enumerated() {
             var date = item.lastPlayedDate
             if lastSeen[item.id] == nil, let earliestNew, let stale = date, stale < earliestNew {
@@ -111,15 +115,23 @@ public enum RecentPlaysDiff {
                                               latestEnd: date.addingTimeInterval(length)))
                 }
                 cursor = min(cursor, date)
+                newerStart = min(newerStart ?? date, date)
             } else if lastSeen[item.id] == nil {
                 let start = estimated[item.id].map(Date.init(timeIntervalSince1970:)) ?? cursor.addingTimeInterval(-length)
                 // Listed first, it may still be playing. It started by the
                 // time a check first found it (`start + length`, as that
                 // check estimated) at the latest.
-                let latestEnd = index == 0 ? start.addingTimeInterval(2 * length) : nil
+                let latestStart = index == 0 ? start.addingTimeInterval(length) : newerStart ?? now
                 plays.append(DetectedPlay(scrobble: scrobble(item, at: start), source: .inferred, itemID: item.id,
-                                          latestEnd: latestEnd))
+                                          latestEnd: index == 0 ? latestStart.addingTimeInterval(length) : latestStart))
                 cursor = min(cursor, start)
+                newerStart = min(newerStart ?? latestStart, latestStart)
+            } else {
+                // Seen before, undated this time: it started by the date it
+                // had, or by the previous check, which listed it. (A replay
+                // since can't be seen.)
+                let seen = lastSeen[item.id].flatMap { $0 > 0 ? Date(timeIntervalSince1970: $0) : nil } ?? previousCheck ?? now
+                newerStart = min(newerStart ?? seen, seen)
             }
         }
         return Result(plays: plays, lastSeen: updated)

@@ -79,6 +79,10 @@ public struct PlaybackTracker: Sendable {
     /// length is the track playing again: Music's length can be rounded up,
     /// so its Repeat One notice may come before the clock reaches it.
     static let repeatNoticeTolerance: TimeInterval = 10
+    /// With Repeat One on, a play ended (`endCurrent`) while playing has
+    /// looped once its remaining length, less this, has passed: the
+    /// position it was left at can be a tick (5 seconds) old.
+    static let repeatAwayTolerance: TimeInterval = 10
 
     /// What `begin` needs to pick up a play that ended (`endCurrent`) and
     /// turns out to be still going.
@@ -90,6 +94,8 @@ public struct PlaybackTracker: Sendable {
         /// The last position reported before it ended.
         var playhead: TimeInterval?
         var scrobbled: Bool
+        var endedAt: Date
+        var wasPlaying: Bool
     }
 
     private var current: PlayingTrack?
@@ -114,6 +120,18 @@ public struct PlaybackTracker: Sendable {
     /// Whether the current play has scrobbled. One picked up again (see
     /// `begin`) may have done so before this report.
     public var hasScrobbled: Bool { current != nil && scrobbled }
+    /// The player's Repeat One setting, for telling a play picked up again
+    /// (see `begin`) from a later loop of it.
+    public var repeatsOne = false
+
+    /// The current play, if it has been seen playing and hasn't counted yet
+    /// but still could. A Recently Played check that lists it holds it
+    /// back (`RecentPlaysSync.run(playingHere:)`): if the app then stops
+    /// following it (`.abandoned`), a later check stores it.
+    public var playInProgress: Scrobble? {
+        guard let track = current, announced, !scrobbled, Self.canCount(track) else { return nil }
+        return scrobble(for: track)
+    }
 
     /// Feed every player notification. `track` nil means nothing is loaded.
     public mutating func handle(
@@ -182,15 +200,17 @@ public struct PlaybackTracker: Sendable {
 
     /// Ends the current play as if the player had stopped: a play that has
     /// qualified by now is scrobbled, and one that scrobbled gets its
-    /// `.finished`. One that was seen playing and could still count gets
-    /// `.abandoned`. For when the app stops hearing about the player (iOS
-    /// suspends it): what plays meanwhile is Recently Played's job. The next
-    /// report starts a new play, unless it's this one, still going or
-    /// resumed (see `begin`), which carries on.
+    /// `.finished`. One that is playing and could still count gets
+    /// `.abandoned`; one paused here isn't playing on, so there's nothing to
+    /// catch. For when the app stops hearing about the player (iOS suspends
+    /// it): what plays meanwhile is Recently Played's job. The next report
+    /// starts a new play, unless it's this one, still going or resumed (see
+    /// `begin`), which carries on.
     public mutating func endCurrent(at now: Date) -> [Event] {
         guard let track = current else { return [] }
+        let wasPlaying = playingSince != nil
         var events = finish(at: now)
-        if announced, !scrobbled, Self.canCount(track) {
+        if wasPlaying, announced, !scrobbled, Self.canCount(track) {
             events.append(.abandoned(scrobble(for: track)))
         }
         return events
@@ -236,7 +256,8 @@ public struct PlaybackTracker: Sendable {
     /// back from the background, whether the song played on or sat paused
     /// meanwhile. It keeps its start time, its played time and whether it
     /// has counted, so it isn't scrobbled a second time. A playhead further
-    /// back is the song playing again.
+    /// back is the song playing again, and so is any playhead once Repeat One
+    /// has had time to loop it (`hasLooped`).
     private mutating func begin(_ track: PlayingTrack, playing: Bool, position: TimeInterval? = nil, at now: Date) {
         current = track
         startedAt = now.addingTimeInterval(-Self.offset(position ?? 0, in: track))
@@ -244,7 +265,7 @@ public struct PlaybackTracker: Sendable {
         positionBase = 0
         scrobbled = false
         if let position, let ended = lastEnded, Self.isSameTrack(ended.track, track),
-           let left = ended.playhead, position >= left {
+           let left = ended.playhead, position >= left, !hasLooped(ended, playhead: left, at: now) {
             startedAt = ended.startedAt
             accumulated = ended.accumulated
             positionBase = ended.positionBase
@@ -257,6 +278,13 @@ public struct PlaybackTracker: Sendable {
         announced = false
     }
 
+    /// Whether a play that ended while playing with Repeat One on has had
+    /// time to reach its end since: the song now playing is a later loop.
+    private func hasLooped(_ ended: EndedPlay, playhead left: TimeInterval, at now: Date) -> Bool {
+        guard repeatsOne, ended.wasPlaying, let duration = ended.track.durationSec, duration > 0 else { return false }
+        return now.timeIntervalSince(ended.endedAt) >= Double(duration) - left - Self.repeatAwayTolerance
+    }
+
     private mutating func pause(at now: Date) {
         accumulated = wallClock(at: now)
         playingSince = nil
@@ -264,6 +292,7 @@ public struct PlaybackTracker: Sendable {
 
     private mutating func finish(at now: Date) -> [Event] {
         guard let track = current else { return [] }
+        let wasPlaying = playingSince != nil
         pause(at: now)
         var events = evaluate(at: now)
         if scrobbled {
@@ -273,7 +302,7 @@ public struct PlaybackTracker: Sendable {
         }
         lastEnded = EndedPlay(
             track: track, startedAt: startedAt, accumulated: accumulated, positionBase: positionBase,
-            playhead: playhead, scrobbled: scrobbled
+            playhead: playhead, scrobbled: scrobbled, endedAt: now, wasPlaying: wasPlaying
         )
         current = nil
         return events

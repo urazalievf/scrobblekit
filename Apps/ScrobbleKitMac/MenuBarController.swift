@@ -258,7 +258,7 @@ final class MenuBarController {
             }
             musicAuthorized = MusicAuthorization.currentStatus == .authorized
             guard musicAuthorized else {
-                otherDevicesError = "ScrobbleKit isn't allowed to read Apple Music. Allow it in System Settings → Privacy & Security → Media & Apple Music, then turn this on again."
+                otherDevicesError = "Allow ScrobbleKit in Privacy & Security → Media & Apple Music, then turn this on."
                 return
             }
             poller.reset()
@@ -293,7 +293,7 @@ final class MenuBarController {
         guard catchOtherDevices, !isPreview else { return true }
         musicAuthorized = MusicAuthorization.currentStatus == .authorized
         guard musicAuthorized else {
-            otherDevicesError = "ScrobbleKit lost access to Apple Music. Allow it in System Settings → Privacy & Security → Media & Apple Music."
+            otherDevicesError = "Allow ScrobbleKit in System Settings → Privacy & Security → Media & Apple Music."
             return false
         }
         do {
@@ -306,6 +306,11 @@ final class MenuBarController {
             )
             // Turned off while Recently Played answered: leave it at that.
             guard catchOtherDevices, !Task.isCancelled else { return true }
+            // Nothing was stored; the next check finds the plays again.
+            if outcome.listenbrainzFailed {
+                otherDevicesError = "Couldn't reach ListenBrainz. Trying again in 3 minutes."
+                return false
+            }
             lastOtherDevicesCheck = Date()
             otherDevicesError = nil
             refreshCaptureReport()
@@ -317,7 +322,7 @@ final class MenuBarController {
         } catch {
             // Turning the check off cancels it; that's not a failure.
             guard catchOtherDevices, !Task.isCancelled, !(error is CancellationError) else { return true }
-            otherDevicesError = "Apple Music's Recently Played didn't answer: \(error.localizedDescription)"
+            otherDevicesError = "Couldn't reach Apple Music. Trying again in 3 minutes."
             Log.capture.error("Other-devices check failed: \(error.localizedDescription, privacy: .public)")
             return false
         }

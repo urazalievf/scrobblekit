@@ -90,8 +90,8 @@ final class MusicWatcher {
     /// Only when a play was followed at sleep: otherwise Music's next
     /// notice says all there is to know.
     private func readAfterWake() {
-        guard tracker.currentTrack != nil else { return }
-        read(afterWake: true)
+        guard let followed = tracker.currentTrack else { return }
+        read(afterWakeFollowing: followed)
     }
 
     private func pauseForSleep() {
@@ -138,9 +138,7 @@ final class MusicWatcher {
             id: id, artist: artist, title: title,
             album: (info["Album"] as? String).flatMap { $0.isEmpty ? nil : $0 },
             albumArtist: (info["Album Artist"] as? String).flatMap { $0.isEmpty ? nil : $0 },
-            // Rounded down: a length rounded up would put Repeat One's
-            // notice before the end of the track.
-            durationSec: totalMs > 0 ? Int(totalMs / 1000) : nil
+            durationSec: totalMs > 0 ? Int((totalMs / 1000).rounded()) : nil
         )
         return (track, state)
     }
@@ -172,18 +170,20 @@ final class MusicWatcher {
     /// Runs at launch, and again when Automation access was off and may
     /// have been turned on since. Does nothing while a track is followed.
     func readCurrentTrack() {
-        read(afterWake: false)
+        read(afterWakeFollowing: nil)
     }
 
-    private func read(afterWake: Bool) {
+    /// - Parameter followed: after wake, the track followed when the read
+    ///   began; nil for the launch-time read.
+    private func read(afterWakeFollowing followed: PlayingTrack?) {
         guard Self.isMusicRunning else { return }
         Task.detached(priority: .utility) {
             let (snapshot, errorNumber) = Self.currentTrackViaAppleScript()
-            await MainActor.run { self.applyRead(snapshot, errorNumber: errorNumber, afterWake: afterWake) }
+            await MainActor.run { self.applyRead(snapshot, errorNumber: errorNumber, afterWakeFollowing: followed) }
         }
     }
 
-    private func applyRead(_ snapshot: Snapshot?, errorNumber: Int?, afterWake: Bool) {
+    private func applyRead(_ snapshot: Snapshot?, errorNumber: Int?, afterWakeFollowing followed: PlayingTrack?) {
         if let errorNumber {
             Log.capture.error("Couldn't read Music's current track (AppleScript error \(errorNumber, privacy: .public))")
             // Without Automation access the track playing at launch goes
@@ -192,8 +192,8 @@ final class MusicWatcher {
             return
         }
         onAutomationAllowed(true)
-        if afterWake {
-            applyAfterWake(snapshot)
+        if let followed {
+            applyAfterWake(snapshot, followed: followed)
         } else if let snapshot {
             applySnapshot(snapshot)
         }
@@ -214,7 +214,7 @@ final class MusicWatcher {
             artist: snapshot.artist, title: snapshot.title,
             album: snapshot.album.isEmpty ? nil : snapshot.album,
             albumArtist: snapshot.albumArtist.isEmpty ? nil : snapshot.albumArtist,
-            durationSec: snapshot.duration > 0 ? Int(snapshot.duration) : nil
+            durationSec: snapshot.duration > 0 ? Int(snapshot.duration.rounded()) : nil
         )
     }
 
@@ -236,9 +236,10 @@ final class MusicWatcher {
     /// the sleep (playing or paused, as Music says). A different track, or
     /// Music stopped, ends that play; a different track then starts as at
     /// launch. Nothing changes if a notice since wake has said what Music
-    /// is doing (the track is playing again).
-    private func applyAfterWake(_ snapshot: Snapshot?) {
-        guard !tracker.isPlaying else { return }
+    /// is doing (the track is playing again, or another track or none is
+    /// followed now): the read may have run before that notice.
+    private func applyAfterWake(_ snapshot: Snapshot?, followed: PlayingTrack) {
+        guard !tracker.isPlaying, tracker.currentTrack == followed else { return }
         if let snapshot, let current = tracker.currentTrack {
             let track = Self.track(from: snapshot)
             if track.id == current.id && track.artist == current.artist && track.title == current.title {

@@ -219,7 +219,7 @@ final class AppModel {
             if nowPlaying?.title == scrobble.track { nowPlayingScrobbled = true }
             // Left before it counted, then picked up again: a background
             // check may have stored it meanwhile.
-            guard !seenLive.wasStoredWhileAway(scrobble, queue: queue) else { return }
+            guard !seenLive.wasStoredWhileAway(scrobble, context: container.mainContext) else { return }
             finishInBackground("Save a scrobble", Task {
                 do {
                     try await queue.enqueue(scrobble, source: .foreground)
@@ -310,11 +310,13 @@ final class AppModel {
         do {
             // Plays another device already scrobbled show up in the user's
             // ListenBrainz history; with "Ignore other devices" on, skip those.
-            // Plays seen live here, or deleted, are skipped too.
+            // Plays seen live here, or deleted, are skipped too. The play
+            // still being followed waits until it counts or the app leaves it.
             seenLive.trim()
             _ = try await recentSync.run(
                 listenbrainzUser: listenbrainzUser, checkListenBrainz: ignoreOtherDevices,
-                skipping: seenLive.plays + queue.recentlyDeleted(), resolvingMBIDs: resolvingMBIDs
+                skipping: seenLive.plays + queue.recentlyDeleted(), playingHere: monitor.playInProgress,
+                resolvingMBIDs: resolvingMBIDs
             )
         } catch {
             Log.capture.error("Recently Played poll failed: \(error.localizedDescription, privacy: .public)")

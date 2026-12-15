@@ -1,4 +1,5 @@
 import Foundation
+import SwiftData
 
 /// The plays a live tracker saw start in the last few hours, for Recently
 /// Played checks to skip (`RecentPlaysSync.run(skipping:)`): they're stored
@@ -13,7 +14,8 @@ public struct SeenLivePlays: Sendable {
     public static let period: TimeInterval = 6 * 60 * 60
 
     public private(set) var plays: [Scrobble] = []
-    private var abandoned: [Scrobble] = []
+    /// Plays the app stopped following before they counted, and when.
+    private var abandoned: [(play: Scrobble, at: Date)] = []
 
     public init() {}
 
@@ -23,7 +25,7 @@ public struct SeenLivePlays: Sendable {
             plays.append(play)
         case .abandoned(let play):
             plays.removeAll { Self.isSamePlay($0, play) }
-            abandoned.append(play)
+            abandoned.append((play, now))
         case .scrobble, .finished:
             break
         }
@@ -34,22 +36,29 @@ public struct SeenLivePlays: Sendable {
     public mutating func trim(now: Date = Date()) {
         let cutoff = now.addingTimeInterval(-Self.period)
         plays.removeAll { $0.listenedAt < cutoff }
-        abandoned.removeAll { $0.listenedAt < cutoff }
+        abandoned.removeAll { $0.play.listenedAt < cutoff }
     }
 
     /// Whether `play`, a live scrobble, is a play the app left before it
     /// counted and later picked up again (same start time), which a
-    /// Recently Played check stored in between. Storing it again would
-    /// double it: the check's copy has an estimated or Apple's time, not
-    /// this one.
+    /// Recently Played check stored in between: a `.poll` or `.inferred`
+    /// record of the same track, queued after the app left, from up to
+    /// `OtherDeviceFilter.window` before the play started. Storing it again
+    /// would double it: the check's copy has an estimated or Apple's time,
+    /// not this one. A record queued before the app left is another play
+    /// (another device's, listed late).
     @MainActor
-    public func wasStoredWhileAway(_ play: Scrobble, queue: ScrobbleQueue, now: Date = Date()) -> Bool {
-        guard abandoned.contains(where: { Self.isSamePlay($0, play) }) else { return false }
+    public func wasStoredWhileAway(_ play: Scrobble, context: ModelContext, now: Date = Date()) -> Bool {
+        guard let left = abandoned.filter({ Self.isSamePlay($0.play, play) }).map(\.at).min() else { return false }
+        let since = play.listenedAt.addingTimeInterval(-OtherDeviceFilter.window)
+        let descriptor = FetchDescriptor<ScrobbleRecord>(
+            predicate: #Predicate { $0.listenedAt >= since && $0.listenedAt <= now && $0.createdAt >= left }
+        )
         let artist = MusicBrainzClient.normalize(play.artist)
         let track = MusicBrainzClient.normalize(play.track)
-        let since = play.listenedAt.addingTimeInterval(-OtherDeviceFilter.window)
-        return queue.scrobbles(from: since, to: now, sources: [.poll, .inferred]).contains {
-            MusicBrainzClient.normalize($0.artist) == artist && MusicBrainzClient.normalize($0.track) == track
+        return ((try? context.fetch(descriptor)) ?? []).contains {
+            ($0.source == .poll || $0.source == .inferred)
+                && MusicBrainzClient.normalize($0.artist) == artist && MusicBrainzClient.normalize($0.track) == track
         }
     }
 
