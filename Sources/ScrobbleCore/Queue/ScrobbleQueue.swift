@@ -865,6 +865,20 @@ public final class ScrobbleQueue {
         }.count
     }
 
+    /// Plays saved here that some service hasn't had yet and may still
+    /// take: not given up on, and not ignored by Last.fm or refused by
+    /// ListenBrainz there. Unlike `pendingCount`, which only counts what a
+    /// connected account is owed, this includes plays waiting for an
+    /// account to be connected.
+    public func unsentCount() -> Int {
+        let unsent = #Predicate<ScrobbleRecord> {
+            $0.permanentlyFailed == false
+                && (($0.lastfmSent == false && $0.lastfmIgnored == nil)
+                    || ($0.listenbrainzSent == false && $0.listenbrainzRefusal == nil))
+        }
+        return (try? context.fetchCount(FetchDescriptor(predicate: unsent))) ?? 0
+    }
+
     /// Plays given up on. A play ListenBrainz refused or Last.fm ignored
     /// shows why on the play itself; it isn't counted here, since Retry All
     /// can't change it.

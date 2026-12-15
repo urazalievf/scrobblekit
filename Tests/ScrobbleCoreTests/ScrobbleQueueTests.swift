@@ -608,6 +608,24 @@ final class ScrobbleQueueTests: XCTestCase {
         XCTAssertEqual(queue.pendingCount(now: now + 7200), 0)
     }
 
+    // What the iPhone's Sync intent reports as still on the phone: a play
+    // Last.fm ignored, or ListenBrainz refused, isn't waiting for anything.
+    func testUnsentCountLeavesOutPlaysAServiceWontTake() async throws {
+        let queue = queue(lastfm: StubTransport(), listenbrainz: StubTransport(), sessionKey: nil, token: nil)
+        let records = try await enqueue(queue, ["Neither", "Ignored", "Refused", "Both", "Failed", "Last.fm only"])
+        records[1].lastfmIgnored = 3
+        records[1].listenbrainzSent = true
+        records[2].listenbrainzRefusal = "ListenBrainz refused this request."
+        records[2].lastfmSent = true
+        records[3].lastfmSent = true
+        records[3].listenbrainzSent = true
+        records[4].permanentlyFailed = true
+        records[5].lastfmSent = true
+        try container.mainContext.save()
+
+        XCTAssertEqual(queue.unsentCount(), 2, "Neither, and the one ListenBrainz still owes")
+    }
+
     func testRetryingARefusedListenSendsItToListenBrainzAgain() async throws {
         let lb = StubTransport(lbRefused, lbOK)
         let queue = queue(lastfm: StubTransport(lastfmAccepted(1)), listenbrainz: lb)
