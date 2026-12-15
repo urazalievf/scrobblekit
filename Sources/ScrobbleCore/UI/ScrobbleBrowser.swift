@@ -9,7 +9,7 @@ import SwiftUI
 /// Rows show send badges for `\.connectedServices`; set it on this view
 /// or above.
 public struct ScrobbleBrowser<Header: View, Actions: View>: View {
-    @State private var day = Calendar.current.startOfDay(for: Date())
+    @State private var day = BrowserDays.firstDay()
     /// Today as of the last check. It moves on at midnight, when the time
     /// zone changes and when the app comes back, taking `day` with it when
     /// today was showing.
@@ -62,6 +62,17 @@ public struct ScrobbleBrowser<Header: View, Actions: View>: View {
 
 /// The day and week arithmetic behind the browser, apart from the views.
 enum BrowserDays {
+    /// Today. In debug builds `-ScrobbleKitWeeksBack <n>` starts that many
+    /// weeks back instead, for screenshots of an earlier week.
+    static func firstDay(calendar: Calendar = .current) -> Date {
+        let today = calendar.startOfDay(for: Date())
+        #if DEBUG
+        let weeks = UserDefaults.standard.integer(forKey: "ScrobbleKitWeeksBack")
+        if weeks > 0, let day = calendar.date(byAdding: .weekOfYear, value: -weeks, to: today) { return day }
+        #endif
+        return today
+    }
+
     /// Whether `week` holds `date`. Weeks are half-open: last week's
     /// interval ends at the first moment of this one, which belongs to this
     /// week only (`DateInterval.contains` counts it in both).
@@ -152,7 +163,7 @@ private struct WeekSections<Actions: View>: View {
                     .foregroundStyle(.primary)
                 Spacer()
                 if !plays.isEmpty {
-                    Text("\(plays.count) \(plays.count == 1 ? "scrobble" : "scrobbles")")
+                    Text("\(plays.count.formatted()) \(plays.count == 1 ? "scrobble" : "scrobbles")")
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(.secondary)
                         .contentTransition(.numericText(value: Double(plays.count)))
@@ -180,29 +191,43 @@ struct WeekStrip: View {
         let most = max(1, counts.values.max() ?? 1)
 
         VStack(spacing: 12) {
-            HStack(spacing: 12) {
-                Button { move(by: -1) } label: {
-                    Image(systemName: "chevron.left")
+            // Two slots of equal width either side, so the title stays in the
+            // middle whether or not "Today" shows. "Today" keeps its place
+            // in this week too, just hidden.
+            HStack(spacing: 8) {
+                HStack(spacing: 12) {
+                    Button { move(by: -1) } label: {
+                        Image(systemName: "chevron.left")
+                    }
+                    .accessibilityLabel("Previous week")
+                    Spacer(minLength: 0)
                 }
-                .accessibilityLabel("Previous week")
-                Spacer()
+                .frame(maxWidth: .infinity)
                 VStack(spacing: 1) {
-                    Text(BrowserDays.title(of: week, today: today, calendar: calendar)).font(.headline)
+                    Text(BrowserDays.title(of: week, today: today, calendar: calendar))
+                        .font(.headline)
+                        .lineLimit(1)
                     let total = counts.values.reduce(0, +)
-                    Text("\(total) \(total == 1 ? "scrobble" : "scrobbles")")
+                    Text("\(total.formatted()) \(total == 1 ? "scrobble" : "scrobbles")")
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(.secondary)
+                        .contentTransition(.numericText(value: Double(total)))
                 }
-                Spacer()
-                if !isThisWeek {
+                .layoutPriority(1)
+                HStack(spacing: 12) {
+                    Spacer(minLength: 0)
                     Button("Today") { day = today }
                         .font(.callout.weight(.semibold))
+                        .opacity(isThisWeek ? 0 : 1)
+                        .disabled(isThisWeek)
+                        .accessibilityHidden(isThisWeek)
+                    Button { move(by: 1) } label: {
+                        Image(systemName: "chevron.right")
+                    }
+                    .disabled(isThisWeek)
+                    .accessibilityLabel("Next week")
                 }
-                Button { move(by: 1) } label: {
-                    Image(systemName: "chevron.right")
-                }
-                .disabled(isThisWeek)
-                .accessibilityLabel("Next week")
+                .frame(maxWidth: .infinity)
             }
             .buttonStyle(.borderless)
 
@@ -256,6 +281,10 @@ private struct DayCell: View {
                 Text(date.formatted(.dateTime.day()))
                     .font(.callout.weight(isSelected || isToday ? .bold : .medium).monospacedDigit())
                     .foregroundStyle(isSelected ? Color.white : isToday ? Color.accentColor : Color.primary)
+                    // Large text shrinks to fit the circle rather than turning into "…".
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.5)
+                    .padding(2)
                     .frame(width: 34, height: 34)
                     .background {
                         Circle().fill(isSelected ? Color.accentColor : Color.clear)
@@ -264,7 +293,7 @@ private struct DayCell: View {
                 Capsule()
                     .fill(plays > 0 ? Color.accentColor.opacity(0.75) : Color.secondary.opacity(0.2))
                     .frame(width: 4 + 18 * CGFloat(plays) / CGFloat(most), height: 4)
-                Text(plays > 0 ? "\(plays)" : " ")
+                Text(plays > 0 ? plays.formatted() : " ")
                     .font(.caption2.monospacedDigit())
                     .foregroundStyle(.secondary)
             }

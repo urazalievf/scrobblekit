@@ -53,7 +53,9 @@ struct MenuView: View {
                     openSettings()
                 } label: {
                     HStack(spacing: 4) {
-                        Text("Today \(today)").monospacedDigit()
+                        Text("Today \(today.formatted())")
+                            .monospacedDigit()
+                            .contentTransition(.numericText(value: Double(today)))
                         Image(systemName: "chart.bar.xaxis")
                     }
                     .font(.caption.weight(.medium))
@@ -168,7 +170,7 @@ private struct NowPlayingCard: View {
             Label(scrobbleHint(for: track), systemImage: "waveform")
                 .symbolEffect(.variableColor.iterative, isActive: true)
                 .foregroundStyle(.secondary)
-                .font(.caption)
+                .font(.caption.monospacedDigit())
         } else {
             Label("Paused", systemImage: "pause.fill")
                 .foregroundStyle(.secondary)
@@ -198,8 +200,9 @@ private struct StatusSection: View {
                 StatusDot(summary.level)
                 Text(summary.headline)
                     .font(.callout.weight(.medium))
+                    .monospacedDigit()
                     .lineLimit(2)
-                    .contentTransition(.opacity)
+                    .contentTransition(.numericText())
                 Spacer()
             }
             if nothingConnected {
@@ -220,7 +223,7 @@ private struct StatusSection: View {
                     ServicePill(kind: .lastfm, status: controller.lastfmStatus) { open(.lastfm) }
                     Spacer()
                     if controller.pendingCount > 0 {
-                        Text("\(controller.pendingCount) queued")
+                        Text("\(controller.pendingCount.formatted()) queued")
                             .font(.caption.monospacedDigit())
                             .foregroundStyle(.secondary)
                             .contentTransition(.numericText())

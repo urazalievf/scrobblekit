@@ -1,3 +1,4 @@
+import MusicKit
 import ScrobbleCore
 import SwiftData
 import SwiftUI
@@ -49,14 +50,42 @@ private struct StatusCard: View {
     /// Opens Settings: nil for the list, or one account.
     let openSettings: (ServiceKind?) -> Void
 
-    private var nothingConnected: Bool { model.lastfmUser == nil && model.listenbrainzUser == nil }
+    /// What the card shows.
+    struct Shown: Equatable {
+        var summary: StatusSummary
+        var listenbrainz: AccountStatus
+        var lastfm: AccountStatus
+        var nothingConnected: Bool
+        var lastSync: Date?
+        var isSyncing: Bool
+        var failuresLead: Bool
+        var musicAccess: MusicAuthorization.Status
+    }
+
+    private var shown: Shown {
+        #if DEBUG
+        if let demo = Shown.demo(UserDefaults.standard.string(forKey: "ScrobbleKitStatusDemo")) { return demo }
+        #endif
+        return Shown(
+            summary: model.summary, listenbrainz: model.listenbrainzStatus, lastfm: model.lastfmStatus,
+            nothingConnected: model.lastfmUser == nil && model.listenbrainzUser == nil,
+            lastSync: model.lastSync, isSyncing: model.isSyncing, failuresLead: model.failuresLead,
+            musicAccess: model.musicAccess
+        )
+    }
+
+    private var nothingConnected: Bool { shown.nothingConnected }
 
     var body: some View {
-        let summary = model.summary
+        let shown = self.shown
+        let summary = shown.summary
+        // Two fixed rows: the state and Sync, then the services and when it
+        // last synced. Nothing in them changes size as numbers and times
+        // change. At accessibility text sizes they stack, decided by the text
+        // size alone.
+        let stacks = dynamicTypeSize.isAccessibilitySize
         VStack(alignment: .leading, spacing: 12) {
-            // At accessibility sizes the button goes under the headline, which
-            // then has the card's whole width to wrap in.
-            if dynamicTypeSize.isAccessibilitySize {
+            if stacks {
                 headline(summary)
                 if !nothingConnected { syncButton }
             } else {
@@ -67,38 +96,37 @@ private struct StatusCard: View {
                 }
             }
 
-            // Side by side when they fit, otherwise one under the other.
-            ViewThatFits(in: .horizontal) {
+            if stacks {
+                VStack(alignment: .leading, spacing: 8) {
+                    chips
+                    if !nothingConnected { lastSyncText }
+                }
+            } else {
                 HStack(spacing: 8) {
                     chips
                     Spacer(minLength: 4)
-                    lastSyncText
-                }
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack(spacing: 8) { chips }
-                    lastSyncText
-                }
-                VStack(alignment: .leading, spacing: 8) {
-                    chips
-                    lastSyncText
+                    if !nothingConnected { lastSyncSlot }
                 }
             }
 
-            if let note = model.musicAccess.note {
+            if shown.musicAccess != .authorized {
                 MusicAccessButton(fillsWidth: true)
                     .font(.subheadline.weight(.semibold))
                     .buttonStyle(.borderedProminent)
                     .buttonBorderShape(.capsule)
-                Text(note)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                // Asking needs no words; once turned down, say where to allow it.
+                if shown.musicAccess != .notDetermined, let note = shown.musicAccess.note {
+                    Text(note)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
 
             if nothingConnected {
                 Group {
                     // Second to Apple Music access when both are missing.
-                    if model.musicAuthorized {
+                    if shown.musicAccess == .authorized {
                         connectButton.buttonStyle(.borderedProminent)
                     } else {
                         connectButton.buttonStyle(.bordered)
@@ -110,6 +138,7 @@ private struct StatusCard: View {
                     .foregroundStyle(.secondary)
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(14)
         .background {
             RoundedRectangle(cornerRadius: 22, style: .continuous)
@@ -120,9 +149,7 @@ private struct StatusCard: View {
                         .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
                 }
         }
-        .animation(.smooth, value: summary)
-        .animation(.smooth, value: nothingConnected)
-        .animation(.smooth, value: model.musicAccess)
+        .animation(.smooth, value: shown)
     }
 
     private func headline(_ summary: StatusSummary) -> some View {
@@ -130,66 +157,106 @@ private struct StatusCard: View {
         return HStack(alignment: .firstTextBaseline, spacing: 10) {
             // As tall as a line of the headline, so the dot stays on its
             // first line when it wraps.
-            Text(" ").font(font).hidden()
+            Text(verbatim: " ").font(font).hidden()
                 .frame(width: 9)
                 .overlay { StatusDot(summary.level) }
             Text(summary.headline)
                 .font(font)
+                .monospacedDigit()
+                .lineLimit(2)
                 .fixedSize(horizontal: false, vertical: true)
-                .contentTransition(.opacity)
+                .contentTransition(.numericText())
         }
     }
 
     /// Sync, or Retry when failed plays are the headline: they can be on any
-    /// day, so the list's swipe actions are no way to find them all.
+    /// day, so the list's swipe actions are no way to find them all. As wide
+    /// as the wider of the two whatever it shows, with the spinner in the
+    /// icon's place, so the headline beside it never re-wraps.
     private var syncButton: some View {
-        let retries = model.failuresLead
+        let retries = shown.failuresLead
+        let syncing = shown.isSyncing
         return Button {
             Task {
                 if retries { await model.retryFailed() } else { await model.sync() }
             }
         } label: {
-            HStack(spacing: 5) {
-                if model.isSyncing {
-                    ProgressView().controlSize(.mini).tint(.white)
-                } else {
-                    Image(systemName: retries ? "arrow.clockwise" : "arrow.triangle.2.circlepath")
+            ZStack {
+                syncLabel(symbol: "arrow.clockwise", title: "Retry").hidden()
+                syncLabel(symbol: "arrow.triangle.2.circlepath", title: "Sync").hidden()
+                HStack(spacing: 5) {
+                    Image(systemName: "arrow.triangle.2.circlepath")
+                        .hidden()
+                        .overlay {
+                            if syncing {
+                                ProgressView().controlSize(.mini).tint(.white)
+                            } else {
+                                Image(systemName: retries ? "arrow.clockwise" : "arrow.triangle.2.circlepath")
+                            }
+                        }
+                    Text(retries ? "Retry" : "Sync")
                 }
-                Text(retries ? "Retry" : "Sync")
             }
             .font(.caption.weight(.semibold))
         }
         .buttonStyle(.borderedProminent)
         .buttonBorderShape(.capsule)
         .controlSize(.small)
-        .disabled(model.isSyncing)
+        .disabled(syncing)
         .accessibilityHint(retries ? Text("Sends the failed scrobbles again") : Text(""))
+    }
+
+    private func syncLabel(symbol: String, title: String) -> some View {
+        HStack(spacing: 5) {
+            Image(systemName: symbol)
+            Text(title)
+        }
     }
 
     @ViewBuilder
     private var chips: some View {
-        ServiceChip(kind: .listenbrainz, status: model.listenbrainzStatus) { openSettings(.listenbrainz) }
-        ServiceChip(kind: .lastfm, status: model.lastfmStatus) { openSettings(.lastfm) }
+        ServiceChip(kind: .listenbrainz, status: shown.listenbrainz) { openSettings(.listenbrainz) }
+        ServiceChip(kind: .lastfm, status: shown.lastfm) { openSettings(.lastfm) }
     }
+
+    /// When it last synced, in a slot as wide as the longest it says, so a
+    /// longer time never pushes the services aside or onto another line.
+    private var lastSyncSlot: some View {
+        ZStack(alignment: .trailing) {
+            ForEach(Self.lastSyncTemplates, id: \.self) { Text(verbatim: $0).hidden() }
+        }
+        .accessibilityHidden(true)
+        .overlay(alignment: .trailing) {
+            lastSyncText.truncationMode(.tail)
+        }
+        .font(.caption2.monospacedDigit())
+        .fixedSize()
+    }
+
+    /// The longest last-sync texts, in the user's language.
+    private static let lastSyncTemplates: [String] = {
+        let now = Date()
+        let style = Date.RelativeFormatStyle(presentation: .named)
+        return [String(localized: "Not synced yet")]
+            + [59 * 60, 23 * 3600, 6 * 86_400].map { now.addingTimeInterval(-Double($0)).formatted(style) }
+    }()
 
     @ViewBuilder
     private var lastSyncText: some View {
-        if !nothingConnected {
-            Group {
-                if let lastSync = model.lastSync {
-                    // Formatted again every few seconds, so "2 minutes ago"
-                    // keeps up while the app stays open.
-                    TimelineView(.periodic(from: .now, by: 10)) { _ in
-                        Text(lastSync.formatted(.relative(presentation: .named)))
-                    }
-                } else {
-                    Text("Not synced yet")
+        Group {
+            if let lastSync = shown.lastSync {
+                // Formatted again every few seconds, so "2 minutes ago"
+                // keeps up while the app stays open.
+                TimelineView(.periodic(from: .now, by: 10)) { _ in
+                    Text(lastSync.formatted(.relative(presentation: .named)))
                 }
+            } else {
+                Text("Not synced yet")
             }
-            .font(.caption2)
-            .foregroundStyle(.secondary)
-            .lineLimit(1)
         }
+        .font(.caption2.monospacedDigit())
+        .foregroundStyle(.secondary)
+        .lineLimit(1)
     }
 
     private var connectButton: some View {
@@ -202,6 +269,33 @@ private struct StatusCard: View {
         }
     }
 }
+
+#if DEBUG
+extension StatusCard.Shown {
+    /// `-ScrobbleKitStatusDemo ok|busy|failed`: the card in a made-up state,
+    /// short or long, for checking that it keeps its size.
+    fileprivate static func demo(_ name: String?) -> Self? {
+        let connected = AccountStatus(tone: .good, text: "Working")
+        return switch name {
+        case "ok":
+            Self(summary: StatusSummary(level: .good, headline: "All caught up"), listenbrainz: connected, lastfm: connected,
+                 nothingConnected: false, lastSync: Date().addingTimeInterval(-60), isSyncing: false, failuresLead: false,
+                 musicAccess: .authorized)
+        case "busy":
+            Self(summary: StatusSummary(level: .attention, headline: "12,345 scrobbles waiting"), listenbrainz: connected,
+                 lastfm: AccountStatus(tone: .attention, text: "Retrying"), nothingConnected: false, lastSync: nil,
+                 isSyncing: true, failuresLead: false, musicAccess: .authorized)
+        case "failed":
+            Self(summary: StatusSummary(level: .problem, headline: "12,345 scrobbles failed"),
+                 listenbrainz: AccountStatus(tone: .problem, text: "Token no longer valid"),
+                 lastfm: AccountStatus(tone: .problem, text: "Key refused"), nothingConnected: false,
+                 lastSync: Date().addingTimeInterval(-59 * 60), isSyncing: false, failuresLead: true, musicAccess: .authorized)
+        default:
+            nil
+        }
+    }
+}
+#endif
 
 /// A service in the status card: its tile, name and a coloured dot. Tapping
 /// it opens the account.
