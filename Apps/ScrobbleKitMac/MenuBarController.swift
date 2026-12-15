@@ -63,7 +63,7 @@ final class MenuBarController {
     @ObservationIgnored private let recentSync: RecentPlaysSync
     /// Plays the Music watcher saw start in the last few hours, so the
     /// other-devices check doesn't store them a second time.
-    @ObservationIgnored private var seenLive: [Scrobble] = []
+    @ObservationIgnored private var seenLive = SeenLivePlays()
     @ObservationIgnored private let captureCheck: CaptureCheck
     @ObservationIgnored private var otherDevicesTask: Task<Void, Never>?
     /// Where the app's own settings and the queue's, poller's and capture
@@ -188,9 +188,11 @@ final class MenuBarController {
     }
 
     private func handle(_ event: PlaybackTracker.Event) {
+        // Kept to 6 hours here too: with the other-devices check off,
+        // nothing else trims it.
+        seenLive.note(event)
         switch event {
         case .nowPlaying(let scrobble):
-            seenLive.append(scrobble)
             Task {
                 await queue.sendNowPlaying(scrobble)
                 // Looked up now for the artwork; the scrobble later hits the cache.
@@ -297,11 +299,10 @@ final class MenuBarController {
         do {
             // Plays this Mac saw live (even ones skipped before they counted)
             // or the user deleted aren't stored again.
-            let cutoff = Date().addingTimeInterval(-6 * 3600)
-            seenLive.removeAll { $0.listenedAt < cutoff }
+            seenLive.trim()
             let outcome = try await recentSync.run(
                 listenbrainzUser: listenbrainzUser, checkListenBrainz: true, captureCheck: captureCheck,
-                skipping: seenLive + queue.recentlyDeleted()
+                skipping: seenLive.plays + queue.recentlyDeleted()
             )
             // Turned off while Recently Played answered: leave it at that.
             guard catchOtherDevices, !Task.isCancelled else { return true }

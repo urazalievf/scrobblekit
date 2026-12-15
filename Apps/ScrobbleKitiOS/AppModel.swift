@@ -229,6 +229,12 @@ final class AppModel {
                 await flush()
             })
         case .finished(let scrobble):
+            // The play that scrobbled is over. If the same track goes on
+            // (Repeat One), that's a new play that hasn't counted yet, and
+            // `trackChanged` doesn't reset this because the ID is the same.
+            if nowPlaying?.title == scrobble.track && nowPlaying?.artist == scrobble.artist {
+                nowPlayingScrobbled = false
+            }
             // ListenBrainz gets the play now, with how long it played.
             queue.recordPlayedTime(scrobble)
             finishInBackground("Send a scrobble", Task { await flush() })
@@ -491,7 +497,7 @@ final class AppModel {
 /// One `beginBackgroundTask` grant, ended once whether the work finishes or
 /// the time runs out first.
 @MainActor
-private final class BackgroundTime {
+final class BackgroundTime {
     var id = UIBackgroundTaskIdentifier.invalid
 
     func end() {
