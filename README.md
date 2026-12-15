@@ -191,7 +191,7 @@ plays, current to the minute. Year and all time come from ListenBrainz's
 statistics when it's connected (they update about once a day), otherwise
 from the device's own scrobbles.
 
-## Ask Siri, and the weekly recap
+## Ask Siri
 
 Both apps add these to Siri, Spotlight and Shortcuts:
 
@@ -217,8 +217,6 @@ The full policy is in [PRIVACY.md](PRIVACY.md).
   Last.fm client app, the built app then contains them).
 - ScrobbleKit talks only to ListenBrainz, Last.fm, MusicBrainz, the Cover Art
   Archive and Apple Music (for Recently Played, through MusicKit).
-- The weekly recap's sentence is written on the device; nothing is sent
-  anywhere for it.
 
 ## Building
 

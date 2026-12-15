@@ -1,6 +1,6 @@
 import Foundation
 
-/// Answers "what did I listen to" questions for the recap, Siri and
+/// Answers "what did I listen to" questions for the charts, Siri and
 /// Shortcuts: from ListenBrainz when it's connected (every device that
 /// scrobbles there), otherwise from the plays this device stored.
 @MainActor
@@ -47,13 +47,6 @@ public struct ListeningHistory {
         let start = calendar.startOfDay(for: day)
         let end = calendar.date(byAdding: .day, value: 1, to: start)!.addingTimeInterval(-1)
         return try await counted(from: start, to: end)
-    }
-
-    /// The period so far, counted from the plays themselves (current to the
-    /// minute, unlike ListenBrainz's daily statistics).
-    public func summary(of range: StatsRange, now: Date = Date(), calendar: Calendar = .reports) async throws -> ListeningSummary {
-        let start = range.start(containing: now, calendar: calendar) ?? .distantPast
-        return try await counted(from: start, to: now)
     }
 
     /// Up to `periodLimit` plays, counted; `top` artists and tracks.

@@ -135,9 +135,8 @@ extension TopList where Item == TrackCount {
 }
 
 /// Counts over a list of plays: how many, the most played artists and
-/// tracks, and the latest play. Used by the weekly recap, the Siri
-/// questions and the history connector, whether the plays came from
-/// ListenBrainz or from this device.
+/// tracks, and the latest play. Used by the charts and the Siri questions,
+/// whether the plays came from ListenBrainz or from this device.
 public struct ListeningSummary: Sendable, Equatable {
     public var plays: Int
     public var topArtists: [ArtistCount]

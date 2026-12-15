@@ -362,12 +362,12 @@ final class ListeningHistoryReportTests: XCTestCase {
         var history = ListeningHistory(client: ListenBrainzClient(transport: StubTransport()), listenbrainzUser: nil,
                                        localPlays: { _, _, _ in local })
         history.periodLimit = 2
-        let capped = try await history.summary(of: .thisMonth, now: now, calendar: chicago)
+        let capped = try await history.summary(ofDay: now, calendar: chicago)
         XCTAssertTrue(capped.reachedLimit)
-        XCTAssertEqual(capped.sentence(period: "this month"), "This month you played at least 2 tracks. Most played: Low (2).")
+        XCTAssertEqual(capped.sentence(period: "today"), "Today you played at least 2 tracks. Most played: Low (2).")
 
         history.periodLimit = 10
-        let whole = try await history.summary(of: .thisMonth, now: now, calendar: chicago)
+        let whole = try await history.summary(ofDay: now, calendar: chicago)
         XCTAssertFalse(whole.reachedLimit)
         XCTAssertEqual(whole.plays, 3)
     }

@@ -33,12 +33,12 @@ final class HistoryPerformanceTests: XCTestCase {
         XCTAssertEqual(report.topArtists.map(\.listens), [400, 400, 400, 400, 400])
         XCTAssertEqual(report.topTracks.first?.listens, 40)
 
-        let yearSummary = try await history.summary(of: .thisYear, now: now)
-        let inYear = (0..<2_000).filter {
-            now.addingTimeInterval(-Double($0) * 1_200 - 60) >= StatsRange.thisYear.start(containing: now, calendar: .reports)!
+        let daySummary = try await history.summary(ofDay: now, calendar: .reports)
+        let inDay = (0..<2_000).filter {
+            now.addingTimeInterval(-Double($0) * 1_200 - 60) >= Calendar.reports.startOfDay(for: now)
         }.count
-        XCTAssertEqual(yearSummary.plays, inYear)
-        XCTAssertFalse(yearSummary.reachedLimit)
+        XCTAssertEqual(daySummary.plays, inDay)
+        XCTAssertFalse(daySummary.reachedLimit)
     }
 
     func testReaderSortsNewestFirstAndLimits() async throws {

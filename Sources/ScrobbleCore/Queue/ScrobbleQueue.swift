@@ -970,7 +970,8 @@ public final class ScrobbleQueue {
     }
 
     /// Stored plays with `from <= listenedAt <= to`, optionally only from some
-    /// capture paths. For the recap, the Siri questions and duplicate checks.
+    /// capture paths. For the other-devices check: duplicates, and which of
+    /// this Mac's plays Recently Played listed.
     public func scrobbles(from: Date, to: Date, sources: Set<ScrobbleSource>? = nil) -> [Scrobble] {
         let descriptor = FetchDescriptor<ScrobbleRecord>(
             predicate: #Predicate { $0.listenedAt >= from && $0.listenedAt <= to },
