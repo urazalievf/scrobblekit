@@ -91,9 +91,10 @@ struct StatusCard: View {
         let summary = shown.summary
         // Two fixed rows: the state and Sync, then the services and when it
         // last synced. Nothing in them changes size as numbers and times
-        // change. From xLarge text the last sync gets its own line, so the
-        // services keep their full names on a small iPhone; at accessibility
-        // sizes everything stacks. Decided by the text size alone.
+        // change. From xLarge text the last sync gets its own line, and the
+        // services stack if they don't fit side by side, so they keep their
+        // full names on a small iPhone; at accessibility sizes everything
+        // stacks. Decided by the text size and the width alone.
         let stacks = dynamicTypeSize.isAccessibilitySize
         let syncLine = dynamicTypeSize >= .xLarge
         VStack(alignment: .leading, spacing: 12) {
@@ -115,10 +116,15 @@ struct StatusCard: View {
                 }
             } else if syncLine {
                 VStack(alignment: .leading, spacing: 8) {
-                    // Full names: there's room on this line, and a shrunk
-                    // name is harder to read than a wider row.
-                    HStack(spacing: 8) { chips }
-                        .fixedSize(horizontal: true, vertical: false)
+                    // Full names, side by side when they fit and one above
+                    // the other when they don't (a narrow screen, such as
+                    // Display Zoom on a small iPhone): a shrunk name is
+                    // harder to read, and a fixed row would run past the
+                    // card. The names never change, so neither does this.
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 8) { chips }
+                        VStack(alignment: .leading, spacing: 8) { chips }
+                    }
                     if !nothingConnected { lastSyncText }
                 }
             } else {
