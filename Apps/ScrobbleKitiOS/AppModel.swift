@@ -436,9 +436,7 @@ final class AppModel {
 
     /// ListenBrainz when connected (every device), otherwise this iPhone's plays.
     var history: ListeningHistory {
-        ListeningHistory(listenbrainzUser: listenbrainzUser) { [queue] from, to in
-            queue.scrobbles(from: from, to: to)
-        }
+        ListeningHistory(listenbrainzUser: listenbrainzUser, localPlays: LocalPlaysReader.reading(container))
     }
 
     var historySourceLabel: String {

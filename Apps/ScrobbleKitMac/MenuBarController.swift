@@ -461,9 +461,7 @@ final class MenuBarController {
 
     /// ListenBrainz when connected (every device), otherwise this Mac's plays.
     var history: ListeningHistory {
-        ListeningHistory(listenbrainzUser: listenbrainzUser) { [queue] from, to in
-            queue.scrobbles(from: from, to: to)
-        }
+        ListeningHistory(listenbrainzUser: listenbrainzUser, localPlays: LocalPlaysReader.reading(container))
     }
 
     var historySourceLabel: String {

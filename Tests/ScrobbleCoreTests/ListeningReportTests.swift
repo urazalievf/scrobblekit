@@ -258,7 +258,7 @@ final class ListeningHistoryReportTests: XCTestCase {
     func testYearComesFromListenBrainzStatistics() async throws {
         let transport = RoutedTransport(Self.statsRoutes)
         let history = ListeningHistory(client: ListenBrainzClient(transport: transport), listenbrainzUser: "me",
-                                       localPlays: { _, _ in [] })
+                                       localPlays: { _, _, _ in [] })
         let report = try await history.report(.year, now: now)
         XCTAssertTrue(report.fromStatistics)
         XCTAssertEqual(report.plays, 30, "only this year's months count")
@@ -278,7 +278,7 @@ final class ListeningHistoryReportTests: XCTestCase {
             ("/listens?", .json(#"{"payload":{"count":1,"listens":[{"listened_at":1796000000,"track_metadata":{"artist_name":"Low","track_name":"Words","release_name":"Hope","mbid_mapping":{"release_mbid":"r","caa_release_mbid":"c"}}}]}}"#)),
         ])
         let history = ListeningHistory(client: ListenBrainzClient(transport: transport), listenbrainzUser: "me",
-                                       localPlays: { _, _ in [] })
+                                       localPlays: { _, _, _ in [] })
         let report = try await history.report(.allTime, now: now)
         XCTAssertFalse(report.fromStatistics)
         XCTAssertEqual(report.plays, 1)
@@ -287,13 +287,13 @@ final class ListeningHistoryReportTests: XCTestCase {
 
     func testShortPeriodsAndNoListenBrainzCountPlays() async throws {
         let local = [Scrobble(artist: "Low", track: "Words", listenedAt: now - 60)]
-        var asked: (Date, Date)?
+        let asked = LockedBox<Date?>(nil)
         let history = ListeningHistory(client: ListenBrainzClient(transport: StubTransport()), listenbrainzUser: nil,
-                                       localPlays: { from, to in asked = (from, to); return local })
+                                       localPlays: { from, to, _ in asked.value = to; return local })
         let report = try await history.report(.year, now: now)
         XCTAssertEqual(report.plays, 1)
         XCTAssertFalse(report.fromStatistics)
-        XCTAssertEqual(asked?.1, now)
+        XCTAssertEqual(asked.value, now)
     }
 
     private var chicago: Calendar {
@@ -322,7 +322,7 @@ final class ListeningHistoryReportTests: XCTestCase {
             ("/listens?", listens([1798785000])),
         ])
         let history = ListeningHistory(client: ListenBrainzClient(transport: transport), listenbrainzUser: "me",
-                                       localPlays: { _, _ in [] })
+                                       localPlays: { _, _, _ in [] })
         let report = try await history.report(.year, now: newYear, calendar: chicago)
         XCTAssertFalse(report.fromStatistics)
         XCTAssertEqual(report.plays, 1)
@@ -337,7 +337,7 @@ final class ListeningHistoryReportTests: XCTestCase {
             ("/listens?", listens([1796000000, 1795000000])),
         ])
         var history = ListeningHistory(client: ListenBrainzClient(transport: transport), listenbrainzUser: "me",
-                                       localPlays: { _, _ in [] })
+                                       localPlays: { _, _, _ in [] })
         history.sampleLimit = 2
         let all = try await history.report(.allTime, now: now, calendar: chicago)
         XCTAssertFalse(all.fromStatistics)
@@ -360,7 +360,7 @@ final class ListeningHistoryReportTests: XCTestCase {
     func testSummariesSayWhenTheyHitTheLimit() async throws {
         let local = (0..<3).map { Scrobble(artist: "Low", track: "Words", listenedAt: now - Double($0) * 60) }
         var history = ListeningHistory(client: ListenBrainzClient(transport: StubTransport()), listenbrainzUser: nil,
-                                       localPlays: { _, _ in local })
+                                       localPlays: { _, _, _ in local })
         history.periodLimit = 2
         let capped = try await history.summary(of: .thisMonth, now: now, calendar: chicago)
         XCTAssertTrue(capped.reachedLimit)
@@ -374,7 +374,7 @@ final class ListeningHistoryReportTests: XCTestCase {
 
     func testTopListsSayWhereTheyCameFrom() async throws {
         let device = ListeningHistory(client: ListenBrainzClient(transport: StubTransport()), listenbrainzUser: nil,
-                                      localPlays: { _, _ in [] })
+                                      localPlays: { _, _, _ in [] })
         let none = try await device.topArtistList(.thisWeek, now: now, calendar: chicago)
         XCTAssertEqual(none.sentence(), "No plays scrobbled this week yet.")
         let noTracks = try await device.topTrackList(.allTime, now: now, calendar: chicago)
@@ -385,7 +385,7 @@ final class ListeningHistoryReportTests: XCTestCase {
             ("/listens?", listens([])),
         ])
         let listenbrainz = ListeningHistory(client: ListenBrainzClient(transport: notReady), listenbrainzUser: "me",
-                                            localPlays: { _, _ in [] })
+                                            localPlays: { _, _, _ in [] })
         let year = try await listenbrainz.topArtistList(.thisYear, now: now, calendar: chicago)
         XCTAssertEqual(year.phrase, "in the last 30 days", "a year is too much to count; the fallback says what it counted")
         XCTAssertEqual(year.sentence(), "ListenBrainz has no listens for you in the last 30 days.")

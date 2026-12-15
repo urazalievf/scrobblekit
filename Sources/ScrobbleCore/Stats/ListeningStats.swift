@@ -84,7 +84,7 @@ public enum TopSpan: Sendable, Equatable {
 }
 
 /// The most played artists or tracks, with what they cover and where they
-/// came from, for Siri, Shortcuts and the MCP server to say.
+/// came from, for Siri and Shortcuts to say.
 public struct TopList<Item: Sendable>: Sendable {
     public var items: [Item]
     public var span: TopSpan

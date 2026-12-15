@@ -11,8 +11,6 @@ if you use it.
   too.
 - **ScrobbleKit for iPhone**: a companion app that catches what iOS lets it catch.
 - **ScrobbleCore**: the shared Swift package (API clients, queue, matching, storage).
-- **scrobblekit-mcp**: your ListenBrainz listening history for Claude and other
-  AI assistants.
 - **Listens widget**: a small HTML/CSS/JS embed that shows recent ListenBrainz listens.
 
 > Screenshots: coming soon.
@@ -208,51 +206,6 @@ Answers come from ListenBrainz when it's connected (every device that
 scrobbles there) and from the device's own scrobbles otherwise. Long periods
 use ListenBrainz's statistics, which update about once a day.
 
-On devices with Apple Intelligence, **Charts → Week** adds one sentence
-about the week from Apple's on-device model. Only the counts go into it, and
-nothing leaves the device.
-
-## Listening history for AI assistants
-
-`scrobblekit-mcp` is a small [MCP](https://modelcontextprotocol.io) server
-that lets Claude Desktop, Claude Code and other MCP clients answer questions
-about your listening from your public ListenBrainz history. It only reads.
-
-| Tool | What it answers |
-|---|---|
-| `listening_summary` | "What did I listen to yesterday / this week?" |
-| `top_artists`, `top_tracks` | Favourites this week, month, year or of all time |
-| `recent_listens` | The exact plays between two times |
-| `listen_count` | Every listen on the account |
-
-Build it once:
-
-```sh
-swift build -c release --product scrobblekit-mcp
-```
-
-Then add it to your client with your ListenBrainz user name. Claude Code:
-
-```sh
-claude mcp add scrobblekit --env LISTENBRAINZ_USER=your-name -- "$PWD/.build/release/scrobblekit-mcp"
-```
-
-Claude Desktop (`claude_desktop_config.json`):
-
-```json
-{
-  "mcpServers": {
-    "scrobblekit": {
-      "command": "/path/to/scrobblekit/.build/release/scrobblekit-mcp",
-      "env": { "LISTENBRAINZ_USER": "your-name" }
-    }
-  }
-}
-```
-
-It runs on your Mac and talks only to ListenBrainz. Listening history there is
-public, so it needs no token.
-
 ## Privacy and credentials
 
 The full policy is in [PRIVACY.md](PRIVACY.md).
@@ -316,8 +269,8 @@ swift test
 
 The shared package is tested headless: signatures, API clients against
 canned responses, the playback rules, Recently Played reading and diffing,
-dedup and the other-devices check, retry, the queue, statistics, and the MCP
-server. The apps are build-checked in CI.
+dedup and the other-devices check, retry, the queue and statistics. The apps
+are build-checked in CI.
 
 ## Listens widget
 
