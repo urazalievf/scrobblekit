@@ -3,6 +3,14 @@ import ScrobbleCore
 import SwiftUI
 
 #if DEBUG
+extension ScrobblesTab {
+    /// `-ScrobbleKitSampleStates YES`: the sample send states (`SamplePlays`)
+    /// show against both services, whatever is connected.
+    static var demoServices: Set<ServiceKind>? {
+        UserDefaults.standard.bool(forKey: SamplePlays.statesArgument) ? Set(ServiceKind.allCases) : nil
+    }
+}
+
 extension StatusCard.Shown {
     /// `-ScrobbleKitStatusDemo ok|seconds|busy|failed`: the card in a made-up
     /// state, short or long, for checking that it keeps its size.

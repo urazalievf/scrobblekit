@@ -46,8 +46,7 @@ struct ScrobblesTab: View {
 
     private var connectedServices: Set<ServiceKind> {
         #if DEBUG
-        // Sample send states show against both services.
-        if UserDefaults.standard.bool(forKey: SamplePlays.statesArgument) { return Set(ServiceKind.allCases) }
+        if let demo = Self.demoServices { return demo }
         #endif
         return model.connectedServices
     }
