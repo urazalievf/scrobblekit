@@ -314,6 +314,104 @@ final class QueueReliabilityTests: XCTestCase {
         XCTAssertEqual(queue.status.lastfm, .unknown, "the old session's answer is ignored")
         XCTAssertEqual(lb.requests.map(\.authorization), ["Token NEW"])
     }
+
+    // MARK: Q4: one bad play in a Last.fm batch
+
+    private nonisolated static var invalidParameters: StubTransport.Response {
+        .json(#"{"error":6,"message":"Invalid parameters"}"#, status: 400)
+    }
+    private nonisolated static var invalidSignature: StubTransport.Response {
+        .json(#"{"error":13,"message":"Invalid method signature supplied"}"#, status: 403)
+    }
+    private nonisolated static var token: StubTransport.Response { .json(#"{"token":"t"}"#) }
+
+    // One play Last.fm won't take used to fail its whole batch of 50, ten
+    // times over, and then all 50 were given up on.
+    func testLastFMError6SplitsBatch() async throws {
+        let lastfm = ClosureTransport { request in
+            let tracks = request.scrobbledTracks
+            return tracks.contains("Track 17") ? Self.invalidParameters : Self.lastfmAnswer(tracks.count)
+        }
+        let queue = queue(lastfm: lastfm, listenbrainz: StubTransport(), token: LockedBox(nil))
+        let records = try store(50)
+
+        let report = await queue.flush(now: now)
+        let bad = records[16]
+        XCTAssertEqual(report.lastfmSent, 49)
+        XCTAssertEqual(records.filter(\.lastfmSent).count, 49)
+        XCTAssertFalse(bad.lastfmSent)
+        XCTAssertEqual(bad.attempts, 1, "one failed attempt, for this play only")
+        XCTAssertEqual(bad.lastError, "Last.fm error 6: Invalid parameters")
+        XCTAssertFalse(bad.permanentlyFailed)
+        XCTAssertTrue(records.filter { $0 !== bad }.allSatisfy { $0.attempts == 0 && $0.lastError == nil })
+        XCTAssertLessThanOrEqual(lastfm.requests.count, 13, "halves, not one request per play")
+        XCTAssertEqual(queue.status.lastfm, .ok, "Last.fm works; one play has a problem")
+    }
+
+    // Error 13 means the signature didn't match: a wrong shared secret, or
+    // text in one play that Last.fm signs differently. It used to switch
+    // Last.fm off for good either way.
+    func testError13OnScrobbleChecksKeyBeforeStopping() async throws {
+        let lastfm = ClosureTransport { request in
+            if request.lastfmMethod == "auth.getToken" { return Self.token }
+            let tracks = request.scrobbledTracks
+            return tracks.contains("Track 17") ? Self.invalidSignature : Self.lastfmAnswer(tracks.count)
+        }
+        let queue = queue(lastfm: lastfm, listenbrainz: StubTransport(), token: LockedBox(nil))
+        let records = try store(50)
+
+        _ = await queue.flush(now: now)
+        XCTAssertNotEqual(queue.status.lastfm, .keyRejected(code: 13))
+        XCTAssertEqual(defaults.integer(forKey: "lastfm.apiKeyRejectedCode"), 0)
+        XCTAssertEqual(lastfm.requests.filter { $0.lastfmMethod == "auth.getToken" }.count, 1, "the key is checked once")
+        XCTAssertEqual(records.filter(\.lastfmSent).count, 49, "the batch was split")
+        XCTAssertFalse(records[16].lastfmSent)
+        XCTAssertEqual(records[16].attempts, 1, "a single play still answering 13 fails alone")
+        XCTAssertFalse(records[16].permanentlyFailed)
+    }
+
+    // The key check can't run while offline: nothing is switched off, and
+    // the plays are tried again later without using up their tries.
+    func testError13WhileOfflineIsRetriedLater() async throws {
+        let lastfm = StubTransport(Self.invalidSignature, Self.offline)
+        let queue = queue(lastfm: lastfm, listenbrainz: StubTransport(), token: LockedBox(nil))
+        let record = try store(1)[0]
+
+        _ = await queue.flush(now: now)
+        XCTAssertNotEqual(queue.status.lastfm, .keyRejected(code: 13))
+        XCTAssertFalse(record.lastfmSent)
+        XCTAssertEqual(record.attempts, 0)
+        XCTAssertNotNil(record.nextAttemptAt)
+    }
+
+    func testError13OnNowPlayingChecksKey() async throws {
+        let playing = Scrobble(artist: "Artist", track: "Track", durationSec: 200, listenedAt: now)
+        let keyWorks = StubTransport(Self.invalidSignature, Self.token)
+        let one = queue(lastfm: keyWorks, listenbrainz: StubTransport(), token: LockedBox(nil))
+        await one.sendNowPlaying(playing)
+        XCTAssertEqual(keyWorks.requests.count, 2)
+        XCTAssertFalse(one.status.lastfm.isKeyRejected, "one track's text, not the key")
+
+        let wrongSecret = StubTransport(Self.invalidSignature, Self.invalidSignature)
+        let other = queue(lastfm: wrongSecret, listenbrainz: StubTransport(), token: LockedBox(nil))
+        await other.sendNowPlaying(playing)
+        XCTAssertEqual(other.status.lastfm, .keyRejected(code: 13))
+    }
+
+    // A blank artist or track makes Last.fm refuse the play (error 6); it's
+    // not stored at all.
+    func testEnqueueRejectsBlankArtistOrTrack() async throws {
+        let queue = queue(lastfm: StubTransport(), listenbrainz: StubTransport())
+        for (artist, track) in [("  ", "Track"), ("Artist", " \n"), ("", "")] {
+            do {
+                try await queue.enqueue(Scrobble(artist: artist, track: track, listenedAt: now), source: .mac, now: now)
+                XCTFail("stored a play without \(artist.isEmpty ? "an artist" : "a track")")
+            } catch {
+                XCTAssertEqual(error as? ScrobbleQueueError, .missingArtistOrTrack)
+            }
+        }
+        XCTAssertEqual(try container.mainContext.fetchCount(FetchDescriptor<ScrobbleRecord>()), 0)
+    }
 }
 
 // MARK: - Helpers

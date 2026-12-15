@@ -41,6 +41,20 @@ public struct QueueStatus: Sendable, Equatable {
     public var lastFlush: Date?
 }
 
+public enum ScrobbleQueueError: Error, Equatable {
+    /// The play's artist or track name is empty or only spaces. Last.fm
+    /// refuses such a play, so it isn't stored.
+    case missingArtistOrTrack
+}
+
+extension ScrobbleQueueError: LocalizedError {
+    public var errorDescription: String? {
+        switch self {
+        case .missingArtistOrTrack: "The play has no artist or track name."
+        }
+    }
+}
+
 public struct FlushReport: Sendable, Equatable {
     public var lastfmSent = 0
     public var listenbrainzSent = 0
@@ -132,10 +146,14 @@ public final class ScrobbleQueue {
     /// With `resolvingMBID` false the lookup is left to `resolveMissingMBIDs`.
     /// Recently Played checks do that, so a burst of plays is saved before
     /// the 1-per-second lookups start.
+    ///
+    /// Throws `ScrobbleQueueError.missingArtistOrTrack`, storing nothing,
+    /// when the artist or track is empty or only spaces.
     @discardableResult
     public func enqueue(
         _ scrobble: Scrobble, source: ScrobbleSource, now: Date = Date(), resolvingMBID: Bool = true
     ) async throws -> ScrobbleRecord {
+        guard !scrobble.artist.isBlank, !scrobble.track.isBlank else { throw ScrobbleQueueError.missingArtistOrTrack }
         let record = try Dedup.insertOrMerge(scrobble, source: source, into: context, now: now).record
         if record.playedSec == nil, let played = earlyPlayedTimes.removeValue(forKey: record.dedupKey) {
             record.playedSec = played
@@ -215,7 +233,14 @@ public final class ScrobbleQueue {
                 try await lastfm.updateNowPlaying(scrobble, sessionKey: sessionKey)
             } catch {
                 if Self.isCancellation(error) { return }
-                if lastfmSession(credentials()) == sessionKey { handleLastFM(error, from: lastfm) }
+                var problem: Error? = error
+                if (error as? LastFMError) == .invalidSignature {
+                    // Only a wrong secret turns Last.fm off, not one track's text.
+                    problem = await signatureErrorRejectsKey(lastfm)
+                }
+                if let problem, !Self.isCancellation(problem), lastfmSession(credentials()) == sessionKey {
+                    handleLastFM(problem, from: lastfm)
+                }
             }
         }
         if let token = credentials().listenbrainzToken, status.listenbrainz != .needsLogin {
@@ -349,13 +374,17 @@ public final class ScrobbleQueue {
         func isCurrent() -> Bool {
             self.lastfm?.apiKey == lastfm.apiKey && lastfmSession(credentials()) == sessionKey
         }
-        for batch in pending.chunked(into: Self.lastfmBatchSize) {
+        /// Last.fm took a request without plays in this flush, so error 13
+        /// is about a play, not the key (`signatureErrorRejectsKey`).
+        var keyWorks = false
+        var batches = pending.chunked(into: Self.lastfmBatchSize)
+        while !batches.isEmpty {
             if Task.isCancelled { return }
             // The key or the login changed mid-flush: the next flush sends
             // the rest with the new one.
             guard isCurrent() else { return }
             // Plays deleted while an earlier batch was out are left out.
-            let batch = batch.filter(isStored)
+            let batch = batches.removeFirst().filter(isStored)
             guard !batch.isEmpty else { continue }
             do {
                 let result = try await lastfm.scrobble(batch.map(\.scrobble), sessionKey: sessionKey)
@@ -381,11 +410,50 @@ public final class ScrobbleQueue {
                 if Self.isCancellation(error) { return }
                 // An answer about a key or login no longer in use.
                 guard isCurrent() else { return }
+                var error = error
+                if (error as? LastFMError) == .invalidSignature, !keyWorks {
+                    if let keyError = await signatureErrorRejectsKey(lastfm) {
+                        error = keyError
+                    } else {
+                        keyWorks = true
+                    }
+                    if Task.isCancelled || !isCurrent() { return }
+                }
+                let lastfmError = error as? LastFMError
+                if lastfmError?.code == 6 || (lastfmError == .invalidSignature && keyWorks) {
+                    // Last.fm won't take something in this batch. Halves are
+                    // sent until the play it won't take is alone; the rest
+                    // go through.
+                    if batch.count > 1 {
+                        let half = batch.count / 2
+                        batches.insert(contentsOf: [Array(batch[..<half]), Array(batch[half...])], at: 0)
+                    } else {
+                        fail(batch, Failure(message: Self.describe(error)))
+                        // Last.fm answered and took the login: the problem
+                        // is this play, which shows on it.
+                        status.lastfm = .ok
+                    }
+                    continue
+                }
                 if case .failing(let message)? = handleLastFM(error, from: lastfm) {
                     fail(batch, Failure(message: message, transient: RetryPolicy.isTransient(error)))
                 }
                 return
             }
+        }
+    }
+
+    /// Error 13 says Last.fm's signature didn't match: the shared secret
+    /// isn't the key's, or a play's text is signed differently on Last.fm's
+    /// side. `auth.getToken` carries no play, so it tells which. Returns nil
+    /// when the key works, else the check's error: 13 again for a wrong
+    /// secret, or why the check couldn't run (offline).
+    private func signatureErrorRejectsKey(_ client: LastFMClient) async -> Error? {
+        do {
+            _ = try await client.getToken()
+            return nil
+        } catch {
+            return error
         }
     }
 
@@ -532,6 +600,7 @@ public final class ScrobbleQueue {
             switch error {
             case .serviceOffline: "Last.fm is offline"
             case .temporaryError: "Last.fm had a temporary error"
+            case .invalidSignature: "Last.fm error 13: invalid signature"
             case .rateLimitExceeded: "Last.fm rate limit reached"
             case .api(let code, let message): "Last.fm error \(code): \(message)"
             case .httpStatus(let code): "Last.fm HTTP \(code)"
@@ -726,6 +795,10 @@ extension Array {
     func chunked(into size: Int) -> [[Element]] {
         stride(from: 0, to: count, by: size).map { Array(self[$0..<Swift.min($0 + size, count)]) }
     }
+}
+
+private extension String {
+    var isBlank: Bool { trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 }
 
 private extension ServiceState {
