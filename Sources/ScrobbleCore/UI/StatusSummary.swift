@@ -39,8 +39,8 @@ public struct StatusSummary: Sendable, Equatable {
         if failed > 0 {
             return StatusSummary(level: .problem, headline: failed == 1 ? "1 scrobble failed" : "\(failed.formatted()) scrobbles failed")
         }
-        // What went wrong is on the account screen; here it's only which
-        // service, so the line stays short and free of error codes.
+        // Only which service: the account screen says what went wrong, in
+        // plain words (`ServiceState.failing`), so this line stays short.
         if case .failing = status.lastfm {
             return StatusSummary(level: .attention, headline: "Retrying Last.fm")
         }

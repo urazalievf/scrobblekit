@@ -533,7 +533,7 @@ final class ScrobbleQueueTests: XCTestCase {
         let record = try await enqueue(queue, ["One"])[0]
         _ = await queue.flush(now: now)
         XCTAssertTrue(record.lastfmSent)
-        XCTAssertEqual(record.lastError, "ListenBrainz HTTP 503")
+        XCTAssertEqual(record.lastError, "ListenBrainz isn't answering. Try again later.")
     }
 
     // MARK: Expired logins
@@ -588,7 +588,7 @@ final class ScrobbleQueueTests: XCTestCase {
         let report = await queue.flush(now: now)
         XCTAssertEqual(lb.requests.count, 5)
         XCTAssertEqual(records.map(\.listenbrainzSent), [true, true, false, true])
-        XCTAssertEqual(records[2].listenbrainzRefusal, "ListenBrainz rejected the listen: Value for track_name is too long.")
+        XCTAssertEqual(records[2].listenbrainzRefusal, "ListenBrainz refused this request.")
         XCTAssertEqual(records[2].lastError, records[2].listenbrainzRefusal)
         XCTAssertEqual(records[2].attempts, 0, "resending won't help, so it isn't a retry")
         XCTAssertFalse(records[2].permanentlyFailed, "Last.fm can still take it")

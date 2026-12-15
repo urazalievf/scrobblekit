@@ -62,6 +62,43 @@ final class QueueReliabilityTests: XCTestCase {
         return record
     }
 
+    // MARK: Plain error text
+
+    // What a play and the account screens show about a failed send says what
+    // happened in plain words: no HTTP status, error code or system text.
+    func testSendErrorsAreSaidPlainly() async throws {
+        let unavailable = StubTransport.Response(status: 503, body: Data("<html>Service Unavailable</html>".utf8))
+        let refused = StubTransport.Response.json(
+            #"{"code":400,"error":"Value for track_name is too long: 1,000 characters is over the 500 allowed."}"#, status: 400
+        )
+        let cases: [(lastfm: StubTransport.Response, listenbrainz: StubTransport.Response, said: String?)] = [
+            (Self.offline, Self.offline, "You're offline. Connect to the internet and try again."),
+            (Self.serverError, unavailable, nil),
+            (Self.invalidParameters, refused, nil),
+            (.failure(URLError(.timedOut)), .failure(URLError(.cannotFindHost)), nil),
+            (.json(#"{"error":29,"message":"Rate Limit Exceeded"}"#, status: 429), .json(#"{"code":429}"#, status: 429), nil),
+        ]
+        for (lastfm, listenbrainz, said) in cases {
+            container = try ModelContainerFactory.inMemory()
+            let queue = queue(lastfm: StubTransport(lastfm), listenbrainz: StubTransport(listenbrainz))
+            let record = try store(1)[0]
+            _ = await queue.flush(now: now)
+
+            var texts = [record.lastError, record.listenbrainzRefusal].compactMap { $0 }
+            for state in [queue.status.lastfm, queue.status.listenbrainz] {
+                if case .failing(let message) = state { texts.append(message) }
+            }
+            XCTAssertFalse(texts.isEmpty)
+            for text in texts {
+                XCTAssertLessThanOrEqual(text.count, 90, text)
+                XCTAssertFalse(text.contains("HTTP"), text)
+                XCTAssertFalse(text.contains("error"), text)
+                XCTAssertNil(text.range(of: #"\d"#, options: .regularExpression), "shows a code: \(text)")
+            }
+            if let said { XCTAssertEqual(record.lastError, said) }
+        }
+    }
+
     // MARK: Q1: transient errors
 
     // Offline (or a service down) for days used to give every waiting play
@@ -91,7 +128,7 @@ final class QueueReliabilityTests: XCTestCase {
         XCTAssertEqual(record.attempts, 0, "being offline isn't the play's fault")
         XCTAssertGreaterThanOrEqual(flushes, 30)
         XCTAssertLessThanOrEqual(longestWait, 3600, "tried at least once an hour")
-        XCTAssertEqual(record.lastError, URLError(.notConnectedToInternet).localizedDescription)
+        XCTAssertEqual(record.lastError, "You're offline. Connect to the internet and try again.")
 
         online.value = true
         _ = await queue.flush(now: clock.now())
@@ -202,7 +239,7 @@ final class QueueReliabilityTests: XCTestCase {
         _ = await queue.flush(now: now)
         XCTAssertEqual(record.attempts, 1)
         XCTAssertEqual(record.transientFailures, 0)
-        XCTAssertEqual(record.lastError, "Last.fm error 6: Invalid parameters")
+        XCTAssertEqual(record.lastError, "Last.fm refused this request.")
         XCTAssertEqual(record.nextAttemptAt, now + 30)
     }
 
@@ -317,8 +354,8 @@ final class QueueReliabilityTests: XCTestCase {
         XCTAssertTrue(records.allSatisfy { !$0.lastfmSent && !$0.listenbrainzSent })
         XCTAssertLessThanOrEqual(lastfm.requests.count, flushes * Self.searchCost(records.count))
         XCTAssertLessThanOrEqual(lb.requests.count, flushes * Self.searchCost(records.count))
-        XCTAssertEqual(queue.status.lastfm, .failing("Last.fm HTTP 500"))
-        XCTAssertEqual(queue.status.listenbrainz, .failing("ListenBrainz HTTP 500"))
+        XCTAssertEqual(queue.status.lastfm, .failing("Last.fm isn't answering. Try again later."))
+        XCTAssertEqual(queue.status.listenbrainz, .failing("ListenBrainz isn't answering. Try again later."))
     }
 
     // Two plays the server fails on in one batch used to look like an outage
@@ -406,7 +443,7 @@ final class QueueReliabilityTests: XCTestCase {
         XCTAssertTrue(records.allSatisfy { $0.attempts == 0 && !$0.permanentlyFailed })
         XCTAssertEqual(lastfm.requests.count, flushes, "one request a flush")
         XCTAssertEqual(lb.requests.count, flushes)
-        XCTAssertEqual(queue.status.lastfm, .failing("Last.fm HTTP 503"))
+        XCTAssertEqual(queue.status.lastfm, .failing("Last.fm isn't answering. Try again later."))
     }
 
     // Once a server error is pinned on a play, the service works: the
@@ -427,8 +464,8 @@ final class QueueReliabilityTests: XCTestCase {
             _ = await queue.flush(now: clock)
             clock = record.nextAttemptAt! + 1
         }
-        XCTAssertEqual(queue.status.lastfm, .failing("Last.fm HTTP 500"))
-        XCTAssertEqual(queue.status.listenbrainz, .failing("ListenBrainz HTTP 500"))
+        XCTAssertEqual(queue.status.lastfm, .failing("Last.fm isn't answering. Try again later."))
+        XCTAssertEqual(queue.status.listenbrainz, .failing("ListenBrainz isn't answering. Try again later."))
 
         listen("Next", at: clock)
         _ = await queue.flush(now: clock)
@@ -820,7 +857,7 @@ final class QueueReliabilityTests: XCTestCase {
         XCTAssertEqual(records.filter(\.lastfmSent).count, 49)
         XCTAssertFalse(bad.lastfmSent)
         XCTAssertEqual(bad.attempts, 1, "one failed attempt, for this play only")
-        XCTAssertEqual(bad.lastError, "Last.fm error 6: Invalid parameters")
+        XCTAssertEqual(bad.lastError, "Last.fm refused this request.")
         XCTAssertFalse(bad.permanentlyFailed)
         XCTAssertTrue(records.filter { $0 !== bad }.allSatisfy { $0.attempts == 0 && $0.lastError == nil })
         XCTAssertLessThanOrEqual(lastfm.requests.count, 13, "halves, not one request per play")

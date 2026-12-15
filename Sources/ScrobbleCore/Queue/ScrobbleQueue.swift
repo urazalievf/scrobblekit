@@ -31,7 +31,8 @@ public enum ServiceState: Sendable, Equatable {
     /// method needs Pro on the key's account, which Last.fm says scrobbling
     /// doesn't). Sending to Last.fm has stopped until the user turns it back on.
     case keyRejected(code: Int)
-    /// The last send failed and will be retried.
+    /// The last send failed and will be retried; the text says why in plain
+    /// words, for the account screen.
     case failing(String)
 }
 
@@ -470,7 +471,7 @@ public final class ScrobbleQueue {
                     if plays.count > 1 {
                         plan.split(plays)
                     } else {
-                        fail(plays, Failure(message: Self.describe(error)))
+                        fail(plays, Failure(message: Self.describe(error, service: "Last.fm")))
                         // Last.fm answered and took the login: the problem
                         // is this play, which shows on it.
                         status.lastfm = .ok
@@ -479,13 +480,13 @@ public final class ScrobbleQueue {
                 }
                 var waitingPlays = plays
                 if RetryPolicy.mayBeCausedByAPlay(error) {
-                    switch plan.serverError(on: batch, message: Self.describe(error)) {
+                    switch plan.serverError(on: batch, message: Self.describe(error, service: "Last.fm")) {
                     case .keepGoing: continue sending
                     case .outage(let stopped): waitingPlays = stopped
                     }
                 }
                 if Self.isRetryOfBadPlays(waitingPlays, error) {
-                    fail(waitingPlays, Failure(message: Self.describe(error), transient: true))
+                    fail(waitingPlays, Failure(message: Self.describe(error, service: "Last.fm"), transient: true))
                 } else if case .failing(let message)? = handleLastFM(error, from: lastfm) {
                     fail(waitingPlays, Failure(message: message, transient: RetryPolicy.isTransient(error)))
                 }
@@ -550,7 +551,8 @@ public final class ScrobbleQueue {
                     // alone; the rest go through.
                     plan.split(plays)
                 } else if isStored(plays[0]) {
-                    refuse(plays[0], Self.describe(ListenBrainzError.badRequest(message: message)))
+                    Log.queue.error("ListenBrainz refused a listen: \(message, privacy: .public)")
+                    refuse(plays[0], Self.describe(ListenBrainzError.badRequest(message: message), service: "ListenBrainz"))
                     // ListenBrainz answered and took the token: the problem
                     // is this listen, which shows on the play.
                     status.listenbrainz = .ok
@@ -562,13 +564,13 @@ public final class ScrobbleQueue {
                 guard isCurrent() else { return }
                 var waitingPlays = plays
                 if RetryPolicy.mayBeCausedByAPlay(error) {
-                    switch plan.serverError(on: batch, message: Self.describe(error)) {
+                    switch plan.serverError(on: batch, message: Self.describe(error, service: "ListenBrainz")) {
                     case .keepGoing: continue sending
                     case .outage(let stopped): waitingPlays = stopped
                     }
                 }
                 if Self.isRetryOfBadPlays(waitingPlays, error) {
-                    fail(waitingPlays, Failure(message: Self.describe(error), transient: true))
+                    fail(waitingPlays, Failure(message: Self.describe(error, service: "ListenBrainz"), transient: true))
                 } else if case .failing(let message) = handleListenBrainz(error) {
                     let delay: TimeInterval? = if case ListenBrainzError.rateLimited(let after) = error { after } else { nil }
                     fail(waitingPlays, Failure(message: message, transient: RetryPolicy.isTransient(error), minimumDelay: delay))
@@ -809,7 +811,7 @@ public final class ScrobbleQueue {
             state = .keyRejected(code: code)
             Log.queue.fault("Last.fm rejected the API key (error \(code)); Last.fm scrobbling is off")
         default:
-            state = .failing(Self.describe(error))
+            state = .failing(Self.describe(error, service: "Last.fm"))
         }
         status.lastfm = state
         return state
@@ -819,34 +821,15 @@ public final class ScrobbleQueue {
     private func handleListenBrainz(_ error: Error) -> ServiceState {
         let state: ServiceState = (error as? ListenBrainzError) == .invalidToken
             ? .needsLogin
-            : .failing(Self.describe(error))
+            : .failing(Self.describe(error, service: "ListenBrainz"))
         status.listenbrainz = state
         return state
     }
 
-    private static func describe(_ error: Error) -> String {
-        switch error {
-        case let error as LastFMError:
-            switch error {
-            case .serviceOffline: "Last.fm is offline"
-            case .temporaryError: "Last.fm had a temporary error"
-            case .invalidSignature: "Last.fm error 13: invalid signature"
-            case .rateLimitExceeded: "Last.fm rate limit reached"
-            case .api(let code, let message): "Last.fm error \(code): \(message)"
-            case .httpStatus(let code): "Last.fm HTTP \(code)"
-            default: "Last.fm: \(error)"
-            }
-        case let error as ListenBrainzError:
-            switch error {
-            case .rateLimited: "ListenBrainz rate limit reached"
-            case .badRequest(let message):
-                message.isEmpty ? "ListenBrainz rejected the listen" : "ListenBrainz rejected the listen: \(message)"
-            case .httpStatus(let code): "ListenBrainz HTTP \(code)"
-            default: "ListenBrainz: \(error)"
-            }
-        default:
-            error.localizedDescription
-        }
+    /// What a play and the account screens say about a failed send: one
+    /// plain line, without status codes or system error text.
+    private static func describe(_ error: Error, service: String) -> String {
+        ConnectionMessage.text(for: error, service: service)
     }
 
     // MARK: Managing records

@@ -85,8 +85,9 @@ private struct ListenBrainzAccountPane: View {
     private func connected(_ user: String) -> some View {
         // The header already shows the account and its status.
         Section {
-            if case .failing = controller.queue.status.listenbrainz {
-                Text("Sending to ListenBrainz failed. ScrobbleKit will retry.").font(.callout).foregroundStyle(.orange)
+            // The header says it's retrying; this says why, in plain words.
+            if case .failing(let reason) = controller.queue.status.listenbrainz {
+                Text(reason).font(.callout).foregroundStyle(.orange)
             }
             if let profile = ServiceKind.listenbrainz.profileURL(user: user) {
                 LabeledContent("Profile") {
@@ -386,8 +387,9 @@ private struct LastFMAccountPane: View {
     private func account(_ user: String) -> some View {
         // The header already shows the account and its status.
         Section {
-            if case .failing = controller.queue.status.lastfm {
-                Text("Sending to Last.fm failed. ScrobbleKit will retry.").font(.callout).foregroundStyle(.orange)
+            // The header says it's retrying; this says why, in plain words.
+            if case .failing(let reason) = controller.queue.status.lastfm {
+                Text(reason).font(.callout).foregroundStyle(.orange)
             }
             if let profile = ServiceKind.lastfm.profileURL(user: user) {
                 LabeledContent("Profile") {
