@@ -75,11 +75,13 @@ public struct ArtworkView: View {
 
 /// One service's send state for a record: its tile in colour once the
 /// service has the play, grey with a clock while it waits, grey with a red
-/// cross when sending stopped.
+/// cross when sending stopped. Grows with the text size, like the row.
 public struct ServiceBadge: View {
     let kind: ServiceKind
     let sent: Bool
     let failed: Bool
+    @ScaledMetric(relativeTo: .caption2) private var tile: CGFloat = 12
+    @ScaledMetric(relativeTo: .caption2) private var mark: CGFloat = 7
 
     public init(_ kind: ServiceKind, sent: Bool, failed: Bool) {
         self.kind = kind
@@ -90,21 +92,75 @@ public struct ServiceBadge: View {
     private var state: String { sent ? "sent" : failed ? "failed" : "waiting" }
 
     public var body: some View {
-        ServiceIcon(kind, size: 12)
+        ServiceIcon(kind, size: tile)
             .saturation(sent ? 1 : 0)
             .opacity(sent ? 1 : 0.55)
             .overlay(alignment: .bottomTrailing) {
                 if !sent {
-                    Image(systemName: failed ? "xmark.circle.fill" : "clock.fill")
-                        .font(.system(size: 7, weight: .bold))
-                        .symbolRenderingMode(.palette)
-                        .foregroundStyle(.white, failed ? AnyShapeStyle(Color.red) : AnyShapeStyle(.secondary))
-                        .offset(x: 3, y: 3)
+                    // A solid mark in the text colour (red when it failed),
+                    // cut out from the grey tile by a ring of the background.
+                    Group {
+                        if failed {
+                            Image(systemName: "xmark.circle.fill")
+                                .symbolRenderingMode(.palette)
+                                .foregroundStyle(.white, .red)
+                        } else {
+                            // One layer: the hands are holes that show the ring.
+                            Image(systemName: "clock.fill")
+                                .foregroundStyle(Color.primary)
+                        }
+                    }
+                    .font(.system(size: mark, weight: .bold))
+                    .background(Circle().fill(.background).padding(-1))
+                    .offset(x: mark * 0.4, y: mark * 0.4)
                 }
             }
             .help("\(kind.name): \(state)")
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(Text("\(kind.name) \(state)"))
+    }
+}
+
+/// A button's label that keeps one size whichever state it shows: as big as
+/// the bigger of the two, so neither the button nor what's beside it moves
+/// when "Connect" turns into "Checking…".
+public struct SteadyLabel<Idle: View, Working: View>: View {
+    let busy: Bool
+    let idle: Idle
+    let working: Working
+
+    public init(busy: Bool, @ViewBuilder idle: () -> Idle, @ViewBuilder working: () -> Working) {
+        self.busy = busy
+        self.idle = idle()
+        self.working = working()
+    }
+
+    public var body: some View {
+        ZStack {
+            idle.hidden()
+            working.hidden()
+            if busy { working } else { idle }
+        }
+    }
+}
+
+/// Room for a small spinner, kept whether or not it spins, so the buttons
+/// beside it stay where they are.
+public struct SpinnerSlot: View {
+    let busy: Bool
+
+    public init(busy: Bool) {
+        self.busy = busy
+    }
+
+    public var body: some View {
+        ProgressView()
+            .controlSize(.small)
+            .hidden()
+            .overlay {
+                if busy { ProgressView().controlSize(.small) }
+            }
+            .accessibilityHidden(!busy)
     }
 }
 

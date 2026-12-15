@@ -6,10 +6,13 @@ import SwiftData
 /// checking the Scrobbles and Charts screens. The apps load it with the
 /// launch argument `-ScrobbleKitSamplePlays YES`, into a database kept in
 /// memory. Add `-ScrobbleKitSamplePlaysCount 12345` for that many plays over
-/// about two years instead, to see the screens with large numbers.
+/// about two years instead, to see the screens with large numbers, and
+/// `-ScrobbleKitSampleStates YES` to leave the newest plays waiting or
+/// failed, to see every send state in the list.
 public enum SamplePlays {
     public static let launchArgument = "ScrobbleKitSamplePlays"
     public static let countArgument = "ScrobbleKitSamplePlaysCount"
+    public static let statesArgument = "ScrobbleKitSampleStates"
 
     public static var isRequested: Bool {
         UserDefaults.standard.bool(forKey: launchArgument)
@@ -23,7 +26,8 @@ public enum SamplePlays {
 
     @MainActor
     public static func seed(into context: ModelContext, source: ScrobbleSource, now: Date = Date(),
-                            calendar: Calendar = .current, count: Int? = SamplePlays.requestedCount) {
+                            calendar: Calendar = .current, count: Int? = SamplePlays.requestedCount,
+                            mixedStates: Bool = UserDefaults.standard.bool(forKey: SamplePlays.statesArgument)) {
         let catalog: [(artist: String, album: String, tracks: [String])] = [
             ("Low", "Double Negative", ["Quorum", "Dancing and Blood", "Fly", "Always Up", "Disarray"]),
             ("Björk", "Homogenic", ["Hunter", "Jóga", "Bachelorette", "All Is Full of Love"]),
@@ -47,6 +51,7 @@ public enum SamplePlays {
             return Int(state >> 33) % bound
         }
 
+        var inserted: [ScrobbleRecord] = []
         func insert(at listenedAt: Date) {
             let entry = catalog[weights[next(weights.count)]]
             let play = Scrobble(artist: entry.artist, track: entry.tracks[next(entry.tracks.count)], album: entry.album,
@@ -55,6 +60,7 @@ public enum SamplePlays {
             record.lastfmSent = true
             record.listenbrainzSent = true
             context.insert(record)
+            inserted.append(record)
         }
 
         if let count {
@@ -73,6 +79,15 @@ public enum SamplePlays {
                     guard let listenedAt = calendar.date(byAdding: .minute, value: minute, to: day), listenedAt < now else { continue }
                     insert(at: listenedAt)
                 }
+            }
+        }
+        if mixedStates {
+            // Newest first: waiting on both, failed, waiting on Last.fm only.
+            let newest = inserted.sorted { $0.listenedAt > $1.listenedAt }
+            for (index, record) in newest.prefix(3).enumerated() {
+                record.lastfmSent = false
+                record.listenbrainzSent = index == 2
+                record.permanentlyFailed = index == 1
             }
         }
         try? context.save()

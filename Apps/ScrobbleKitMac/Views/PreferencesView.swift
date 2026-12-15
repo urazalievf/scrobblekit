@@ -103,31 +103,28 @@ private struct GeneralPane: View {
 
 /// "Catch plays from my other devices": the Mac reads the account's Recently
 /// Played every few minutes, and says how much of its own listening Apple
-/// listed there. Off and disabled without ListenBrainz: its history is how
-/// plays another device already sent are skipped, so without it they would
-/// be sent twice.
+/// listed there. It works without ListenBrainz too (for someone with only
+/// Last.fm and no iPhone app it's the only way to catch iPhone plays), but
+/// then plays ScrobbleKit on iPhone already sent can't be skipped, so the
+/// line under it says so.
 private struct OtherDevicesSection: View {
     @Environment(MenuBarController.self) private var controller
-
-    private var listenbrainzConnected: Bool { controller.listenbrainzUser != nil }
-    private var isOn: Bool { controller.catchOtherDevices && listenbrainzConnected }
 
     var body: some View {
         Section {
             Toggle("Catch plays from my other devices", isOn: Binding(
-                get: { isOn },
+                get: { controller.catchOtherDevices },
                 set: { on in Task { await controller.setCatchOtherDevices(on) } }
             ))
-            .disabled(!listenbrainzConnected)
-            Text(listenbrainzConnected
-                 ? "Every 3 minutes, adds plays from your iPhone, iPad and CarPlay that no device sent."
-                 : "Needs ListenBrainz to skip plays your other devices sent.")
+            Text(controller.listenbrainzUser != nil
+                 ? "Checks every 3 minutes for plays from your iPhone, iPad and CarPlay."
+                 : "Without ListenBrainz, plays ScrobbleKit on iPhone sent may count twice.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
             if let error = controller.otherDevicesError {
                 Text(error).font(.caption).foregroundStyle(.red)
             }
-            if isOn {
+            if controller.catchOtherDevices {
                 LabeledContent("Last checked") {
                     if let last = controller.lastOtherDevicesCheck {
                         Text(last, format: .relative(presentation: .named))

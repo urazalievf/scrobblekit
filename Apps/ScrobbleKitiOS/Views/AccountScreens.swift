@@ -130,16 +130,12 @@ struct ListenBrainzAccountScreen: View {
                 .buttonBorderShape(.capsule)
             }
             Button(action: connect) {
-                HStack {
-                    Spacer()
-                    if isConnecting {
-                        ProgressView()
-                        Text("Checking…")
-                    } else {
-                        Text("Connect").fontWeight(.semibold)
-                    }
-                    Spacer()
+                SteadyLabel(busy: isConnecting) {
+                    Text("Connect").fontWeight(.semibold)
+                } working: {
+                    HStack { ProgressView(); Text("Checking…") }
                 }
+                .frame(maxWidth: .infinity)
             }
             .disabled(token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isConnecting)
             if let error {
@@ -237,7 +233,7 @@ struct LastFMAccountScreen: View {
             ) {
                 HStack(spacing: 16) {
                     Button(action: recheck) {
-                        if busy == .checking { ProgressView() } else { Text("Check Again").fontWeight(.semibold) }
+                        SteadyLabel(busy: busy == .checking) { Text("Check Again").fontWeight(.semibold) } working: { ProgressView() }
                     }
                     Button("Use Another Key") { showKeyForm(true) }
                 }
@@ -278,16 +274,12 @@ struct LastFMAccountScreen: View {
                 .autocorrectionDisabled()
                 .onSubmit(saveKey)
             Button(action: saveKey) {
-                HStack {
-                    Spacer()
-                    if busy == .saving {
-                        ProgressView()
-                        Text("Checking with Last.fm…")
-                    } else {
-                        Text("Check and Save Key").fontWeight(.semibold)
-                    }
-                    Spacer()
+                SteadyLabel(busy: busy == .saving) {
+                    Text("Check and Save Key").fontWeight(.semibold)
+                } working: {
+                    HStack { ProgressView(); Text("Checking with Last.fm…") }
                 }
+                .frame(maxWidth: .infinity)
             }
             .disabled(apiKey.isBlank || secret.isBlank || busy != nil)
             if let message, placement == .keyForm {
@@ -323,17 +315,13 @@ struct LastFMAccountScreen: View {
     private var login: some View {
         Section {
             Button(action: logIn) {
-                HStack {
-                    Spacer()
-                    if busy == .loggingIn {
-                        ProgressView()
-                        Text("Waiting for Last.fm…")
-                    } else {
-                        Label("Log In with Last.fm", systemImage: "person.crop.circle.badge.checkmark")
-                            .fontWeight(.semibold)
-                    }
-                    Spacer()
+                SteadyLabel(busy: busy == .loggingIn) {
+                    Label("Log In with Last.fm", systemImage: "person.crop.circle.badge.checkmark")
+                        .fontWeight(.semibold)
+                } working: {
+                    HStack { ProgressView(); Text("Waiting for Last.fm…") }
                 }
+                .frame(maxWidth: .infinity)
             }
             .disabled(busy != nil || model.queue.status.lastfm.isKeyRejected)
             if let message, placement == .login {

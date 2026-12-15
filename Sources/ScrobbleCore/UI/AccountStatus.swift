@@ -115,7 +115,7 @@ public enum RejectedKeyCopy {
         case 10: "Check the key on your Last.fm API account."
         case 13: "Copy the shared secret again."
         case 26: "Use another key."
-        case 33: "Scrobbling doesn't need Pro, so Check Again later."
+        case 33: "Scrobbling doesn't need Pro. Check again later."
         default: "Check the key, then Check Again."
         }
         return todo + (listenbrainzConnected ? " Plays still go to ListenBrainz." : " Plays wait here.")

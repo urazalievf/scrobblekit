@@ -31,7 +31,7 @@ extension MusicAuthorization.Status {
         case .denied:
             "Turn on Media & Apple Music for ScrobbleKit in Settings."
         case .restricted:
-            "Screen Time or a device profile blocks it on this iPhone."
+            "Screen Time or a device profile blocks it. Ask whoever manages this iPhone to allow it."
         default:
             "ScrobbleKit can't see what you play until you allow it."
         }
@@ -98,7 +98,7 @@ struct BackgroundRefreshState: Equatable {
     /// What's wrong and what to do, or nil when background checks can run.
     var note: String? {
         if status == .restricted {
-            return "Screen Time or a device profile turned it off on this iPhone."
+            return "Screen Time or a device profile blocks it. Ask whoever manages this iPhone to allow it."
         }
         if lowPowerMode {
             return "Paused while Low Power Mode is on."

@@ -24,7 +24,8 @@ final class ScreenCopyTests: XCTestCase {
             .invalidSession, .invalidAPIKey, .serviceOffline, .invalidSignature, .temporaryError,
             .rateLimitExceeded, .apiKeySuspended, .proRequired,
             .api(code: 14, message: "Unauthorized Token - This token has not been authorized by the user, so try again"),
-            .api(code: 6, message: ""),
+            .api(code: 4, message: ""), .api(code: 6, message: ""), .api(code: 8, message: "Operation failed"),
+            .api(code: 15, message: ""), .api(code: 99, message: String(repeating: "Something long. ", count: 8)),
             .httpStatus(404), .httpStatus(500), .httpStatus(503), .unexpectedResponse, .invalidBatchSize(51),
         ]
         let listenbrainz: [ListenBrainzError] = [
@@ -113,10 +114,51 @@ final class ScreenCopyTests: XCTestCase {
         XCTAssertEqual(retrying.level, .attention)
     }
 
+    func testEveryErrorSaysWhatHappened() {
+        func text(_ error: Error, _ service: String) -> String { ConnectionMessage.text(for: error, service: service) }
+
+        for service in ["ListenBrainz", "Last.fm"] {
+            for error in everyError {
+                let said = text(error, service)
+                XCTAssertFalse(said.contains("didn't take that"), "vague for \(error): \(said)")
+                let known = error is URLError || error is LastFMError || error is ListenBrainzError
+                    || error is KeychainError || error is LastFMKeyError
+                if known {
+                    XCTAssertFalse(said.contains("Something went wrong"), "falls back for \(error): \(said)")
+                }
+            }
+        }
+
+        XCTAssertEqual(text(LastFMError.unexpectedResponse, "Last.fm"),
+                       "Last.fm sent an answer ScrobbleKit couldn't read. Try again later.")
+        XCTAssertEqual(text(ListenBrainzError.unexpectedResponse, "ListenBrainz"),
+                       "ListenBrainz sent an answer ScrobbleKit couldn't read. Try again later.")
+        XCTAssertEqual(text(LastFMError.api(code: 14, message: "Unauthorized Token"), "Last.fm"),
+                       "Allow access on Last.fm, then try again.")
+        XCTAssertEqual(text(ListenBrainzError.badRequest(message: "track_metadata missing"), "ListenBrainz"),
+                       "ListenBrainz refused this request.")
+        XCTAssertEqual(text(ListenBrainzError.badRequest(message: ""), "ListenBrainz"),
+                       "ListenBrainz refused this request.")
+
+        // A mistake inside the app is said as one, never as the user's.
+        for (error, service) in [(LastFMError.invalidBatchSize(51) as Error, "Last.fm"),
+                                 (ListenBrainzError.invalidListenCount(.single, 2) as Error, "ListenBrainz")] {
+            let said = text(error, service)
+            XCTAssertTrue(said.contains("ScrobbleKit"), said)
+            XCTAssertTrue(said.contains(service), said)
+            XCTAssertNil(said.range(of: #"\b(you|your)\b"#, options: [.regularExpression, .caseInsensitive]), said)
+        }
+
+        // The same words whichever screen asks.
+        XCTAssertEqual(text(LastFMError.unexpectedResponse, "ListenBrainz"), text(LastFMError.unexpectedResponse, "Last.fm"))
+    }
+
     func testRefusedKeyIsSaidWithoutCodes() {
         XCTAssertEqual(AccountStatus.lastFM(user: "u", hasKey: true, state: .keyRejected(code: 10)).text, "Key refused")
         XCTAssertFalse(RejectedKeyCopy.message(10).contains("error"), RejectedKeyCopy.message(10))
         XCTAssertTrue(RejectedKeyCopy.message(10, listenbrainzConnected: true).contains("ListenBrainz"))
         XCTAssertFalse(RejectedKeyCopy.message(10, listenbrainzConnected: false).contains("ListenBrainz"))
+        XCTAssertEqual(RejectedKeyCopy.message(33, listenbrainzConnected: false),
+                       "Scrobbling doesn't need Pro. Check again later. Plays wait here.")
     }
 }

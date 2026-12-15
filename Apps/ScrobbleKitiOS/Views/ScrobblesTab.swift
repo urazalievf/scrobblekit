@@ -2,6 +2,7 @@ import MusicKit
 import ScrobbleCore
 import SwiftData
 import SwiftUI
+import UIKit
 
 /// This iPhone's scrobbles, a day at a time, under the sync status and
 /// what's playing.
@@ -36,21 +37,31 @@ struct ScrobblesTab: View {
                     .tint(.blue)
                 }
             }
-            .environment(\.connectedServices, model.connectedServices)
+            .environment(\.connectedServices, connectedServices)
             .animation(.smooth, value: model.nowPlaying?.id)
             .navigationTitle("Scrobbles")
             .refreshable { await model.sync() }
         }
     }
+
+    private var connectedServices: Set<ServiceKind> {
+        #if DEBUG
+        // Sample send states show against both services.
+        if UserDefaults.standard.bool(forKey: SamplePlays.statesArgument) { return Set(ServiceKind.allCases) }
+        #endif
+        return model.connectedServices
+    }
 }
 
-private struct StatusCard: View {
+/// Internal rather than private only so the debug demo states can live in
+/// their own file.
+struct StatusCard: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     /// Opens Settings: nil for the list, or one account.
     let openSettings: (ServiceKind?) -> Void
 
-    /// What the card shows.
+    /// What the card shows. `StatusCardDemo.swift` has made-up ones for debug builds.
     struct Shown: Equatable {
         var summary: StatusSummary
         var listenbrainz: AccountStatus
@@ -81,9 +92,11 @@ private struct StatusCard: View {
         let summary = shown.summary
         // Two fixed rows: the state and Sync, then the services and when it
         // last synced. Nothing in them changes size as numbers and times
-        // change. At accessibility text sizes they stack, decided by the text
-        // size alone.
+        // change. From xLarge text the last sync gets its own line, so the
+        // services keep their full names on a small iPhone; at accessibility
+        // sizes everything stacks. Decided by the text size alone.
         let stacks = dynamicTypeSize.isAccessibilitySize
+        let syncLine = dynamicTypeSize >= .xLarge
         VStack(alignment: .leading, spacing: 12) {
             if stacks {
                 headline(summary)
@@ -99,6 +112,14 @@ private struct StatusCard: View {
             if stacks {
                 VStack(alignment: .leading, spacing: 8) {
                     chips
+                    if !nothingConnected { lastSyncText }
+                }
+            } else if syncLine {
+                VStack(alignment: .leading, spacing: 8) {
+                    // Full names: there's room on this line, and a shrunk
+                    // name is harder to read than a wider row.
+                    HStack(spacing: 8) { chips }
+                        .fixedSize(horizontal: true, vertical: false)
                     if !nothingConnected { lastSyncText }
                 }
             } else {
@@ -138,6 +159,9 @@ private struct StatusCard: View {
                     .foregroundStyle(.secondary)
             }
         }
+        // Always its full height: a list row can offer less while it
+        // settles, and the service names would shrink to fit.
+        .fixedSize(horizontal: false, vertical: true)
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(14)
         .background {
@@ -233,12 +257,23 @@ private struct StatusCard: View {
         .fixedSize()
     }
 
-    /// The longest last-sync texts, in the user's language.
+    /// The widest last-sync texts, in the user's language: every form it
+    /// can show (now, seconds, minutes, hours, days, weeks, months, years and
+    /// "Not synced yet"), measured in the slot's font. The three widest
+    /// leave room for the small differences between text sizes.
     private static let lastSyncTemplates: [String] = {
         let now = Date()
         let style = Date.RelativeFormatStyle(presentation: .named)
-        return [String(localized: "Not synced yet")]
-            + [59 * 60, 23 * 3600, 6 * 86_400].map { now.addingTimeInterval(-Double($0)).formatted(style) }
+        let minute = 60, hour = 3600, day = 86_400
+        let ago = Array(0...59) + (1...59).map { $0 * minute } + (1...23).map { $0 * hour }
+            + (1...6).map { $0 * day } + (1...4).map { $0 * 7 * day } + (1...11).map { $0 * 30 * day }
+            + (1...30).map { $0 * 365 * day }
+        let texts = Set(ago.map { now.addingTimeInterval(-Double($0)).formatted(style) })
+            .union([String(localized: "Not synced yet")])
+        let size = UIFont.preferredFont(forTextStyle: .caption2).pointSize
+        let font = UIFont.monospacedDigitSystemFont(ofSize: size, weight: .regular)
+        func width(_ text: String) -> CGFloat { (text as NSString).size(withAttributes: [.font: font]).width }
+        return Array(texts.sorted { width($0) > width($1) }.prefix(3))
     }()
 
     @ViewBuilder
@@ -269,33 +304,6 @@ private struct StatusCard: View {
         }
     }
 }
-
-#if DEBUG
-extension StatusCard.Shown {
-    /// `-ScrobbleKitStatusDemo ok|busy|failed`: the card in a made-up state,
-    /// short or long, for checking that it keeps its size.
-    fileprivate static func demo(_ name: String?) -> Self? {
-        let connected = AccountStatus(tone: .good, text: "Working")
-        return switch name {
-        case "ok":
-            Self(summary: StatusSummary(level: .good, headline: "All caught up"), listenbrainz: connected, lastfm: connected,
-                 nothingConnected: false, lastSync: Date().addingTimeInterval(-60), isSyncing: false, failuresLead: false,
-                 musicAccess: .authorized)
-        case "busy":
-            Self(summary: StatusSummary(level: .attention, headline: "12,345 scrobbles waiting"), listenbrainz: connected,
-                 lastfm: AccountStatus(tone: .attention, text: "Retrying"), nothingConnected: false, lastSync: nil,
-                 isSyncing: true, failuresLead: false, musicAccess: .authorized)
-        case "failed":
-            Self(summary: StatusSummary(level: .problem, headline: "12,345 scrobbles failed"),
-                 listenbrainz: AccountStatus(tone: .problem, text: "Token no longer valid"),
-                 lastfm: AccountStatus(tone: .problem, text: "Key refused"), nothingConnected: false,
-                 lastSync: Date().addingTimeInterval(-59 * 60), isSyncing: false, failuresLead: true, musicAccess: .authorized)
-        default:
-            nil
-        }
-    }
-}
-#endif
 
 /// A service in the status card: its tile, name and a coloured dot. Tapping
 /// it opens the account.

@@ -168,11 +168,13 @@ private struct ListenBrainzAccountPane: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 Spacer()
-                if isConnecting { ProgressView().controlSize(.small) }
-                Button(isConnecting ? "Checking…" : "Connect", action: connect)
-                    .buttonStyle(.borderedProminent)
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(token.isBlank || isConnecting)
+                SpinnerSlot(busy: isConnecting)
+                Button(action: connect) {
+                    SteadyLabel(busy: isConnecting) { Text("Connect") } working: { Text("Checking…") }
+                }
+                .buttonStyle(.borderedProminent)
+                .keyboardShortcut(.defaultAction)
+                .disabled(token.isBlank || isConnecting)
             }
         }
     }
@@ -261,12 +263,12 @@ private struct LastFMAccountPane: View {
         ) {
             HStack(spacing: 8) {
                 Button(action: recheck) {
-                    Text(busy == .checking ? "Checking…" : "Check Again")
+                    SteadyLabel(busy: busy == .checking) { Text("Check Again") } working: { Text("Checking…") }
                 }
                 .disabled(busy != nil)
                 Button("Use Another Key…") { showingKeyForm = true }
                     .disabled(busy == .saving)
-                if busy == .checking { ProgressView().controlSize(.small) }
+                SpinnerSlot(busy: busy == .checking)
             }
             .controlSize(.small)
             .padding(.top, 2)
@@ -313,7 +315,7 @@ private struct LastFMAccountPane: View {
                 Link("Find a key you already made", destination: ServiceLinks.lastfmAPIAccounts)
                     .font(.callout)
                 Spacer()
-                if busy == .saving { ProgressView().controlSize(.small) }
+                SpinnerSlot(busy: busy == .saving)
                 if showingKeyForm {
                     Button("Cancel") {
                         showingKeyForm = false
@@ -322,10 +324,12 @@ private struct LastFMAccountPane: View {
                     .keyboardShortcut(.cancelAction)
                     .disabled(busy == .saving)
                 }
-                Button(busy == .saving ? "Checking with Last.fm…" : "Check and Save Key", action: saveKey)
-                    .buttonStyle(.borderedProminent)
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(apiKey.isBlank || secret.isBlank || busy != nil)
+                Button(action: saveKey) {
+                    SteadyLabel(busy: busy == .saving) { Text("Check and Save Key") } working: { Text("Checking…") }
+                }
+                .buttonStyle(.borderedProminent)
+                .keyboardShortcut(.defaultAction)
+                .disabled(apiKey.isBlank || secret.isBlank || busy != nil)
             }
         } header: {
             Text("Your API key")
@@ -357,12 +361,18 @@ private struct LastFMAccountPane: View {
                     .font(.callout)
                     .foregroundStyle(.secondary)
                 Spacer()
-                if busy == .loggingIn { ProgressView().controlSize(.small) }
-                Button(busy == .loggingIn ? "Waiting for Last.fm…" : "Log In with Last.fm…", action: logIn)
-                    .buttonStyle(.borderedProminent)
-                    // With the key form open below, Return saves the key.
-                    .keyboardShortcut(showingKeyForm ? nil : .defaultAction)
-                    .disabled(busy != nil || controller.queue.status.lastfm.isKeyRejected)
+                SpinnerSlot(busy: busy == .loggingIn)
+                Button(action: logIn) {
+                    SteadyLabel(busy: busy == .loggingIn) {
+                        Text("Log In with Last.fm…")
+                    } working: {
+                        Text("Waiting for Last.fm…")
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                // With the key form open below, Return saves the key.
+                .keyboardShortcut(showingKeyForm ? nil : .defaultAction)
+                .disabled(busy != nil || controller.queue.status.lastfm.isKeyRejected)
             }
             if let message, placement == .login {
                 InlineMessage(message, kind: messageKind)
