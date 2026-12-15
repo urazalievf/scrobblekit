@@ -79,10 +79,10 @@ public enum RetryPolicy {
     ]
 
     /// True when the record still has a service to send to, hasn't given up,
-    /// and its wait (if any) is over. A listen ListenBrainz refused leaves
-    /// only Last.fm to send to.
+    /// and its wait (if any) is over. A listen ListenBrainz refused, or a
+    /// play Last.fm ignored, is no longer owed to that service.
     public static func isDue(_ record: ScrobbleRecord, now: Date = Date()) -> Bool {
-        guard !record.permanentlyFailed, !record.lastfmSent || record.owesListenBrainz else { return false }
+        guard !record.permanentlyFailed, record.owesLastFM || record.owesListenBrainz else { return false }
         guard let next = record.nextAttemptAt else { return true }
         return next <= now
     }

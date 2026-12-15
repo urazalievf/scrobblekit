@@ -66,6 +66,12 @@ public final class ScrobbleRecord {
     /// there again until `ScrobbleQueue.retryNow`. Last.fm still gets the
     /// play. Optional so existing stores migrate without a default.
     public var listenbrainzRefusal: String?
+    /// Last.fm's ignored-message code when it answered but didn't count the
+    /// play (1 artist ignored, 2 track ignored, 3 too old, 4 too new); nil
+    /// unless it did. Sending it again won't change that, so it isn't sent
+    /// there again until `ScrobbleQueue.retryNow`. ListenBrainz still gets
+    /// the play. Optional so existing stores migrate without a default.
+    public var lastfmIgnored: Int?
 
     public init(_ scrobble: Scrobble, source: ScrobbleSource, createdAt: Date = Date()) {
         id = UUID()
@@ -89,6 +95,7 @@ public final class ScrobbleRecord {
         self.createdAt = createdAt
         permanentlyFailed = false
         listenbrainzRefusal = nil
+        lastfmIgnored = nil
     }
 
     /// The play as the API clients send it. A stored duration of 0 becomes nil.
@@ -107,4 +114,24 @@ public final class ScrobbleRecord {
     /// True while ListenBrainz may still take the play: not sent, and not
     /// refused.
     public var owesListenBrainz: Bool { !listenbrainzSent && listenbrainzRefusal == nil }
+
+    /// True while Last.fm may still take the play: not sent, and not ignored.
+    public var owesLastFM: Bool { !lastfmSent && lastfmIgnored == nil }
+
+    /// Last.fm answered and won't count the play: it isn't on Last.fm and
+    /// isn't being sent there.
+    public var lastfmGaveUp: Bool { lastfmIgnored != nil }
+
+    /// Why Last.fm didn't count the play, as shown to the user; nil unless
+    /// it ignored it.
+    public var lastfmIgnoredReason: String? {
+        guard let code = lastfmIgnored else { return nil }
+        return switch code {
+        case 1: "Last.fm ignored it: artist ignored"
+        case 2: "Last.fm ignored it: track ignored"
+        case 3: "Last.fm ignored it: too old"
+        case 4: "Last.fm ignored it: too new"
+        default: "Last.fm ignored it (code \(code))"
+        }
+    }
 }

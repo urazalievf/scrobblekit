@@ -142,6 +142,60 @@ final class QueueReliabilityTests: XCTestCase {
         RetryPolicy.recordFailure(on: record, error: "busy", transient: true, now: now, minimumDelay: 7200)
         XCTAssertEqual(record.nextAttemptAt, now + 7200)
     }
+
+    // MARK: Q2: plays Last.fm ignored
+
+    // A play Last.fm answered but didn't count (too old, an ignored artist)
+    // used to get a green "sent" badge without being on Last.fm.
+    func testIgnoredTooOldIsNotSentButStopsRetrying() async throws {
+        let lastfm = StubTransport(Self.lastfmAnswer(2, ignoredCodes: [0, 3]))
+        let lb = StubTransport(Self.lbOK)
+        let token = LockedBox<String?>(nil)
+        let queue = queue(lastfm: lastfm, listenbrainz: lb, token: token)
+        let records = try store(2)
+
+        let report = await queue.flush(now: now)
+        let ignored = records[1]
+        XCTAssertTrue(records[0].lastfmSent)
+        XCTAssertFalse(ignored.lastfmSent, "Last.fm didn't count it")
+        XCTAssertEqual(ignored.lastfmIgnored, 3)
+        XCTAssertTrue(ignored.lastfmGaveUp)
+        XCTAssertFalse(ignored.owesLastFM)
+        XCTAssertEqual(ignored.lastError, "Last.fm ignored it: too old")
+        XCTAssertEqual(ignored.attempts, 0)
+        XCTAssertNil(ignored.nextAttemptAt)
+        XCTAssertTrue(RetryPolicy.isDue(ignored, now: now), "still owed to ListenBrainz")
+        XCTAssertEqual(report.lastfmSent, 1)
+        XCTAssertEqual(queue.pendingCount(now: now), 0, "nothing left for Last.fm")
+        XCTAssertEqual(queue.failedCount(), 0)
+
+        _ = await queue.flush(now: now + 3600)
+        XCTAssertEqual(lastfm.requests.count, 1, "not sent to Last.fm again")
+
+        token.value = "TOKEN"
+        _ = await queue.flush(now: now + 7200)
+        XCTAssertTrue(ignored.listenbrainzSent, "ListenBrainz still gets it")
+        XCTAssertEqual(lastfm.requests.count, 1)
+        XCTAssertEqual(ignored.lastError, "Last.fm ignored it: too old", "the reason still shows")
+        XCTAssertFalse(RetryPolicy.isDue(ignored, now: now + 7200), "nothing left to send")
+
+        queue.retryNow(ignored)
+        XCTAssertNil(ignored.lastfmIgnored, "Retry asks Last.fm again")
+        XCTAssertTrue(ignored.owesLastFM)
+    }
+
+    func testIgnoredReasons() {
+        let record = ScrobbleRecord(Scrobble(artist: "A", track: "B", listenedAt: now), source: .poll, createdAt: now)
+        XCTAssertNil(record.lastfmIgnoredReason)
+        let reasons = [1, 2, 3, 4, 9].map { code -> String? in
+            record.lastfmIgnored = code
+            return record.lastfmIgnoredReason
+        }
+        XCTAssertEqual(reasons, [
+            "Last.fm ignored it: artist ignored", "Last.fm ignored it: track ignored",
+            "Last.fm ignored it: too old", "Last.fm ignored it: too new", "Last.fm ignored it (code 9)",
+        ])
+    }
 }
 
 // MARK: - Helpers

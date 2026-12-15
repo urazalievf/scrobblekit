@@ -296,15 +296,22 @@ public final class ScrobbleQueue {
                 failures[id] = failures[id].map { $0.combined(with: failure) } ?? failure
             }
         }
+        // Plays a service answered for but won't take: ListenBrainz refused
+        // them, or Last.fm ignored them.
         var refused: Set<ObjectIdentifier> = []
         func refuse(_ record: ScrobbleRecord, _ reason: String) {
             record.listenbrainzRefusal = reason
             record.lastError = reason
             refused.insert(ObjectIdentifier(record))
         }
+        func ignore(_ record: ScrobbleRecord, _ code: Int) {
+            record.lastfmIgnored = code
+            accepted(record)
+            refused.insert(ObjectIdentifier(record))
+        }
 
-        await flushLastFM(wantsLastFM ? due.filter { !$0.lastfmSent } : [], sessionKey: sessionKey,
-                          report: &report, fail: fail)
+        await flushLastFM(wantsLastFM ? due.filter(\.owesLastFM) : [], sessionKey: sessionKey,
+                          report: &report, fail: fail, ignore: ignore)
         // Plays deleted while Last.fm answered are left out.
         let forListenBrainz = due.filter { isStored($0) && $0.owesListenBrainz && !Self.awaitsPlayedTime($0, now: now) }
         await flushListenBrainz(wantsListenBrainz ? forListenBrainz : [], token: credentials.listenbrainzToken,
@@ -325,7 +332,7 @@ public final class ScrobbleQueue {
 
     private func flushLastFM(
         _ pending: [ScrobbleRecord], sessionKey: String?,
-        report: inout FlushReport, fail: ([ScrobbleRecord], Failure) -> Void
+        report: inout FlushReport, fail: ([ScrobbleRecord], Failure) -> Void, ignore: (ScrobbleRecord, Int) -> Void
     ) async {
         guard !status.lastfm.waitsForUser else { return }
         guard let lastfm, let sessionKey else {
@@ -343,13 +350,16 @@ public final class ScrobbleQueue {
                 let result = try await lastfm.scrobble(batch.map(\.scrobble), sessionKey: sessionKey)
                 for (index, record) in batch.enumerated() where isStored(record) {
                     let code = index < result.ignoredCodes.count ? result.ignoredCodes[index] : 0
-                    if code == Self.dailyLimitCode {
-                        fail([record], Failure(message: "Last.fm daily scrobble limit reached"))
-                    } else {
-                        // Accepted, or ignored for a reason a retry won't change.
+                    switch code {
+                    case 0:
                         record.lastfmSent = true
                         accepted(record)
                         report.lastfmSent += 1
+                    case Self.dailyLimitCode:
+                        fail([record], Failure(message: "Last.fm daily scrobble limit reached"))
+                    default:
+                        // Ignored for a reason a retry won't change.
+                        ignore(record, code)
                     }
                 }
                 if self.lastfm?.apiKey == lastfm.apiKey { status.lastfm = .ok }
@@ -416,14 +426,15 @@ public final class ScrobbleQueue {
         }
     }
 
-    /// A service took the play. Its earlier failures stop counting, so they
-    /// don't use up the tries of a service that still owes it, and its error
-    /// goes away unless ListenBrainz refused it.
+    /// A service took the play, or answered that it never will. Its earlier
+    /// failures stop counting, so they don't use up the tries of a service
+    /// that still owes it, and its error goes away unless ListenBrainz
+    /// refused it or Last.fm ignored it.
     private func accepted(_ record: ScrobbleRecord) {
         record.attempts = 0
         record.transientFailures = 0
         record.nextAttemptAt = nil
-        record.lastError = record.listenbrainzRefusal
+        record.lastError = record.listenbrainzRefusal ?? record.lastfmIgnoredReason
     }
 
     /// Why sending a play to a service failed in this flush.
@@ -530,7 +541,7 @@ public final class ScrobbleQueue {
         let wantsListenBrainz = credentials.listenbrainzToken != nil
         let unsent = (try? unsentRecords(lastfm: wantsLastFM, listenbrainz: wantsListenBrainz)) ?? []
         return unsent.filter {
-            (wantsLastFM && !$0.lastfmSent)
+            (wantsLastFM && $0.owesLastFM)
                 || (wantsListenBrainz && $0.owesListenBrainz && !Self.awaitsPlayedTime($0, now: now))
         }.count
     }
@@ -541,8 +552,8 @@ public final class ScrobbleQueue {
         return (try? context.fetchCount(FetchDescriptor(predicate: failed))) ?? 0
     }
 
-    /// Clears the failure state, and a ListenBrainz refusal, so the next
-    /// flush sends the record again.
+    /// Clears the failure state, a ListenBrainz refusal and a Last.fm
+    /// ignore, so the next flush sends the record again.
     public func retryNow(_ record: ScrobbleRecord) {
         guard isStored(record) else { return }
         record.attempts = 0
@@ -551,6 +562,7 @@ public final class ScrobbleQueue {
         record.nextAttemptAt = nil
         record.lastError = nil
         record.listenbrainzRefusal = nil
+        record.lastfmIgnored = nil
         save()
     }
 
@@ -666,10 +678,11 @@ public final class ScrobbleQueue {
         case (true, true):
             predicate = #Predicate {
                 $0.permanentlyFailed == false
-                    && ($0.lastfmSent == false || ($0.listenbrainzSent == false && $0.listenbrainzRefusal == nil))
+                    && (($0.lastfmSent == false && $0.lastfmIgnored == nil)
+                        || ($0.listenbrainzSent == false && $0.listenbrainzRefusal == nil))
             }
         case (true, false):
-            predicate = #Predicate { $0.permanentlyFailed == false && $0.lastfmSent == false }
+            predicate = #Predicate { $0.permanentlyFailed == false && $0.lastfmSent == false && $0.lastfmIgnored == nil }
         case (false, true):
             predicate = #Predicate {
                 $0.permanentlyFailed == false && $0.listenbrainzSent == false && $0.listenbrainzRefusal == nil

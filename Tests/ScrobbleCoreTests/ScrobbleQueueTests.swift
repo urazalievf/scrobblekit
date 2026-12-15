@@ -98,13 +98,17 @@ final class ScrobbleQueueTests: XCTestCase {
         XCTAssertEqual(record.nextAttemptAt, now + 600)
     }
 
-    func testIgnoredByLastFMCountsAsSentExceptDailyLimit() async throws {
+    func testIgnoredByLastFMIsNotRetriedExceptDailyLimit() async throws {
         let lastfm = StubTransport(lastfmAccepted(2, ignoredCodes: [3, 5]))
         let queue = queue(lastfm: lastfm, listenbrainz: StubTransport(lbOK))
         let records = try await enqueue(queue, ["TooOld", "DailyLimit"])
         _ = await queue.flush(now: now)
-        XCTAssertTrue(records[0].lastfmSent, "code 3 (timestamp too old) won't change on retry")
+        XCTAssertFalse(records[0].lastfmSent, "code 3 (timestamp too old): not on Last.fm")
+        XCTAssertEqual(records[0].lastfmIgnored, 3)
+        XCTAssertFalse(records[0].owesLastFM, "and it won't change on retry")
         XCTAssertFalse(records[1].lastfmSent, "code 5 (daily limit) is retried later")
+        XCTAssertNil(records[1].lastfmIgnored)
+        XCTAssertTrue(records[1].owesLastFM)
         XCTAssertEqual(records[1].attempts, 1)
     }
 
