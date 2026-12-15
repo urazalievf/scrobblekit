@@ -1,0 +1,194 @@
+import SwiftData
+import XCTest
+@testable import ScrobbleCore
+
+/// Sending under bad conditions: no connection for days, accounts changing
+/// mid-send, plays a service won't take.
+@MainActor
+final class QueueReliabilityTests: XCTestCase {
+    private var container: ModelContainer!
+    private var defaults: UserDefaults!
+    private let now = Date(timeIntervalSince1970: 1_800_000_000)
+    private nonisolated static var lbOK: StubTransport.Response { .json(#"{"status":"ok"}"#) }
+    private nonisolated static var offline: StubTransport.Response { .failure(URLError(.notConnectedToInternet)) }
+
+    override func setUpWithError() throws {
+        container = try ModelContainerFactory.inMemory()
+        defaults = MemoryDefaults()
+    }
+
+    private func queue(
+        lastfm: any HTTPTransport, listenbrainz: any HTTPTransport,
+        sessionKey: LockedBox<String?> = LockedBox("SK"), token: LockedBox<String?> = LockedBox("TOKEN")
+    ) -> ScrobbleQueue {
+        ScrobbleQueue(
+            context: container.mainContext,
+            lastfm: LastFMClient(apiKey: "key", sharedSecret: "secret", transport: lastfm),
+            listenbrainz: ListenBrainzClient(transport: listenbrainz),
+            resolver: nil,
+            credentials: { Credentials(lastfmSessionKey: sessionKey.value, listenbrainzToken: token.value) },
+            defaults: defaults
+        )
+    }
+
+    /// Stores `count` plays found in Recently Played, five minutes apart,
+    /// oldest first, named "Track 1" to "Track <count>".
+    private func store(_ count: Int) throws -> [ScrobbleRecord] {
+        let records = (1...count).map { index in
+            ScrobbleRecord(
+                Scrobble(artist: "Artist", track: "Track \(index)", durationSec: 200,
+                         listenedAt: now - Double((count - index + 1) * 300)),
+                source: .poll, createdAt: now
+            )
+        }
+        records.forEach(container.mainContext.insert)
+        try container.mainContext.save()
+        return records
+    }
+
+    // MARK: Q1: transient errors
+
+    // Offline (or a service down) for days used to give every waiting play
+    // up for good after its 10th try, about four days in.
+    func testOfflineForAWeekNeverGivesUp() async throws {
+        let clock = FakeClock(start: now)
+        let online = LockedBox(false)
+        let lastfm = ClosureTransport { request in
+            online.value ? Self.lastfmAnswer(request.scrobbledTracks.count) : Self.offline
+        }
+        let lb = ClosureTransport { _ in online.value ? Self.lbOK : Self.offline }
+        let queue = queue(lastfm: lastfm, listenbrainz: lb)
+        let record = try store(1)[0]
+
+        let weekLater = clock.now() + 7 * 24 * 3600
+        var flushes = 0
+        var longestWait: TimeInterval = 0
+        while clock.now() < weekLater {
+            _ = await queue.flush(now: clock.now())
+            flushes += 1
+            guard !record.permanentlyFailed, let next = record.nextAttemptAt else { break }
+            longestWait = max(longestWait, next.timeIntervalSince(clock.now()))
+            clock.advance(by: next.timeIntervalSince(clock.now()) + 1)
+        }
+
+        XCTAssertFalse(record.permanentlyFailed)
+        XCTAssertEqual(record.attempts, 0, "being offline isn't the play's fault")
+        XCTAssertGreaterThanOrEqual(flushes, 30)
+        XCTAssertLessThanOrEqual(longestWait, 3600, "tried at least once an hour")
+        XCTAssertEqual(record.lastError, URLError(.notConnectedToInternet).localizedDescription)
+
+        online.value = true
+        _ = await queue.flush(now: clock.now())
+        XCTAssertTrue(record.lastfmSent)
+        XCTAssertTrue(record.listenbrainzSent)
+        XCTAssertNil(record.lastError)
+        XCTAssertNil(record.nextAttemptAt)
+    }
+
+    // An error that says something is wrong with the play still gives it up
+    // after ten tries, as before.
+    func testPlayErrorsStillGiveUpAfterTen() async throws {
+        let invalid = StubTransport.Response.json(#"{"error":6,"message":"Invalid parameters"}"#, status: 400)
+        let lastfm = StubTransport(Array(repeating: invalid, count: 10))
+        let queue = queue(lastfm: lastfm, listenbrainz: StubTransport(), token: LockedBox(nil))
+        let record = try store(1)[0]
+
+        var clock = now
+        for _ in 0..<10 {
+            _ = await queue.flush(now: clock)
+            clock = (record.nextAttemptAt ?? clock) + 1
+        }
+        XCTAssertEqual(lastfm.requests.count, 10)
+        XCTAssertEqual(record.attempts, 10)
+        XCTAssertTrue(record.permanentlyFailed)
+        XCTAssertEqual(queue.failedCount(), 1)
+    }
+
+    func testTransientClassification() {
+        let transient: [Error] = [
+            URLError(.notConnectedToInternet), URLError(.timedOut), URLError(.networkConnectionLost),
+            URLError(.cannotFindHost), URLError(.dnsLookupFailed),
+            LastFMError.httpStatus(500), LastFMError.httpStatus(503),
+            LastFMError(code: 11, message: "Service Offline"), LastFMError(code: 16, message: "Temporary error"),
+            LastFMError(code: 29, message: "Rate limit exceeded"),
+            ListenBrainzError.rateLimited(retryAfter: nil), ListenBrainzError.httpStatus(500), ListenBrainzError.httpStatus(503),
+        ]
+        for error in transient {
+            XCTAssertTrue(RetryPolicy.isTransient(error), "\(error)")
+        }
+        let playErrors: [Error] = [
+            LastFMError(code: 6, message: "Invalid parameters"), LastFMError.httpStatus(404), LastFMError.unexpectedResponse,
+            ListenBrainzError.badRequest(message: "Value for track_name is too long."), ListenBrainzError.unexpectedResponse,
+            URLError(.badServerResponse),
+        ]
+        for error in playErrors {
+            XCTAssertFalse(RetryPolicy.isTransient(error), "\(error)")
+        }
+    }
+
+    // Each failure that isn't the play's fault waits a little longer, up to
+    // an hour; a Retry-After still lengthens it.
+    func testTransientFailuresBackOffToAnHour() {
+        let record = ScrobbleRecord(Scrobble(artist: "A", track: "B", listenedAt: now - 600), source: .poll, createdAt: now)
+        var waits: [TimeInterval] = []
+        for _ in 0..<6 {
+            RetryPolicy.recordFailure(on: record, error: "offline", transient: true, now: now)
+            waits.append(record.nextAttemptAt!.timeIntervalSince(now))
+        }
+        XCTAssertEqual(waits, [30, 120, 600, 3600, 3600, 3600])
+        XCTAssertEqual(record.attempts, 0)
+        XCTAssertFalse(record.permanentlyFailed)
+
+        RetryPolicy.recordFailure(on: record, error: "busy", transient: true, now: now, minimumDelay: 7200)
+        XCTAssertEqual(record.nextAttemptAt, now + 7200)
+    }
+}
+
+// MARK: - Helpers
+
+extension QueueReliabilityTests {
+    /// Last.fm's answer to a `track.scrobble` of `count` plays: each accepted,
+    /// or ignored with its code in `ignoredCodes`.
+    nonisolated static func lastfmAnswer(_ count: Int, ignoredCodes: [Int]? = nil) -> StubTransport.Response {
+        let codes = ignoredCodes ?? Array(repeating: 0, count: count)
+        let items = codes.map { ##"{"ignoredMessage":{"code":"\##($0)","#text":""}}"## }.joined(separator: ",")
+        let ignored = codes.filter { $0 != 0 }.count
+        return .json(##"{"scrobbles":{"@attr":{"accepted":\##(count - ignored),"ignored":\##(ignored)},"scrobble":[\##(items)]}}"##)
+    }
+}
+
+/// Answers each request with what `respond` returns for it, for tests whose
+/// answer depends on the request (which plays it carries, whether the
+/// network is up).
+private final class ClosureTransport: HTTPTransport, @unchecked Sendable {
+    private let lock = NSLock()
+    private var recorded: [URLRequest] = []
+    private let respond: @Sendable (URLRequest) -> StubTransport.Response
+
+    var requests: [URLRequest] { lock.withLock { recorded } }
+
+    init(_ respond: @escaping @Sendable (URLRequest) -> StubTransport.Response) {
+        self.respond = respond
+    }
+
+    func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        lock.withLock { recorded.append(request) }
+        let response = respond(request)
+        if let error = response.error { throw error }
+        let http = HTTPURLResponse(
+            url: request.url!, statusCode: response.status, httpVersion: "HTTP/1.1", headerFields: response.headers
+        )!
+        return (response.body, http)
+    }
+}
+
+private extension URLRequest {
+    /// The track names in a Last.fm `track.scrobble` request, in order.
+    var scrobbledTracks: [String] {
+        let parameters = formParameters
+        return (0..<LastFMClient.maxBatchSize).compactMap { parameters["track[\($0)]"] }
+    }
+
+    /// The Last.fm method the request calls.
+    var lastfmMethod: String? { formParameters["method"] }
+}

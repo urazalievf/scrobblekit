@@ -229,9 +229,10 @@ public final class ScrobbleQueue {
     }
 
     /// Sends every due record to each service it hasn't reached yet, saving
-    /// after each batch a service accepts. A record gets at most one counted
-    /// failure per flush, even if both services fail. Missing credentials,
-    /// expired logins and cancellation don't count as failures.
+    /// after each batch a service accepts. A record gets at most one failure
+    /// per flush, even if both services fail; it counts toward giving up
+    /// unless every error was transient (`RetryPolicy.isTransient`). Missing
+    /// credentials, expired logins and cancellation aren't failures.
     ///
     /// Asked for while a flush runs, it waits for that flush, which then runs
     /// once more so a new login or key isn't left waiting, and returns the
@@ -288,11 +289,11 @@ public final class ScrobbleQueue {
             return report
         }
 
-        var failures: [ObjectIdentifier: (error: String, minimumDelay: TimeInterval?)] = [:]
-        func fail(_ batch: [ScrobbleRecord], _ error: String, minimumDelay: TimeInterval? = nil) {
+        var failures: [ObjectIdentifier: Failure] = [:]
+        func fail(_ batch: [ScrobbleRecord], _ failure: Failure) {
             for record in batch {
-                let previous = failures[ObjectIdentifier(record)]?.minimumDelay
-                failures[ObjectIdentifier(record)] = (error, max(previous ?? 0, minimumDelay ?? 0))
+                let id = ObjectIdentifier(record)
+                failures[id] = failures[id].map { $0.combined(with: failure) } ?? failure
             }
         }
         var refused: Set<ObjectIdentifier> = []
@@ -312,7 +313,8 @@ public final class ScrobbleQueue {
         for record in due where isStored(record) {
             let id = ObjectIdentifier(record)
             if let failure = failures[id] {
-                RetryPolicy.recordFailure(on: record, error: failure.error, now: now, minimumDelay: failure.minimumDelay)
+                RetryPolicy.recordFailure(on: record, error: failure.message, transient: failure.transient, now: now,
+                                          minimumDelay: failure.minimumDelay)
             }
             if failures[id] != nil || refused.contains(id) { report.failed += 1 }
         }
@@ -323,7 +325,7 @@ public final class ScrobbleQueue {
 
     private func flushLastFM(
         _ pending: [ScrobbleRecord], sessionKey: String?,
-        report: inout FlushReport, fail: ([ScrobbleRecord], String, TimeInterval?) -> Void
+        report: inout FlushReport, fail: ([ScrobbleRecord], Failure) -> Void
     ) async {
         guard !status.lastfm.waitsForUser else { return }
         guard let lastfm, let sessionKey else {
@@ -342,7 +344,7 @@ public final class ScrobbleQueue {
                 for (index, record) in batch.enumerated() where isStored(record) {
                     let code = index < result.ignoredCodes.count ? result.ignoredCodes[index] : 0
                     if code == Self.dailyLimitCode {
-                        fail([record], "Last.fm daily scrobble limit reached", nil)
+                        fail([record], Failure(message: "Last.fm daily scrobble limit reached"))
                     } else {
                         // Accepted, or ignored for a reason a retry won't change.
                         record.lastfmSent = true
@@ -357,7 +359,7 @@ public final class ScrobbleQueue {
             } catch {
                 if Self.isCancellation(error) { return }
                 if case .failing(let message)? = handleLastFM(error, from: lastfm) {
-                    fail(batch, message, nil)
+                    fail(batch, Failure(message: message, transient: RetryPolicy.isTransient(error)))
                 }
                 return
             }
@@ -366,7 +368,7 @@ public final class ScrobbleQueue {
 
     private func flushListenBrainz(
         _ pending: [ScrobbleRecord], token: String?, report: inout FlushReport,
-        fail: ([ScrobbleRecord], String, TimeInterval?) -> Void, refuse: (ScrobbleRecord, String) -> Void
+        fail: ([ScrobbleRecord], Failure) -> Void, refuse: (ScrobbleRecord, String) -> Void
     ) async {
         guard status.listenbrainz != .needsLogin else { return }
         guard let token else {
@@ -407,7 +409,7 @@ public final class ScrobbleQueue {
                 if Self.isCancellation(error) { return }
                 if case .failing(let message) = handleListenBrainz(error) {
                     let delay: TimeInterval? = if case ListenBrainzError.rateLimited(let after) = error { after } else { nil }
-                    fail(batch, message, delay)
+                    fail(batch, Failure(message: message, transient: RetryPolicy.isTransient(error), minimumDelay: delay))
                 }
                 return
             }
@@ -419,8 +421,28 @@ public final class ScrobbleQueue {
     /// goes away unless ListenBrainz refused it.
     private func accepted(_ record: ScrobbleRecord) {
         record.attempts = 0
+        record.transientFailures = 0
         record.nextAttemptAt = nil
         record.lastError = record.listenbrainzRefusal
+    }
+
+    /// Why sending a play to a service failed in this flush.
+    private struct Failure {
+        var message: String
+        /// The error wasn't the play's fault (`RetryPolicy.isTransient`).
+        var transient = false
+        /// A server's Retry-After.
+        var minimumDelay: TimeInterval?
+
+        /// One failure for a play both services failed: transient only if
+        /// both were, showing the error that counts toward giving up.
+        func combined(with other: Failure) -> Failure {
+            Failure(
+                message: transient || !other.transient ? other.message : message,
+                transient: transient && other.transient,
+                minimumDelay: max(minimumDelay ?? 0, other.minimumDelay ?? 0)
+            )
+        }
     }
 
     /// False once the record was deleted, saved or not. A deleted record's
@@ -524,6 +546,7 @@ public final class ScrobbleQueue {
     public func retryNow(_ record: ScrobbleRecord) {
         guard isStored(record) else { return }
         record.attempts = 0
+        record.transientFailures = 0
         record.permanentlyFailed = false
         record.nextAttemptAt = nil
         record.lastError = nil

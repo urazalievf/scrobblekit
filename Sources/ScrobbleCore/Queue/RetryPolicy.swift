@@ -1,9 +1,15 @@
 import Foundation
 
-/// When to retry a record after a failed send: 30 s, 2 min, 10 min, 1 h,
-/// 6 h, then every 24 h. The 10th failed attempt marks it permanently failed.
+/// When to retry a record after a failed send.
+///
+/// A failure that may be the play's fault waits 30 s, 2 min, 10 min, 1 h,
+/// 6 h, then every 24 h, and the 10th marks the play permanently failed. A
+/// transient failure (no connection, a timeout, the service down or limiting
+/// requests) waits 30 s, 2 min, 10 min, then every hour, and never uses up
+/// the play's tries: a week offline doesn't give anything up.
 public enum RetryPolicy {
     public static let schedule: [TimeInterval] = [30, 2 * 60, 10 * 60, 60 * 60, 6 * 60 * 60, 24 * 60 * 60]
+    public static let transientSchedule: [TimeInterval] = [30, 2 * 60, 10 * 60, 60 * 60]
     public static let maxAttempts = 10
 
     /// Wait after the given failed attempt (1-based). Attempts past the end
@@ -12,14 +18,27 @@ public enum RetryPolicy {
         schedule[min(max(attempt, 1), schedule.count) - 1]
     }
 
-    /// Counts a failed attempt, stores the error and sets the next attempt
-    /// time. `minimumDelay` (a server's Retry-After) lengthens the wait but
-    /// never shortens it.
+    /// Wait after the given transient failure in a row (1-based). Past the
+    /// end of the schedule it stays at an hour.
+    public static func delay(afterTransientFailure failure: Int) -> TimeInterval {
+        transientSchedule[min(max(failure, 1), transientSchedule.count) - 1]
+    }
+
+    /// Stores the error and sets the next attempt time. A failure counts as
+    /// an attempt unless it's `transient`. `minimumDelay` (a server's
+    /// Retry-After) lengthens the wait but never shortens it.
     public static func recordFailure(
-        on record: ScrobbleRecord, error: String, now: Date = Date(), minimumDelay: TimeInterval? = nil
+        on record: ScrobbleRecord, error: String, transient: Bool = false, now: Date = Date(),
+        minimumDelay: TimeInterval? = nil
     ) {
-        record.attempts += 1
         record.lastError = error
+        if transient {
+            record.transientFailures += 1
+            let wait = max(delay(afterTransientFailure: record.transientFailures), minimumDelay ?? 0)
+            record.nextAttemptAt = now.addingTimeInterval(wait)
+            return
+        }
+        record.attempts += 1
         if record.attempts >= maxAttempts {
             record.permanentlyFailed = true
             record.nextAttemptAt = nil
@@ -28,6 +47,36 @@ public enum RetryPolicy {
             record.nextAttemptAt = now.addingTimeInterval(wait)
         }
     }
+
+    /// True for errors that say nothing about the play: no connection, a
+    /// timeout, the service down (HTTP 5xx, Last.fm 11 and 16) or limiting
+    /// requests (Last.fm 29, HTTP 429). Sending the same play later can work.
+    public static func isTransient(_ error: Error) -> Bool {
+        switch error {
+        case let error as URLError:
+            transientNetworkErrors.contains(error.code)
+        case let error as LastFMError:
+            switch error {
+            case .serviceOffline, .temporaryError, .rateLimitExceeded: true
+            case .httpStatus(let status): status == 429 || (500..<600).contains(status)
+            default: false
+            }
+        case let error as ListenBrainzError:
+            switch error {
+            case .rateLimited: true
+            case .httpStatus(let status): (500..<600).contains(status)
+            default: false
+            }
+        default:
+            false
+        }
+    }
+
+    /// The device has no usable connection right now.
+    private static let transientNetworkErrors: Set<URLError.Code> = [
+        .notConnectedToInternet, .timedOut, .networkConnectionLost, .cannotFindHost, .cannotConnectToHost,
+        .dnsLookupFailed, .dataNotAllowed, .internationalRoamingOff, .callIsActive,
+    ]
 
     /// True when the record still has a service to send to, hasn't given up,
     /// and its wait (if any) is over. A listen ListenBrainz refused leaves

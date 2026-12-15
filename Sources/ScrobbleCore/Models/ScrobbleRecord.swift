@@ -51,6 +51,11 @@ public final class ScrobbleRecord {
     /// across both services. A service taking it starts the count again, so
     /// one service's failures don't use up the other's attempts.
     public var attempts: Int
+    /// Failed sends in a row that weren't the play's fault (no connection,
+    /// a timeout, the service down or busy), since a service last took it.
+    /// They set the wait (`RetryPolicy`) but never count as `attempts`.
+    /// Defaulted so existing stores migrate.
+    public var transientFailures: Int = 0
     public var lastError: String?
     /// When `RetryPolicy` allows the next attempt; nil if never failed.
     public var nextAttemptAt: Date?
@@ -78,6 +83,7 @@ public final class ScrobbleRecord {
         lastfmSent = false
         listenbrainzSent = false
         attempts = 0
+        transientFailures = 0
         lastError = nil
         nextAttemptAt = nil
         self.createdAt = createdAt

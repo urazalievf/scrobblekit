@@ -78,7 +78,8 @@ final class ScrobbleQueueTests: XCTestCase {
         _ = await queue.flush(now: now)
         XCTAssertTrue(record.lastfmSent)
         XCTAssertFalse(record.listenbrainzSent)
-        XCTAssertEqual(record.attempts, 1)
+        XCTAssertEqual(record.attempts, 0, "a 503 isn't the play's fault")
+        XCTAssertEqual(record.transientFailures, 1)
         XCTAssertEqual(record.nextAttemptAt, now + 30)
 
         _ = await queue.flush(now: now + 10)
@@ -342,21 +343,6 @@ final class ScrobbleQueueTests: XCTestCase {
         queue.recordPlayedTime(livePlay("One", startedAt: start, played: 280))
         let record = try await queue.enqueue(livePlay("One", startedAt: start), source: .mac, now: now)
         XCTAssertEqual(record.playedSec, 280)
-    }
-
-    func testTenFailuresMarkPermanentlyFailed() async throws {
-        let failures = (0..<10).map { _ in StubTransport.Response(status: 500, body: Data()) }
-        let lastfm = StubTransport(failures[0], failures[1], failures[2], failures[3], failures[4],
-                                   failures[5], failures[6], failures[7], failures[8], failures[9])
-        let queue = queue(lastfm: lastfm, listenbrainz: StubTransport(lbOK), token: nil)
-        let record = try await enqueue(queue, ["One"])[0]
-        var clock = now
-        for _ in 0..<10 {
-            _ = await queue.flush(now: clock)
-            clock = (record.nextAttemptAt ?? clock) + 1
-        }
-        XCTAssertTrue(record.permanentlyFailed)
-        XCTAssertEqual(queue.failedCount(), 1)
     }
 
     func testEnqueueDeduplicates() async throws {
@@ -636,7 +622,7 @@ final class ScrobbleQueueTests: XCTestCase {
     // Last.fm isn't given up on at ListenBrainz's next failure: Last.fm's
     // failures no longer count against it.
     func testAServiceTakingThePlayStartsTheFailureCountAgain() async throws {
-        let lb = StubTransport(.json(#"{"code":503}"#, status: 503))
+        let lb = StubTransport(.json(#"{"status":"unknown"}"#))
         let queue = queue(lastfm: StubTransport(lastfmAccepted(1)), listenbrainz: lb)
         let record = try await enqueue(queue, ["One"])[0]
         record.attempts = 9
