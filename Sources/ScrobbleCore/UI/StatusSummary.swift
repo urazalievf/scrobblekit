@@ -37,16 +37,18 @@ public struct StatusSummary: Sendable, Equatable {
             return StatusSummary(level: .problem, headline: "Connect ListenBrainz or Last.fm")
         }
         if failed > 0 {
-            return StatusSummary(level: .problem, headline: failed == 1 ? "1 scrobble failed" : "\(failed) scrobbles failed")
+            return StatusSummary(level: .problem, headline: failed == 1 ? "1 scrobble failed" : "\(failed.formatted()) scrobbles failed")
         }
-        if case .failing(let message) = status.lastfm {
-            return StatusSummary(level: .attention, headline: "Retrying: \(message)")
+        // What went wrong is on the account screen; here it's only which
+        // service, so the line stays short and free of error codes.
+        if case .failing = status.lastfm {
+            return StatusSummary(level: .attention, headline: "Retrying Last.fm")
         }
-        if case .failing(let message) = status.listenbrainz {
-            return StatusSummary(level: .attention, headline: "Retrying: \(message)")
+        if case .failing = status.listenbrainz {
+            return StatusSummary(level: .attention, headline: "Retrying ListenBrainz")
         }
         if pending > 0 {
-            return StatusSummary(level: .attention, headline: pending == 1 ? "1 scrobble waiting" : "\(pending) scrobbles waiting")
+            return StatusSummary(level: .attention, headline: pending == 1 ? "1 scrobble waiting" : "\(pending.formatted()) scrobbles waiting")
         }
         // Last.fm is optional: ListenBrainz alone is a complete setup. Last.fm
         // alone still gets a nudge, because ListenBrainz is free and keeps
@@ -77,8 +79,8 @@ extension ServiceState {
         case .ok: "Working"
         case .notConnected: "Not connected"
         case .needsLogin: "Needs you to log in again"
-        case .keyRejected(let code): "Last.fm rejected the API key (error \(code))"
-        case .failing(let message): message
+        case .keyRejected: "Key refused"
+        case .failing: "Retrying"
         }
     }
 

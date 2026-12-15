@@ -25,7 +25,6 @@ public struct ChartsView: View {
 
     private let load: Load
     private let sourceLabel: String
-    private let weekNote: String?
     private let refreshID: Int
 
     @AppStorage("chartsRange") private var range: ReportRange = .week
@@ -45,13 +44,11 @@ public struct ChartsView: View {
         Key(range: range, source: sourceLabel)
     }
 
-    /// `sourceLabel` says where counted plays come from; `weekNote` is an
-    /// optional sentence about this week; a new `refreshID` (for example
-    /// after a sync) loads the period again.
-    public init(sourceLabel: String, weekNote: String? = nil, refreshID: Int = 0, load: @escaping Load) {
+    /// `sourceLabel` says where counted plays come from; a new `refreshID`
+    /// (for example after a sync) loads the period again.
+    public init(sourceLabel: String, refreshID: Int = 0, load: @escaping Load) {
         self.load = load
         self.sourceLabel = sourceLabel
-        self.weekNote = weekNote
         self.refreshID = refreshID
     }
 
@@ -227,15 +224,9 @@ public struct ChartsView: View {
 
     @ViewBuilder
     private func note(_ report: ListeningReport) -> some View {
-        if report.range == .week, let weekNote {
-            Text(weekNote)
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-        }
         if let sample = report.sampleSize {
-            let wait = report.range == .year || report.range == .allTime ? ", until ListenBrainz's statistics are ready" : ""
-            Text("The chart and top lists count your latest \(sample.formatted()) listens\(wait).")
+            let wait = report.range == .year || report.range == .allTime ? " until ListenBrainz's statistics are ready" : ""
+            Text("Counts your latest \(sample.formatted()) listens\(wait).")
                 .font(.callout)
                 .monospacedDigit()
                 .foregroundStyle(.secondary)

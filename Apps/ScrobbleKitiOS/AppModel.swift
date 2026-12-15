@@ -34,9 +34,6 @@ final class AppModel {
     private(set) var backgroundRefresh = UIBackgroundRefreshStatus.available
     /// Low Power Mode pauses background refresh while it's on.
     private(set) var lowPowerMode = false
-    private(set) var recap: ListeningSummary?
-    private(set) var recapSentence: String?
-    private(set) var isLoadingRecap = false
 
     /// On by default. See SettingsView for what it does on iPhone.
     var ignoreOtherDevices: Bool {
@@ -432,7 +429,7 @@ final class AppModel {
         refreshCounts()
     }
 
-    // MARK: History, recap and Siri
+    // MARK: History and Siri
 
     /// ListenBrainz when connected (every device), otherwise this iPhone's plays.
     var history: ListeningHistory {
@@ -443,20 +440,6 @@ final class AppModel {
 
     var historySourceLabel: String {
         listenbrainzUser.map { "From ListenBrainz (\($0)), every device" } ?? "From this iPhone's scrobbles"
-    }
-
-    func refreshRecap() async {
-        isLoadingRecap = true
-        defer { isLoadingRecap = false }
-        do {
-            let summary = try await history.summary(of: .thisWeek)
-            // The on-device sentence only changes when the counts do.
-            guard summary != recap || recapSentence == nil else { return }
-            recap = summary
-            recapSentence = await RecapNarrator.sentence(for: summary, period: "this week")
-        } catch {
-            Log.capture.error("Couldn't load the weekly recap: \(error.localizedDescription, privacy: .public)")
-        }
     }
 
     /// Loves what's playing, or the last scrobble, on every connected service

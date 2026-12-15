@@ -48,10 +48,6 @@ final class MenuBarController {
     private(set) var otherDevicesError: String?
     private(set) var captureReport: CaptureCheck.Report?
 
-    private(set) var recap: ListeningSummary?
-    private(set) var recapSentence: String?
-    private(set) var isLoadingRecap = false
-
     @ObservationIgnored private let resolver: MBIDResolver
     @ObservationIgnored private var watcher: MusicWatcher?
     @ObservationIgnored private var flushTask: Task<Void, Never>?
@@ -457,7 +453,7 @@ final class MenuBarController {
         refreshCounts()
     }
 
-    // MARK: History, recap and Siri
+    // MARK: History and Siri
 
     /// ListenBrainz when connected (every device), otherwise this Mac's plays.
     var history: ListeningHistory {
@@ -478,20 +474,6 @@ final class MenuBarController {
         hasher.combine(historyVersion)
         hasher.combine(today)
         return hasher.finalize()
-    }
-
-    func refreshRecap() async {
-        isLoadingRecap = true
-        defer { isLoadingRecap = false }
-        do {
-            let summary = try await history.summary(of: .thisWeek)
-            // The on-device sentence only changes when the counts do.
-            guard summary != recap || recapSentence == nil else { return }
-            recap = summary
-            recapSentence = await RecapNarrator.sentence(for: summary, period: "this week")
-        } catch {
-            Log.capture.error("Couldn't load the weekly recap: \(error.localizedDescription, privacy: .public)")
-        }
     }
 
     /// Loves what's playing, or the last scrobble. Returns what happened.

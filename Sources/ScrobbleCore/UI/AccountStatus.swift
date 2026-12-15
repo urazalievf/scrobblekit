@@ -24,8 +24,8 @@ public enum ServiceKind: String, CaseIterable, Identifiable, Hashable, Sendable 
     /// One line for a settings row or onboarding.
     public var tagline: String {
         switch self {
-        case .listenbrainz: "Free and open. Run by the nonprofit MetaBrainz Foundation."
-        case .lastfm: "The original scrobbling service. Log in with your Last.fm account."
+        case .listenbrainz: "Free and open, run by the nonprofit MetaBrainz."
+        case .lastfm: "The original scrobbling service."
         }
     }
 
@@ -69,7 +69,7 @@ public struct AccountStatus: Equatable, Sendable {
 
     public static func lastFM(user: String?, hasKey: Bool, state: ServiceState) -> AccountStatus {
         if case .keyRejected(let code) = state {
-            return AccountStatus(tone: .problem, text: code == 13 ? "Secret doesn't match key" : "Key refused (error \(code))")
+            return AccountStatus(tone: .problem, text: code == 13 ? "Secret doesn't match key" : "Key refused")
         }
         guard hasKey else { return AccountStatus(tone: .neutral, text: "Needs an API key") }
         guard user != nil else { return AccountStatus(tone: .neutral, text: "Not logged in") }
@@ -82,20 +82,19 @@ public struct AccountStatus: Equatable, Sendable {
         case .ok: AccountStatus(tone: .good, text: "Working")
         case .notConnected: AccountStatus(tone: .neutral, text: "Not connected")
         case .needsLogin: AccountStatus(tone: .problem, text: needsLogin)
-        case .keyRejected(let code): AccountStatus(tone: .problem, text: "Key refused (error \(code))")
+        case .keyRejected: AccountStatus(tone: .problem, text: "Key refused")
         case .failing: AccountStatus(tone: .attention, text: "Retrying")
         }
     }
 }
 
 /// Words both apps use on the account screens, so they say the same thing.
+/// One short line each.
 public enum AccountCopy {
-    public static let lastfmKeyNeeded = "This copy of ScrobbleKit has no Last.fm API key built in. Paste one once; after that you just log in."
-    public static let lastfmKeyWhere = "A key you made before still works, even without Pro. Making a new one needs Last.fm Pro, and the key keeps working after Pro ends."
-    public static let lastfmKeyPrivacy = "Your key and secret stay in your Keychain. ScrobbleKit talks to Last.fm directly; nothing goes through anyone else."
-    public static let lastfmNoKey = "No key? ListenBrainz is free, takes every play Last.fm would, and can import your Last.fm history."
-    public static let listenbrainzAbout = "ListenBrainz keeps your listening history in the open, for free. Connecting takes a token from your ListenBrainz settings."
-    public static let listenbrainzTokenPrivacy = "The token is checked with ListenBrainz, then kept in your Keychain."
+    public static let lastfmKeyWhere = "Old keys work without Pro. A new one needs Last.fm Pro."
+    public static let lastfmKeyPrivacy = "Kept in your Keychain and sent only to Last.fm."
+    public static let lastfmNoKey = "Free, and it can import your Last.fm history."
+    public static let listenbrainzTokenPrivacy = "Checked with ListenBrainz, then kept in your Keychain."
 }
 
 /// The notice both apps show when Last.fm stopped taking the API key.
@@ -109,14 +108,16 @@ public enum RejectedKeyCopy {
         }
     }
 
-    /// `listenbrainzConnected`: whether plays still go somewhere meanwhile.
+    /// What to do, and where plays go meanwhile. `listenbrainzConnected`:
+    /// whether they still go somewhere.
     public static func message(_ code: Int, listenbrainzConnected: Bool = true) -> String {
-        let saved = listenbrainzConnected ? "Your plays are saved and still go to ListenBrainz." : "Your plays are saved and wait here."
-        let stopped = "Last.fm answered with error \(code), so sending to Last.fm has stopped. " + saved
-        return switch code {
-        case 10: stopped + " Check that the key is the one your Last.fm API account shows."
-        case 33: stopped + " Last.fm says scrobbling needs no Pro, so this may be a problem on its side: Check Again later."
-        default: stopped
+        let todo = switch code {
+        case 10: "Check the key on your Last.fm API account."
+        case 13: "Copy the shared secret again."
+        case 26: "Use another key."
+        case 33: "Scrobbling doesn't need Pro, so Check Again later."
+        default: "Check the key, then Check Again."
         }
+        return todo + (listenbrainzConnected ? " Plays still go to ListenBrainz." : " Plays wait here.")
     }
 }

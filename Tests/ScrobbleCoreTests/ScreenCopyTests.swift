@@ -1,0 +1,122 @@
+import XCTest
+@testable import ScrobbleCore
+
+/// The words the screens show: one short line each, in plain language.
+final class ScreenCopyTests: XCTestCase {
+    /// The longest line a status, notice or error may be.
+    private let limit = 90
+
+    private func assertShort(_ text: String, _ what: String, file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertLessThanOrEqual(text.count, limit, "\(what) is \(text.count) characters: \(text)", file: file, line: line)
+        XCTAssertFalse(text.isEmpty, "\(what) is empty", file: file, line: line)
+        XCTAssertFalse(text.contains("!"), "\(what) shouts: \(text)", file: file, line: line)
+    }
+
+    private var everyError: [Error] {
+        let urlCodes: [URLError.Code] = [
+            .notConnectedToInternet, .networkConnectionLost, .dataNotAllowed, .internationalRoamingOff,
+            .timedOut, .cannotFindHost, .cannotConnectToHost, .dnsLookupFailed,
+            .secureConnectionFailed, .serverCertificateUntrusted, .serverCertificateHasBadDate,
+            .serverCertificateNotYetValid, .serverCertificateHasUnknownRoot, .clientCertificateRejected,
+            .cancelled, .badServerResponse, .unknown, .resourceUnavailable,
+        ]
+        let lastfm: [LastFMError] = [
+            .invalidSession, .invalidAPIKey, .serviceOffline, .invalidSignature, .temporaryError,
+            .rateLimitExceeded, .apiKeySuspended, .proRequired,
+            .api(code: 14, message: "Unauthorized Token - This token has not been authorized by the user, so try again"),
+            .api(code: 6, message: ""),
+            .httpStatus(404), .httpStatus(500), .httpStatus(503), .unexpectedResponse, .invalidBatchSize(51),
+        ]
+        let listenbrainz: [ListenBrainzError] = [
+            .invalidToken, .rateLimited(retryAfter: 30), .rateLimited(retryAfter: nil),
+            .badRequest(message: String(repeating: "A listen's track_metadata is missing a field. ", count: 4)),
+            .badRequest(message: ""), .httpStatus(404), .httpStatus(500), .httpStatus(503),
+            .unexpectedResponse, .invalidListenCount(.single, 2),
+        ]
+        let keychain: [KeychainError] = [
+            .unexpectedStatus(-34018), .unexpectedStatus(-25308), .unexpectedStatus(-25299), .invalidData,
+        ]
+        let key: [LastFMKeyError] = [.missingAPIKey, .missingSharedSecret, .noAPIKey, .noTokenInCallback, .keyChangedDuringLogin]
+        let other = NSError(domain: "com.apple.AuthenticationServices.WebAuthenticationSession", code: 2, userInfo: [
+            NSLocalizedDescriptionKey: String(repeating: "The operation couldn't be completed because of a long reason. ", count: 3),
+        ])
+        return urlCodes.map { URLError($0) } + lastfm + listenbrainz + keychain + key + [other]
+    }
+
+    func testNoLongCopy() {
+        for text in [AccountCopy.lastfmKeyWhere, AccountCopy.lastfmKeyPrivacy, AccountCopy.lastfmNoKey,
+                     AccountCopy.listenbrainzTokenPrivacy] {
+            assertShort(text, "AccountCopy")
+        }
+        for kind in ServiceKind.allCases {
+            assertShort(kind.tagline, "\(kind.name) tagline")
+        }
+
+        for code in [10, 13, 26, 33, 99] {
+            assertShort(RejectedKeyCopy.title(code), "RejectedKeyCopy.title(\(code))")
+            for listenbrainz in [true, false] {
+                assertShort(RejectedKeyCopy.message(code, listenbrainzConnected: listenbrainz),
+                            "RejectedKeyCopy.message(\(code), \(listenbrainz))")
+            }
+        }
+
+        let states: [ServiceState] = [
+            .unknown, .ok, .notConnected, .needsLogin, .keyRejected(code: 13), .keyRejected(code: 26),
+            .failing(String(repeating: "ListenBrainz rejected the listen: a very long reason from the server. ", count: 3)),
+        ]
+        for lastfm in states {
+            for listenbrainz in states {
+                for (lastfmConnected, listenbrainzConnected) in [(true, true), (true, false), (false, true), (false, false)] {
+                    for (pending, failed) in [(0, 0), (1, 0), (12_345, 0), (0, 1), (12_345, 12_345)] {
+                        let summary = StatusSummary.make(
+                            status: QueueStatus(lastfm: lastfm, listenbrainz: listenbrainz, lastFlush: nil),
+                            lastfmConnected: lastfmConnected, listenbrainzConnected: listenbrainzConnected,
+                            pending: pending, failed: failed
+                        )
+                        assertShort(summary.headline, "StatusSummary headline")
+                    }
+                }
+            }
+            assertShort(AccountStatus.lastFM(user: "a-rather-long-user-name", hasKey: true, state: lastfm).text, "AccountStatus")
+            assertShort(AccountStatus.listenBrainz(user: "a-rather-long-user-name", state: lastfm).text, "AccountStatus")
+        }
+
+        for service in ["ListenBrainz", "Last.fm"] {
+            for error in everyError {
+                assertShort(ConnectionMessage.text(for: error, service: service), "ConnectionMessage for \(error)")
+            }
+        }
+    }
+
+    func testConnectionMessagesArePlain() {
+        let statuses: [Error] = [404, 500, 503].flatMap { [ListenBrainzError.httpStatus($0), LastFMError.httpStatus($0)] as [Error] }
+        for error in statuses {
+            let service = error is LastFMError ? "Last.fm" : "ListenBrainz"
+            let text = ConnectionMessage.text(for: error, service: service)
+            XCTAssertFalse(text.contains("HTTP"), text)
+            XCTAssertNil(text.range(of: #"\d{3}"#, options: .regularExpression), "shows a status code: \(text)")
+            XCTAssertTrue(text.contains(service), "says which service: \(text)")
+        }
+        XCTAssertEqual(ConnectionMessage.text(for: ListenBrainzError.httpStatus(503), service: "ListenBrainz"),
+                       "ListenBrainz isn't answering. Try again later.")
+
+        let offline = ConnectionMessage.text(for: URLError(.notConnectedToInternet), service: "ListenBrainz")
+        XCTAssertTrue(offline.hasPrefix("You're offline."), offline)
+        XCTAssertNil(offline.range(of: #"\d"#, options: .regularExpression), offline)
+
+        // Neither raw error text nor codes reach the status line.
+        let retrying = StatusSummary.make(
+            status: QueueStatus(lastfm: .ok, listenbrainz: .failing("ListenBrainz HTTP 503"), lastFlush: nil),
+            lastfmConnected: true, listenbrainzConnected: true, pending: 3, failed: 0
+        )
+        XCTAssertEqual(retrying.headline, "Retrying ListenBrainz")
+        XCTAssertEqual(retrying.level, .attention)
+    }
+
+    func testRefusedKeyIsSaidWithoutCodes() {
+        XCTAssertEqual(AccountStatus.lastFM(user: "u", hasKey: true, state: .keyRejected(code: 10)).text, "Key refused")
+        XCTAssertFalse(RejectedKeyCopy.message(10).contains("error"), RejectedKeyCopy.message(10))
+        XCTAssertTrue(RejectedKeyCopy.message(10, listenbrainzConnected: true).contains("ListenBrainz"))
+        XCTAssertFalse(RejectedKeyCopy.message(10, listenbrainzConnected: false).contains("ListenBrainz"))
+    }
+}

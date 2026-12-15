@@ -73,23 +73,38 @@ public struct ArtworkView: View {
     }
 }
 
-/// Per-service send state for one record.
+/// One service's send state for a record: its tile in colour once the
+/// service has the play, grey with a clock while it waits, grey with a red
+/// cross when sending stopped.
 public struct ServiceBadge: View {
-    let name: String
+    let kind: ServiceKind
     let sent: Bool
     let failed: Bool
 
-    public init(name: String, sent: Bool, failed: Bool) {
-        self.name = name
+    public init(_ kind: ServiceKind, sent: Bool, failed: Bool) {
+        self.kind = kind
         self.sent = sent
         self.failed = failed
     }
 
+    private var state: String { sent ? "sent" : failed ? "failed" : "waiting" }
+
     public var body: some View {
-        Image(systemName: sent ? "checkmark.circle.fill" : failed ? "xmark.circle.fill" : "clock.fill")
-            .foregroundStyle(sent ? Color.green : failed ? Color.red : Color.secondary)
-            .help("\(name): \(sent ? "sent" : failed ? "failed" : "waiting")")
-            .accessibilityLabel(Text("\(name) \(sent ? "sent" : failed ? "failed" : "waiting")"))
+        ServiceIcon(kind, size: 12)
+            .saturation(sent ? 1 : 0)
+            .opacity(sent ? 1 : 0.55)
+            .overlay(alignment: .bottomTrailing) {
+                if !sent {
+                    Image(systemName: failed ? "xmark.circle.fill" : "clock.fill")
+                        .font(.system(size: 7, weight: .bold))
+                        .symbolRenderingMode(.palette)
+                        .foregroundStyle(.white, failed ? AnyShapeStyle(Color.red) : AnyShapeStyle(.secondary))
+                        .offset(x: 3, y: 3)
+                }
+            }
+            .help("\(kind.name): \(state)")
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(Text("\(kind.name) \(state)"))
     }
 }
 
@@ -179,12 +194,11 @@ public struct ScrobbleRowView: View {
             VStack(alignment: .trailing, spacing: 4) {
                 Text(time == .clock ? DayLabel.time(record.listenedAt) : DayLabel.short(for: record.listenedAt))
                     .font(.caption2.monospacedDigit()).foregroundStyle(.secondary).lineLimit(1)
-                HStack(spacing: 3) {
+                HStack(spacing: 6) {
                     ForEach(Self.badges(for: connected)) { service in
-                        ServiceBadge(name: service.name, sent: record.isSent(to: service), failed: record.hasFailed(on: service))
+                        ServiceBadge(service, sent: record.isSent(to: service), failed: record.hasFailed(on: service))
                     }
                 }
-                .font(.caption2)
             }
         }
         .padding(.vertical, 2)

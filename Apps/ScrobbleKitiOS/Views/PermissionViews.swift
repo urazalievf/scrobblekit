@@ -29,9 +29,9 @@ extension MusicAuthorization.Status {
         switch self {
         case .authorized: nil
         case .denied:
-            "iOS won't ask again. In Settings, turn on Media & Apple Music for ScrobbleKit."
+            "Turn on Media & Apple Music for ScrobbleKit in Settings."
         case .restricted:
-            "Screen Time or a device profile restricts Apple Music access on this iPhone, so ScrobbleKit can't ask for it. Whoever manages this iPhone can allow it."
+            "Screen Time or a device profile blocks it on this iPhone."
         default:
             "ScrobbleKit can't see what you play until you allow it."
         }
@@ -98,13 +98,13 @@ struct BackgroundRefreshState: Equatable {
     /// What's wrong and what to do, or nil when background checks can run.
     var note: String? {
         if status == .restricted {
-            return "Screen Time or a device profile turned off Background App Refresh on this iPhone, so iOS won't run ScrobbleKit's background checks."
+            return "Screen Time or a device profile turned it off on this iPhone."
         }
         if lowPowerMode {
-            return "Low Power Mode is on, so iOS pauses background checks until it's off."
+            return "Paused while Low Power Mode is on."
         }
         if status == .denied {
-            return "iOS won't run ScrobbleKit's background checks. In Settings, turn on Background App Refresh for ScrobbleKit, and under General › Background App Refresh if it's off there."
+            return "Turn on Background App Refresh for ScrobbleKit in Settings."
         }
         return nil
     }

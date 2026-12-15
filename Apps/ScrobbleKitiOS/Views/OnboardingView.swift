@@ -78,12 +78,12 @@ struct OnboardingView: View {
                 Point(symbol: "bolt.fill", title: "While the app is open",
                       text: "Plays are caught in real time.")
                 Point(symbol: "moon.zzz.fill", title: "In the background",
-                      text: "iOS lets ScrobbleKit check Recently Played every so often, on its own schedule.")
+                      text: "iOS lets it check Recently Played now and then.")
                 Point(symbol: "arrow.triangle.2.circlepath", title: "With Shortcuts",
                       text: "Run “Sync Scrobbles” when your headphones or CarPlay disconnect.")
                 Point(symbol: "laptopcomputer", title: "With a Mac",
-                      text: "ScrobbleKit for Mac checks your account's Recently Played every few minutes while it's awake, your iPhone's plays included.")
-                Text("Expect roughly 85–95% of plays from the iPhone alone. Replaying the same song between checks can be missed.")
+                      text: "ScrobbleKit for Mac can catch your iPhone's plays too.")
+                Text("Expect 85–95% of plays from the iPhone alone.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .padding(.top, 4)
@@ -94,7 +94,7 @@ struct OnboardingView: View {
     private var permission: some View {
         OnboardingPage(symbol: "music.note", title: "Apple Music access") {
             VStack(spacing: 16) {
-                Text("ScrobbleKit needs to see what you play. Nothing leaves your phone except the scrobbles you send to ListenBrainz and Last.fm.")
+                Text("ScrobbleKit needs to see what you play. Only your scrobbles leave this iPhone.")
                     .multilineTextAlignment(.center)
                     .foregroundStyle(.secondary)
                 if model.musicAuthorized {
@@ -122,16 +122,13 @@ struct OnboardingView: View {
     private var connect: some View {
         OnboardingPage(symbol: "paperplane.fill", title: "Where should plays go?") {
             VStack(spacing: 12) {
-                Text("Connect one or both. Until then, plays wait safely on this iPhone.")
+                Text("Connect one or both. Plays wait on this iPhone until then.")
                     .multilineTextAlignment(.center)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.bottom, 4)
                 accountButton(.listenbrainz, user: model.listenbrainzUser, status: model.listenbrainzStatus)
                 accountButton(.lastfm, user: model.lastfmUser, status: model.lastfmStatus)
-                Text("You can change this any time in Settings.")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
             }
         }
     }
