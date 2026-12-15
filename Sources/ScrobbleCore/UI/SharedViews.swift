@@ -209,9 +209,19 @@ extension ScrobbleRecord {
     }
 
     /// Whether sending to `service` has stopped: every service after too
-    /// many failures, or ListenBrainz alone when it refused this listen.
+    /// many failures, ListenBrainz alone when it refused this listen, or
+    /// Last.fm alone when it answered that it won't count the play.
     public func hasFailed(on service: ServiceKind) -> Bool {
-        permanentlyFailed || (service == .listenbrainz && listenbrainzRefusal != nil)
+        switch service {
+        case .lastfm: permanentlyFailed || lastfmGaveUp
+        case .listenbrainz: permanentlyFailed || listenbrainzRefusal != nil
+        }
+    }
+
+    /// Whether sending has stopped on some service, so the row's error
+    /// shows in red rather than orange (still being retried).
+    public var sendingStopped: Bool {
+        ServiceKind.allCases.contains { hasFailed(on: $0) }
     }
 }
 
@@ -251,7 +261,7 @@ public struct ScrobbleRowView: View {
                 // An old error stops mattering once every connected service has the play.
                 if let error = record.lastError, record.needsRetry(for: connected) {
                     Text(error).font(.caption2)
-                        .foregroundStyle(record.permanentlyFailed || record.listenbrainzRefusal != nil ? .red : .orange).lineLimit(1)
+                        .foregroundStyle(record.sendingStopped ? .red : .orange).lineLimit(1)
                 }
             }
             Spacer(minLength: 8)
