@@ -17,9 +17,11 @@ final class RecentPlaysSyncTests: XCTestCase {
 
     private final class Feed: @unchecked Sendable {
         var tracks: [String] = []
+        /// Names that differ from the ID, by ID.
+        var names: [String: String] = [:]
         func page() -> Data {
             let items = tracks.map {
-                #"{"id":"\#($0)","type":"songs","attributes":{"name":"\#($0)","artistName":"Low","durationInMillis":200000}}"#
+                #"{"id":"\#($0)","type":"songs","attributes":{"name":"\#(names[$0] ?? $0)","artistName":"Low","durationInMillis":200000}}"#
             }.joined(separator: ",")
             return Data(#"{"data":[\#(items)]}"#.utf8)
         }
@@ -134,6 +136,26 @@ final class RecentPlaysSyncTests: XCTestCase {
         let outcome = try await sync.run(listenbrainzUser: nil, checkListenBrainz: false, now: now + 1000)
         XCTAssertEqual(outcome.stored, 1)
         XCTAssertEqual(queue.scrobbles(from: .distantPast, to: .distantFuture).map(\.track), ["Sunflower"])
+    }
+
+    // An item whose name is only spaces can never be stored: it's skipped
+    // for good, the other plays are stored, and the check reports no error.
+    func testPlayWithABlankNameIsSkippedWithoutAnError() async throws {
+        let feed = Feed()
+        feed.tracks = ["Old"]
+        feed.names = ["Blank": "   "]
+        let queue = makeQueue()
+        let poller = RecentPlaysPoller(pages: 1, defaults: defaults, fetchPage: { _ in feed.page() }, fetchDated: { [] })
+        let sync = RecentPlaysSync(poller: poller, queue: queue, listenbrainz: ListenBrainzClient(transport: StubTransport()))
+        _ = try await sync.run(listenbrainzUser: nil, checkListenBrainz: false, now: now)
+
+        feed.tracks = ["Sunflower", "Blank", "Old"]
+        let outcome = try await sync.run(listenbrainzUser: nil, checkListenBrainz: false, now: now + 600)
+        XCTAssertEqual(outcome, .init(found: 2, stored: 1))
+        XCTAssertEqual(queue.scrobbles(from: .distantPast, to: .distantFuture).map(\.track), ["Sunflower"])
+
+        let next = try await sync.run(listenbrainzUser: nil, checkListenBrainz: false, now: now + 1200)
+        XCTAssertEqual(next, .init(found: 0, stored: 0), "not looked for again")
     }
 
     // A song this device found in an earlier check and sent is in

@@ -106,11 +106,14 @@ public struct RecentPlaysSync {
             let waiting = checksListenBrainz ? plays.filter { $0.mayBeUnsent(now: now) } : []
             // Store every play first, then look up MusicBrainz, which takes a
             // second per new track. Plays that fail to store are found again
-            // next time.
+            // next time; one with a blank artist or track never can be, so
+            // it's skipped for good.
             var unsaved = held + waiting
             for play in plays where !waiting.contains(play) {
                 do {
                     records.append(try await queue.enqueue(play.scrobble, source: play.source, now: now, resolvingMBID: false))
+                } catch ScrobbleQueueError.missingArtistOrTrack {
+                    continue
                 } catch {
                     unsaved.append(play)
                     saveError = saveError ?? error
