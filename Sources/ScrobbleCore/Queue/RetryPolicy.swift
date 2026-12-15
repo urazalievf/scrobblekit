@@ -8,9 +8,10 @@ import Foundation
 /// requests) waits 30 s, 2 min, 10 min, then every hour, and never uses up
 /// the play's tries: a week offline doesn't give anything up.
 ///
-/// A server error (`isServerError`) is transient too, but one play can cause
-/// it. Once a batch's plays have waited the longest transient wait, the
-/// queue splits the batch to find the play, which then counts tries.
+/// HTTP 500 and Last.fm's error 8 are transient too, but one play can cause
+/// them (`mayBeCausedByAPlay`). Once a batch's plays have waited the longest
+/// transient wait, the queue splits the batch to find the play, which then
+/// counts tries.
 public enum RetryPolicy {
     public static let schedule: [TimeInterval] = [30, 2 * 60, 10 * 60, 60 * 60, 6 * 60 * 60, 24 * 60 * 60]
     public static let transientSchedule: [TimeInterval] = [30, 2 * 60, 10 * 60, 60 * 60]
@@ -29,7 +30,7 @@ public enum RetryPolicy {
     }
 
     /// True once the record has waited the longest transient wait: a
-    /// server error on its batch is then looked into (`isServerError`).
+    /// server error on its batch is then looked into (`mayBeCausedByAPlay`).
     public static func reachedTransientCap(_ record: ScrobbleRecord) -> Bool {
         record.transientFailures >= transientSchedule.count
     }
@@ -68,36 +69,40 @@ public enum RetryPolicy {
     }
 
     /// True for errors that say nothing about the play: no connection, a
-    /// timeout, the service down (Last.fm 11 and 16, and server errors) or
+    /// timeout, the service down (Last.fm 8, 11 and 16, HTTP 5xx) or
     /// limiting requests (Last.fm 29, HTTP 429). Sending the same play later
     /// can work.
     public static func isTransient(_ error: Error) -> Bool {
-        if isServerError(error) { return true }
         switch error {
         case let error as URLError:
             return transientNetworkErrors.contains(error.code)
         case let error as LastFMError:
-            return error == .serviceOffline || error == .temporaryError || error == .rateLimitExceeded
-                || error == .httpStatus(429)
+            if case .httpStatus(let status) = error { return status == 429 || (500..<600).contains(status) }
+            return error == .serviceOffline || error == .temporaryError || error == .rateLimitExceeded || error.code == 8
         case let error as ListenBrainzError:
-            if case .rateLimited = error { return true }
-            return false
+            switch error {
+            case .rateLimited: return true
+            case .httpStatus(let status): return (500..<600).contains(status)
+            default: return false
+            }
         default:
             return false
         }
     }
 
-    /// A server error: HTTP 5xx without a Last.fm error code, or Last.fm's
-    /// error 8 ("operation failed, try again"). Usually the service is down,
-    /// but one play the server chokes on gets it for its whole batch.
-    public static func isServerError(_ error: Error) -> Bool {
+    /// HTTP 500 without a Last.fm error code, or Last.fm's error 8
+    /// ("operation failed, try again"): the server failed on the request.
+    /// Usually the service is down, but one play the server chokes on gets
+    /// it for its whole batch. 502, 503 and 504 come from a gateway or a
+    /// maintenance page in front of the server and say nothing about the
+    /// plays.
+    public static func mayBeCausedByAPlay(_ error: Error) -> Bool {
         switch error {
         case let error as LastFMError:
-            if case .httpStatus(let status) = error { return (500..<600).contains(status) }
+            if case .httpStatus(let status) = error { return status == 500 }
             return error.code == 8
         case let error as ListenBrainzError:
-            if case .httpStatus(let status) = error { return (500..<600).contains(status) }
-            return false
+            return error == .httpStatus(500)
         default:
             return false
         }
@@ -117,7 +122,10 @@ public enum RetryPolicy {
     ///
     /// With `retryingWaits` (Sync Now), a wait that comes only from
     /// transient errors is over too, unless the server asked for it
-    /// (`retryAfter`). A wait after a counted try is kept.
+    /// (`retryAfter`). A wait after a counted try is kept. Either way, a
+    /// flush also sends the plays waiting only on transient errors, server
+    /// waits included, once the same service takes a play in it
+    /// (`ScrobbleQueue.flush`).
     public static func isDue(_ record: ScrobbleRecord, now: Date = Date(), retryingWaits: Bool = false) -> Bool {
         guard !record.permanentlyFailed, record.owesLastFM || record.owesListenBrainz else { return false }
         guard let next = record.nextAttemptAt, next > now else { return true }
