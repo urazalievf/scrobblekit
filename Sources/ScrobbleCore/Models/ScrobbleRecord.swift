@@ -29,7 +29,8 @@ public final class ScrobbleRecord {
     @Attribute(.unique) public var id: UUID
     /// `Dedup.key` of artist, track and listen minute. Not unique on purpose:
     /// a unique attribute would make SwiftData overwrite the existing row
-    /// instead of letting `Dedup` merge into it.
+    /// instead of letting `Dedup` merge into it, and two Repeat One plays of
+    /// a short track can share it.
     public private(set) var dedupKey: String
     public var artist: String
     public var track: String
@@ -51,9 +52,19 @@ public final class ScrobbleRecord {
     /// across both services. A service taking it starts the count again, so
     /// one service's failures don't use up the other's attempts.
     public var attempts: Int
+    /// Failed sends in a row that weren't the play's fault (no connection,
+    /// a timeout, the service down or busy), since a service last took it.
+    /// They set the wait (`RetryPolicy`) but never count as `attempts`.
+    /// Defaulted so existing stores migrate.
+    public var transientFailures: Int = 0
     public var lastError: String?
     /// When `RetryPolicy` allows the next attempt; nil if never failed.
     public var nextAttemptAt: Date?
+    /// When the service asked not to be sent the play before (Retry-After,
+    /// Last.fm's daily limit); nil unless the last failure came with such a
+    /// wait. A Sync Now that retries waits (`ScrobbleQueue.flush`) keeps
+    /// it. Optional so existing stores migrate without a default.
+    public var retryAfter: Date?
     public var createdAt: Date
     public var permanentlyFailed: Bool
     /// Why ListenBrainz refused this listen (HTTP 400), as shown to the user;
@@ -61,6 +72,12 @@ public final class ScrobbleRecord {
     /// there again until `ScrobbleQueue.retryNow`. Last.fm still gets the
     /// play. Optional so existing stores migrate without a default.
     public var listenbrainzRefusal: String?
+    /// Last.fm's ignored-message code when it answered but didn't count the
+    /// play (1 artist ignored, 2 track ignored, 3 too old, 4 too new); nil
+    /// unless it did. Sending it again won't change that, so it isn't sent
+    /// there again until `ScrobbleQueue.retryNow`. ListenBrainz still gets
+    /// the play. Optional so existing stores migrate without a default.
+    public var lastfmIgnored: Int?
 
     public init(_ scrobble: Scrobble, source: ScrobbleSource, createdAt: Date = Date()) {
         id = UUID()
@@ -78,11 +95,14 @@ public final class ScrobbleRecord {
         lastfmSent = false
         listenbrainzSent = false
         attempts = 0
+        transientFailures = 0
         lastError = nil
         nextAttemptAt = nil
+        retryAfter = nil
         self.createdAt = createdAt
         permanentlyFailed = false
         listenbrainzRefusal = nil
+        lastfmIgnored = nil
     }
 
     /// The play as the API clients send it. A stored duration of 0 becomes nil.
@@ -101,4 +121,24 @@ public final class ScrobbleRecord {
     /// True while ListenBrainz may still take the play: not sent, and not
     /// refused.
     public var owesListenBrainz: Bool { !listenbrainzSent && listenbrainzRefusal == nil }
+
+    /// True while Last.fm may still take the play: not sent, and not ignored.
+    public var owesLastFM: Bool { !lastfmSent && lastfmIgnored == nil }
+
+    /// Last.fm answered and won't count the play: it isn't on Last.fm and
+    /// isn't being sent there.
+    public var lastfmGaveUp: Bool { lastfmIgnored != nil }
+
+    /// Why Last.fm didn't count the play, as shown to the user; nil unless
+    /// it ignored it.
+    public var lastfmIgnoredReason: String? {
+        guard let code = lastfmIgnored else { return nil }
+        return switch code {
+        case 1: "Last.fm ignored it: artist ignored"
+        case 2: "Last.fm ignored it: track ignored"
+        case 3: "Last.fm ignored it: too old"
+        case 4: "Last.fm ignored it: too new"
+        default: "Last.fm ignored it (code \(code))"
+        }
+    }
 }

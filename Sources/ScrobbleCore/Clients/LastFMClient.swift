@@ -34,9 +34,11 @@ public enum LastFMError: Error, Equatable {
     case invalidAPIKey
     /// Error 11: Last.fm is offline. Try again later.
     case serviceOffline
-    /// Error 13: the signature doesn't match, which means the shared secret
-    /// isn't the one that belongs to the API key. Every signed request fails
-    /// the same way, so scrobbling to Last.fm should stop.
+    /// Error 13: the signature doesn't match. Usually the shared secret
+    /// isn't the one that belongs to the API key, and every signed request
+    /// fails the same way, so scrobbling to Last.fm should stop. A play whose
+    /// text Last.fm signs differently gets it too, so the queue checks the
+    /// key with `getToken` before stopping.
     case invalidSignature
     /// Error 16: a temporary error on Last.fm's side. Try again later.
     case temporaryError

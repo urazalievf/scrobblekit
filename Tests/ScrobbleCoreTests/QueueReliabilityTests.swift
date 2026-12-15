@@ -1,0 +1,1036 @@
+import SwiftData
+import XCTest
+@testable import ScrobbleCore
+
+/// Sending under bad conditions: no connection for days, accounts changing
+/// mid-send, plays a service won't take.
+@MainActor
+final class QueueReliabilityTests: XCTestCase {
+    private var container: ModelContainer!
+    private var defaults: UserDefaults!
+    private let now = Date(timeIntervalSince1970: 1_800_000_000)
+    private nonisolated static var lbOK: StubTransport.Response { .json(#"{"status":"ok"}"#) }
+    private nonisolated static var offline: StubTransport.Response { .failure(URLError(.notConnectedToInternet)) }
+    private nonisolated static var serverError: StubTransport.Response {
+        StubTransport.Response(status: 500, body: Data("<html>Internal Server Error</html>".utf8))
+    }
+    private nonisolated static var validToken: StubTransport.Response {
+        .json(#"{"code":200,"valid":true,"user_name":"me"}"#)
+    }
+
+    override func setUpWithError() throws {
+        container = try ModelContainerFactory.inMemory()
+        defaults = MemoryDefaults()
+    }
+
+    private func queue(
+        lastfm: any HTTPTransport, listenbrainz: any HTTPTransport,
+        sessionKey: LockedBox<String?> = LockedBox("SK"), token: LockedBox<String?> = LockedBox("TOKEN")
+    ) -> ScrobbleQueue {
+        ScrobbleQueue(
+            context: container.mainContext,
+            lastfm: LastFMClient(apiKey: "key", sharedSecret: "secret", transport: lastfm),
+            listenbrainz: ListenBrainzClient(transport: listenbrainz),
+            resolver: nil,
+            credentials: { Credentials(lastfmSessionKey: sessionKey.value, listenbrainzToken: token.value) },
+            defaults: defaults
+        )
+    }
+
+    /// Stores `count` plays found in Recently Played, five minutes apart,
+    /// oldest first, named "Track 1" to "Track <count>".
+    private func store(_ count: Int) throws -> [ScrobbleRecord] {
+        let records = (1...count).map { index in
+            ScrobbleRecord(
+                Scrobble(artist: "Artist", track: "Track \(index)", durationSec: 200,
+                         listenedAt: now - Double((count - index + 1) * 300)),
+                source: .poll, createdAt: now
+            )
+        }
+        records.forEach(container.mainContext.insert)
+        try container.mainContext.save()
+        return records
+    }
+
+    /// Stores a play heard five minutes before `time`, found in Recently
+    /// Played.
+    @discardableResult
+    private func listen(_ track: String, at time: Date) -> ScrobbleRecord {
+        let record = ScrobbleRecord(Scrobble(artist: "Artist", track: track, durationSec: 200, listenedAt: time - 300),
+                                    source: .poll, createdAt: time)
+        container.mainContext.insert(record)
+        return record
+    }
+
+    // MARK: Q1: transient errors
+
+    // Offline (or a service down) for days used to give every waiting play
+    // up for good after its 10th try, about four days in.
+    func testOfflineForAWeekNeverGivesUp() async throws {
+        let clock = FakeClock(start: now)
+        let online = LockedBox(false)
+        let lastfm = ClosureTransport { request in
+            online.value ? Self.lastfmAnswer(request.scrobbledTracks.count) : Self.offline
+        }
+        let lb = ClosureTransport { _ in online.value ? Self.lbOK : Self.offline }
+        let queue = queue(lastfm: lastfm, listenbrainz: lb)
+        let record = try store(1)[0]
+
+        let weekLater = clock.now() + 7 * 24 * 3600
+        var flushes = 0
+        var longestWait: TimeInterval = 0
+        while clock.now() < weekLater {
+            _ = await queue.flush(now: clock.now())
+            flushes += 1
+            guard !record.permanentlyFailed, let next = record.nextAttemptAt else { break }
+            longestWait = max(longestWait, next.timeIntervalSince(clock.now()))
+            clock.advance(by: next.timeIntervalSince(clock.now()) + 1)
+        }
+
+        XCTAssertFalse(record.permanentlyFailed)
+        XCTAssertEqual(record.attempts, 0, "being offline isn't the play's fault")
+        XCTAssertGreaterThanOrEqual(flushes, 30)
+        XCTAssertLessThanOrEqual(longestWait, 3600, "tried at least once an hour")
+        XCTAssertEqual(record.lastError, URLError(.notConnectedToInternet).localizedDescription)
+
+        online.value = true
+        _ = await queue.flush(now: clock.now())
+        XCTAssertTrue(record.lastfmSent)
+        XCTAssertTrue(record.listenbrainzSent)
+        XCTAssertNil(record.lastError)
+        XCTAssertNil(record.nextAttemptAt)
+        XCTAssertEqual(record.transientFailures, 0)
+    }
+
+    // An error that says something is wrong with the play still gives it up
+    // after ten tries, as before.
+    func testPlayErrorsStillGiveUpAfterTen() async throws {
+        let invalid = StubTransport.Response.json(#"{"error":6,"message":"Invalid parameters"}"#, status: 400)
+        let lastfm = StubTransport(Array(repeating: invalid, count: 10))
+        let queue = queue(lastfm: lastfm, listenbrainz: StubTransport(), token: LockedBox(nil))
+        let record = try store(1)[0]
+
+        var clock = now
+        for _ in 0..<10 {
+            _ = await queue.flush(now: clock)
+            clock = (record.nextAttemptAt ?? clock) + 1
+        }
+        XCTAssertEqual(lastfm.requests.count, 10)
+        XCTAssertEqual(record.attempts, 10)
+        XCTAssertTrue(record.permanentlyFailed)
+        XCTAssertEqual(queue.failedCount(), 1)
+    }
+
+    func testTransientClassification() {
+        let transient: [Error] = [
+            URLError(.notConnectedToInternet), URLError(.timedOut), URLError(.networkConnectionLost),
+            URLError(.cannotFindHost), URLError(.dnsLookupFailed),
+            LastFMError.httpStatus(500), LastFMError.httpStatus(503),
+            LastFMError(code: 11, message: "Service Offline"), LastFMError(code: 16, message: "Temporary error"),
+            LastFMError(code: 29, message: "Rate limit exceeded"), LastFMError(code: 8, message: "Operation failed"),
+            URLError(.secureConnectionFailed),
+            ListenBrainzError.rateLimited(retryAfter: nil), ListenBrainzError.httpStatus(500), ListenBrainzError.httpStatus(503),
+        ]
+        for error in transient {
+            XCTAssertTrue(RetryPolicy.isTransient(error), "\(error)")
+        }
+        let playErrors: [Error] = [
+            LastFMError(code: 6, message: "Invalid parameters"), LastFMError.httpStatus(404), LastFMError.unexpectedResponse,
+            ListenBrainzError.badRequest(message: "Value for track_name is too long."), ListenBrainzError.unexpectedResponse,
+            URLError(.badServerResponse),
+        ]
+        for error in playErrors {
+            XCTAssertFalse(RetryPolicy.isTransient(error), "\(error)")
+        }
+    }
+
+    // HTTP 500 and Last.fm's error 8 are transient, but one play can cause
+    // them, so they're looked into once the plays have waited the longest
+    // wait. A service that says it's offline or busy is believed, and so is
+    // a gateway or maintenance page (502, 503, 504).
+    func testServerErrors() {
+        let serverErrors: [Error] = [
+            LastFMError.httpStatus(500), LastFMError(code: 8, message: "Operation failed"), ListenBrainzError.httpStatus(500),
+        ]
+        XCTAssertTrue(serverErrors.allSatisfy(RetryPolicy.mayBeCausedByAPlay))
+        let outages: [Error] = [502, 503, 504].flatMap { [LastFMError.httpStatus($0), ListenBrainzError.httpStatus($0)] as [Error] }
+        XCTAssertTrue(outages.allSatisfy(RetryPolicy.isTransient))
+        let others: [Error] = outages + [
+            LastFMError(code: 11, message: ""), LastFMError(code: 16, message: ""), LastFMError(code: 29, message: ""),
+            LastFMError.httpStatus(429), ListenBrainzError.rateLimited(retryAfter: nil), URLError(.notConnectedToInternet),
+            LastFMError(code: 6, message: ""), ListenBrainzError.badRequest(message: ""),
+        ]
+        for error in others {
+            XCTAssertFalse(RetryPolicy.mayBeCausedByAPlay(error), "\(error)")
+        }
+
+        let record = ScrobbleRecord(Scrobble(artist: "A", track: "B", listenedAt: now - 600), source: .poll, createdAt: now)
+        XCTAssertFalse(RetryPolicy.waitsOnlyOnTransientErrors(record), "never failed")
+        for failure in 1...RetryPolicy.transientSchedule.count {
+            XCTAssertFalse(RetryPolicy.reachedTransientCap(record))
+            RetryPolicy.recordFailure(on: record, error: "HTTP 500", transient: true, now: now)
+            XCTAssertEqual(record.transientFailures, failure)
+        }
+        XCTAssertTrue(RetryPolicy.reachedTransientCap(record))
+        XCTAssertTrue(RetryPolicy.waitsOnlyOnTransientErrors(record))
+        RetryPolicy.recordFailure(on: record, error: "bad play", now: now)
+        XCTAssertFalse(RetryPolicy.waitsOnlyOnTransientErrors(record), "a failure that counts keeps its wait")
+    }
+
+    // Each failure that isn't the play's fault waits a little longer, up to
+    // an hour; a Retry-After still lengthens it.
+    func testTransientFailuresBackOffToAnHour() {
+        let record = ScrobbleRecord(Scrobble(artist: "A", track: "B", listenedAt: now - 600), source: .poll, createdAt: now)
+        var waits: [TimeInterval] = []
+        for _ in 0..<6 {
+            RetryPolicy.recordFailure(on: record, error: "offline", transient: true, now: now)
+            waits.append(record.nextAttemptAt!.timeIntervalSince(now))
+        }
+        XCTAssertEqual(waits, [30, 120, 600, 3600, 3600, 3600])
+        XCTAssertEqual(record.attempts, 0)
+        XCTAssertFalse(record.permanentlyFailed)
+
+        RetryPolicy.recordFailure(on: record, error: "busy", transient: true, now: now, minimumDelay: 7200)
+        XCTAssertEqual(record.nextAttemptAt, now + 7200)
+    }
+
+    // A play both services failed in one flush gets one failure; it counts
+    // as an attempt when either error was about the play, with that error.
+    func testPlayErrorAndOfflineInOneFlushCountOneAttempt() async throws {
+        let queue = queue(lastfm: StubTransport(Self.invalidParameters), listenbrainz: StubTransport(Self.offline))
+        let record = try store(1)[0]
+        _ = await queue.flush(now: now)
+        XCTAssertEqual(record.attempts, 1)
+        XCTAssertEqual(record.transientFailures, 0)
+        XCTAssertEqual(record.lastError, "Last.fm error 6: Invalid parameters")
+        XCTAssertEqual(record.nextAttemptAt, now + 30)
+    }
+
+    // A server error (HTTP 5xx) caused by one play used to fail its whole
+    // batch every hour, for good, without ever giving it up. Once the plays
+    // have waited the longest transient wait, the batch is split to find it.
+    func testServerErrorOnOnePlayIsFoundAfterTheCap() async throws {
+        let lastfm = ClosureTransport { request in
+            if request.lastfmMethod == "auth.getToken" { return Self.token }
+            let tracks = request.scrobbledTracks
+            return tracks.contains("Track 17") ? Self.serverError : Self.lastfmAnswer(tracks.count)
+        }
+        let lb = ClosureTransport { request in
+            if request.url?.lastPathComponent == "validate-token" { return Self.validToken }
+            return request.listenedTracks.contains("Track 17") ? Self.serverError : Self.lbOK
+        }
+        let queue = queue(lastfm: lastfm, listenbrainz: lb)
+        let records = try store(100)
+        let bad = records[16]
+        var clock = now
+
+        for _ in 1...RetryPolicy.transientSchedule.count {
+            _ = await queue.flush(now: clock)
+            clock = bad.nextAttemptAt! + 1
+        }
+        XCTAssertTrue(records.allSatisfy { !$0.lastfmSent && !$0.listenbrainzSent && $0.attempts == 0 },
+                      "until the longest wait, a server error is the service's")
+
+        _ = await queue.flush(now: clock)
+        let others = records.filter { $0 !== bad }
+        XCTAssertTrue(others.allSatisfy { $0.lastfmSent && $0.listenbrainzSent }, "the other 99 are sent")
+        XCTAssertEqual(bad.attempts, 1, "the play the server fails on counts a try")
+        XCTAssertFalse(bad.lastfmSent)
+
+        // Alone, it can't be told from an outage: it waits without counting.
+        clock = bad.nextAttemptAt! + 1
+        _ = await queue.flush(now: clock)
+        XCTAssertEqual(bad.attempts, 1, "nothing else went through")
+
+        // With other plays going out in the same flush, it keeps counting
+        // until it's given up after the usual ten.
+        var flushes = 0
+        while !bad.permanentlyFailed, flushes < 30 {
+            clock = bad.nextAttemptAt! + 1
+            listen("Fresh \(flushes)", at: clock)
+            _ = await queue.flush(now: clock)
+            flushes += 1
+        }
+        XCTAssertTrue(bad.permanentlyFailed)
+        XCTAssertEqual(bad.attempts, RetryPolicy.maxAttempts)
+    }
+
+    // A service that answers every request with a server error is down:
+    // nothing counts against the plays, however long it lasts, and the
+    // search for a bad play costs a request or two an hour, not one a play.
+    func testServiceDownNeverCountsAttempts() async throws {
+        let lastfm = ClosureTransport { _ in Self.serverError }
+        let lb = ClosureTransport { _ in Self.serverError }
+        let queue = queue(lastfm: lastfm, listenbrainz: lb)
+        var records = try store(10)
+        var clock = now
+        let end = now + 3 * 24 * 3600
+        var flushes = 0
+        while clock < end {
+            if flushes == 20 {
+                // A play heard during the outage, waiting on its own.
+                let late = ScrobbleRecord(Scrobble(artist: "Artist", track: "Late", durationSec: 200, listenedAt: clock - 300),
+                                          source: .poll, createdAt: clock)
+                container.mainContext.insert(late)
+                records.append(late)
+            }
+            _ = await queue.flush(now: clock)
+            flushes += 1
+            clock = records.compactMap(\.nextAttemptAt).min()! + 1
+        }
+        XCTAssertTrue(records.allSatisfy { $0.attempts == 0 && !$0.permanentlyFailed })
+        XCTAssertTrue(records.allSatisfy { !$0.lastfmSent && !$0.listenbrainzSent })
+        XCTAssertLessThanOrEqual(lastfm.requests.count, flushes * Self.searchCost(records.count))
+        XCTAssertLessThanOrEqual(lb.requests.count, flushes * Self.searchCost(records.count))
+    }
+
+    /// The most requests one flush sends to a service whose every send
+    /// fails with HTTP 500: the batch, then two halves at each level of the
+    /// search for a play that goes through.
+    private static func searchCost(_ plays: Int) -> Int {
+        1 + 2 * Int(log2(Double(plays)).rounded(.up))
+    }
+
+    // Some outages hit only the scrobble endpoint: ListenBrainz has answered
+    // submit-listens with 500 while validate-token worked. A request without
+    // plays answering proves nothing, so nothing counts until the endpoint
+    // takes a play.
+    func testScrobbleEndpointDownWhileCheckWorksNeverCounts() async throws {
+        let lastfm = ClosureTransport { request in
+            request.lastfmMethod == "auth.getToken" ? Self.token : Self.serverError
+        }
+        let lb = ClosureTransport { request in
+            request.url?.lastPathComponent == "validate-token" ? Self.validToken : Self.serverError
+        }
+        let queue = queue(lastfm: lastfm, listenbrainz: lb)
+        var records = try store(30)
+        var clock = now
+        var flushes = 0
+        while clock < now + 5 * 24 * 3600 {
+            // A play heard about once a day.
+            if flushes % 24 == 23 { records.append(listen("Heard \(flushes)", at: clock)) }
+            _ = await queue.flush(now: clock)
+            flushes += 1
+            clock = records.compactMap(\.nextAttemptAt).min()! + 1
+        }
+        XCTAssertTrue(records.allSatisfy { $0.attempts == 0 && !$0.permanentlyFailed }, "nothing counts")
+        XCTAssertTrue(records.allSatisfy { !$0.lastfmSent && !$0.listenbrainzSent })
+        XCTAssertLessThanOrEqual(lastfm.requests.count, flushes * Self.searchCost(records.count))
+        XCTAssertLessThanOrEqual(lb.requests.count, flushes * Self.searchCost(records.count))
+        XCTAssertEqual(queue.status.lastfm, .failing("Last.fm HTTP 500"))
+        XCTAssertEqual(queue.status.listenbrainz, .failing("ListenBrainz HTTP 500"))
+    }
+
+    // Two plays the server fails on in one batch used to look like an outage
+    // at every split, so the batch, good plays and all, waited hourly for
+    // good. While the service answers, each flush searches on until it pins
+    // a play; down, nothing counts.
+    func testTwoServerErrorPlaysInOneBatchAreBothFound() async throws {
+        let badTracks: Set = ["Track 3", "Track 40"]
+        let down = LockedBox(true)
+        let lastfm = ClosureTransport { request in
+            if down.value { return Self.serverError }
+            if request.lastfmMethod == "auth.getToken" { return Self.token }
+            let tracks = request.scrobbledTracks
+            return badTracks.isDisjoint(with: tracks) ? Self.lastfmAnswer(tracks.count) : Self.serverError
+        }
+        let lb = ClosureTransport { request in
+            if down.value { return Self.serverError }
+            if request.url?.lastPathComponent == "validate-token" { return Self.validToken }
+            return badTracks.isDisjoint(with: request.listenedTracks) ? Self.lbOK : Self.serverError
+        }
+        let queue = queue(lastfm: lastfm, listenbrainz: lb)
+        let records = try store(50)
+        let bad = records.filter { badTracks.contains($0.track) }
+        let good = records.filter { !badTracks.contains($0.track) }
+        /// Every play still waiting is due: the plays the server fails on
+        /// rejoin the rest at each flush.
+        func afterEveryWait() -> Date {
+            records.filter { !$0.permanentlyFailed }.compactMap(\.nextAttemptAt).max().map { $0 + 1 } ?? now
+        }
+
+        var clock = now
+        for _ in 0..<40 {
+            _ = await queue.flush(now: clock)
+            clock = afterEveryWait()
+        }
+        XCTAssertTrue(records.allSatisfy { $0.attempts == 0 && !$0.lastfmSent && !$0.listenbrainzSent },
+                      "the service is down: nothing counts")
+
+        down.value = false
+        var flushes = 0
+        while !good.allSatisfy({ $0.lastfmSent && $0.listenbrainzSent }), flushes < 6 {
+            _ = await queue.flush(now: clock)
+            flushes += 1
+            XCTAssertTrue(good.allSatisfy { $0.attempts == 0 }, "a good play never counts a try")
+            clock = afterEveryWait()
+        }
+        XCTAssertTrue(good.allSatisfy { $0.lastfmSent && $0.listenbrainzSent }, "the 48 good plays are sent, a play pinned at each flush")
+        XCTAssertTrue(bad.allSatisfy { $0.attempts > 0 }, "both pinned")
+
+        // Alone, the two can't be told from an outage: they wait.
+        let counted = bad.map(\.attempts)
+        _ = await queue.flush(now: clock)
+        XCTAssertEqual(bad.map(\.attempts), counted)
+
+        // With other plays going out, both count until they're given up.
+        var fresh: [ScrobbleRecord] = []
+        while bad.contains(where: { !$0.permanentlyFailed }), fresh.count < 40 {
+            clock = afterEveryWait()
+            fresh.append(listen("Fresh \(fresh.count)", at: clock))
+            _ = await queue.flush(now: clock)
+        }
+        XCTAssertTrue(bad.allSatisfy { $0.permanentlyFailed && $0.attempts == RetryPolicy.maxAttempts })
+        XCTAssertTrue(bad.allSatisfy { !$0.lastfmSent && !$0.listenbrainzSent })
+        XCTAssertTrue(fresh.allSatisfy { $0.lastfmSent && $0.listenbrainzSent && $0.attempts == 0 })
+    }
+
+    // A gateway or maintenance page (502, 503, 504) is the service being
+    // down, however long it lasts: the batch isn't split and nothing counts,
+    // even when the service answers other requests.
+    func testGatewayErrorsNeverSplitOrCount() async throws {
+        let gateway = StubTransport.Response(status: 503, body: Data("<html>Service Unavailable</html>".utf8))
+        let lastfm = ClosureTransport { request in request.lastfmMethod == "auth.getToken" ? Self.token : gateway }
+        let lb = ClosureTransport { request in
+            request.url?.lastPathComponent == "validate-token" ? Self.validToken : gateway
+        }
+        let queue = queue(lastfm: lastfm, listenbrainz: lb)
+        let records = try store(10)
+        var clock = now
+        var flushes = 0
+        while clock < now + 2 * 24 * 3600 {
+            _ = await queue.flush(now: clock)
+            flushes += 1
+            clock = records.compactMap(\.nextAttemptAt).min()! + 1
+        }
+        XCTAssertTrue(records.allSatisfy { $0.attempts == 0 && !$0.permanentlyFailed })
+        XCTAssertEqual(lastfm.requests.count, flushes, "one request a flush")
+        XCTAssertEqual(lb.requests.count, flushes)
+        XCTAssertEqual(queue.status.lastfm, .failing("Last.fm HTTP 503"))
+    }
+
+    // Once a server error is pinned on a play, the service works: the
+    // headline used to keep saying "Retrying: HTTP 500" for days while the
+    // play showed the error, also while the play was retried on its own.
+    func testPinnedServerErrorLeavesTheServiceOK() async throws {
+        let lastfm = ClosureTransport { request in
+            let tracks = request.scrobbledTracks
+            return tracks.contains("Track 1") ? Self.serverError : Self.lastfmAnswer(tracks.count)
+        }
+        let lb = ClosureTransport { request in
+            request.listenedTracks.contains("Track 1") ? Self.serverError : Self.lbOK
+        }
+        let queue = queue(lastfm: lastfm, listenbrainz: lb)
+        let record = try store(1)[0]
+        var clock = now
+        for _ in 1...RetryPolicy.transientSchedule.count {
+            _ = await queue.flush(now: clock)
+            clock = record.nextAttemptAt! + 1
+        }
+        XCTAssertEqual(queue.status.lastfm, .failing("Last.fm HTTP 500"))
+        XCTAssertEqual(queue.status.listenbrainz, .failing("ListenBrainz HTTP 500"))
+
+        listen("Next", at: clock)
+        _ = await queue.flush(now: clock)
+        XCTAssertEqual(record.attempts, 1, "pinned on the play")
+        XCTAssertEqual(queue.status.lastfm, .ok)
+        XCTAssertEqual(queue.status.listenbrainz, .ok)
+
+        // Retried on its own, it waits without counting, and the service it
+        // was pinned on doesn't show as failing.
+        _ = await queue.flush(now: record.nextAttemptAt! + 1)
+        XCTAssertEqual(record.attempts, 1)
+        XCTAssertEqual(queue.status.lastfm, .ok)
+        XCTAssertEqual(queue.status.listenbrainz, .ok)
+    }
+
+    // Back online, the plays waiting only because the service couldn't be
+    // reached go out in the same flush, instead of each waiting out its own
+    // backoff (up to an hour).
+    func testComingBackOnlineSendsEveryWaitingPlay() async throws {
+        let online = LockedBox(false)
+        let lastfm = ClosureTransport { request in
+            online.value ? Self.lastfmAnswer(request.scrobbledTracks.count) : Self.offline
+        }
+        let lb = ClosureTransport { _ in online.value ? Self.lbOK : Self.offline }
+        let queue = queue(lastfm: lastfm, listenbrainz: lb)
+        var records: [ScrobbleRecord] = []
+        var clock = now
+        // A day offline: a play every 48 minutes, a flush every 5.
+        for minute in stride(from: 0, to: 24 * 60, by: 5) {
+            clock = now + Double(minute * 60)
+            if minute >= records.count * 48 {
+                let play = ScrobbleRecord(
+                    Scrobble(artist: "Artist", track: "Track \(records.count + 1)", durationSec: 200, listenedAt: clock - 300),
+                    source: .poll, createdAt: clock
+                )
+                container.mainContext.insert(play)
+                records.append(play)
+            }
+            _ = await queue.flush(now: clock)
+        }
+        XCTAssertEqual(records.count, 30)
+        XCTAssertTrue(records.allSatisfy { $0.attempts == 0 })
+
+        online.value = true
+        clock = records.compactMap(\.nextAttemptAt).min()!
+        let due = records.filter { RetryPolicy.isDue($0, now: clock) }.count
+        XCTAssertLessThan(due, 30, "most plays are still waiting out their backoff")
+        let report = await queue.flush(now: clock)
+        XCTAssertEqual(report.lastfmSent, 30)
+        XCTAssertEqual(report.listenbrainzSent, 30)
+        XCTAssertTrue(records.allSatisfy { $0.lastfmSent && $0.listenbrainzSent })
+    }
+
+    // MARK: Q2: plays Last.fm ignored
+
+    // A play Last.fm answered but didn't count (too old, an ignored artist)
+    // used to get a green "sent" badge without being on Last.fm.
+    func testIgnoredTooOldIsNotSentButStopsRetrying() async throws {
+        let lastfm = StubTransport(Self.lastfmAnswer(2, ignoredCodes: [0, 3]))
+        let lb = StubTransport(Self.lbOK)
+        let token = LockedBox<String?>(nil)
+        let queue = queue(lastfm: lastfm, listenbrainz: lb, token: token)
+        let records = try store(2)
+
+        let report = await queue.flush(now: now)
+        let ignored = records[1]
+        XCTAssertTrue(records[0].lastfmSent)
+        XCTAssertFalse(ignored.lastfmSent, "Last.fm didn't count it")
+        XCTAssertEqual(ignored.lastfmIgnored, 3)
+        XCTAssertTrue(ignored.lastfmGaveUp)
+        XCTAssertFalse(ignored.owesLastFM)
+        XCTAssertEqual(ignored.lastError, "Last.fm ignored it: too old")
+        XCTAssertEqual(ignored.attempts, 0)
+        XCTAssertNil(ignored.nextAttemptAt)
+        XCTAssertTrue(RetryPolicy.isDue(ignored, now: now), "still owed to ListenBrainz")
+        XCTAssertEqual(report.lastfmSent, 1)
+        XCTAssertEqual(queue.pendingCount(now: now), 0, "nothing left for Last.fm")
+        XCTAssertEqual(queue.failedCount(), 0)
+
+        _ = await queue.flush(now: now + 3600)
+        XCTAssertEqual(lastfm.requests.count, 1, "not sent to Last.fm again")
+
+        token.value = "TOKEN"
+        _ = await queue.flush(now: now + 7200)
+        XCTAssertTrue(ignored.listenbrainzSent, "ListenBrainz still gets it")
+        XCTAssertEqual(lastfm.requests.count, 1)
+        XCTAssertEqual(ignored.lastError, "Last.fm ignored it: too old", "the reason still shows")
+        XCTAssertFalse(RetryPolicy.isDue(ignored, now: now + 7200), "nothing left to send")
+
+        queue.retryNow(ignored)
+        XCTAssertNil(ignored.lastfmIgnored, "Retry asks Last.fm again")
+        XCTAssertTrue(ignored.owesLastFM)
+    }
+
+    // Sync Now right after the connection is back: nothing is due yet (each
+    // play waits out its backoff), so a plain flush sends nothing. Asked to
+    // retry waits, it sends every play that was only waiting on the network.
+    func testRetryingWaitsSendsPlaysWaitingOnTheNetwork() async throws {
+        let online = LockedBox(false)
+        let lastfm = ClosureTransport { request in
+            online.value ? Self.lastfmAnswer(request.scrobbledTracks.count) : Self.offline
+        }
+        let lb = ClosureTransport { _ in online.value ? Self.lbOK : Self.offline }
+        let queue = queue(lastfm: lastfm, listenbrainz: lb)
+        let records = try store(30)
+        var clock = now
+        for _ in 1...RetryPolicy.transientSchedule.count {
+            _ = await queue.flush(now: clock)
+            clock = records[0].nextAttemptAt! + 1
+        }
+        clock = records[0].nextAttemptAt! - 600
+        XCTAssertTrue(records.allSatisfy { !RetryPolicy.isDue($0, now: clock) }, "every play is waiting")
+
+        online.value = true
+        let requestsBefore = lastfm.requests.count + lb.requests.count
+        let plain = await queue.flush(now: clock)
+        XCTAssertEqual(plain.lastfmSent + plain.listenbrainzSent, 0)
+        XCTAssertEqual(lastfm.requests.count + lb.requests.count, requestsBefore, "nothing due, nothing sent")
+
+        let retried = await queue.flush(now: clock, retryingWaits: true)
+        XCTAssertEqual(retried.lastfmSent, 30)
+        XCTAssertEqual(retried.listenbrainzSent, 30)
+        XCTAssertTrue(records.allSatisfy { $0.lastfmSent && $0.listenbrainzSent })
+    }
+
+    // Retrying waits skips plays the server asked to wait (Retry-After,
+    // Last.fm's daily limit) and plays whose wait comes from a counted try.
+    func testRetryingWaitsKeepsServerWaitsAndCountedTries() async throws {
+        let limited = LockedBox(true)
+        let lastfm = ClosureTransport { request in
+            let count = request.scrobbledTracks.count
+            return limited.value ? Self.lastfmAnswer(count, ignoredCodes: Array(repeating: 5, count: count))
+                : Self.lastfmAnswer(count)
+        }
+        let queue = queue(lastfm: lastfm, listenbrainz: StubTransport(), token: LockedBox(nil))
+        let records = try store(3)
+        let (offline, overLimit, playError) = (records[0], records[1], records[2])
+        RetryPolicy.recordFailure(on: offline, error: "offline", transient: true, now: now)
+        RetryPolicy.recordFailure(on: overLimit, error: "Last.fm daily scrobble limit reached", transient: true, now: now,
+                                  minimumDelay: 3600)
+        RetryPolicy.recordFailure(on: playError, error: "Last.fm error 6: Invalid parameters", now: now)
+        XCTAssertEqual(overLimit.retryAfter, now + 3600)
+        XCTAssertNil(offline.retryAfter)
+
+        let soon = now + 10
+        XCTAssertTrue(RetryPolicy.isDue(offline, now: soon, retryingWaits: true))
+        XCTAssertFalse(RetryPolicy.isDue(overLimit, now: soon, retryingWaits: true), "the server asked to wait")
+        XCTAssertFalse(RetryPolicy.isDue(playError, now: soon, retryingWaits: true), "a counted try keeps its wait")
+
+        _ = await queue.flush(now: soon, retryingWaits: true)
+        XCTAssertEqual(lastfm.requests.map(\.scrobbledTracks), [["Track 1"]])
+
+        // Once Last.fm takes a play in a flush, it isn't over its limit: the
+        // plays waiting only on it go too. The counted try keeps its wait.
+        limited.value = false
+        let fresh = ScrobbleRecord(Scrobble(artist: "Artist", track: "Fresh", durationSec: 200, listenedAt: now),
+                                   source: .poll, createdAt: now)
+        container.mainContext.insert(fresh)
+        _ = await queue.flush(now: soon + 10, retryingWaits: true)
+        XCTAssertEqual(lastfm.requests.dropFirst().map(\.scrobbledTracks), [["Fresh"], ["Track 1", "Track 2"]])
+        XCTAssertTrue(offline.lastfmSent && overLimit.lastfmSent)
+        XCTAssertNil(overLimit.retryAfter)
+        XCTAssertFalse(playError.lastfmSent)
+    }
+
+    // ListenBrainz releases its own waits: with Last.fm not connected, the
+    // plays waiting on ListenBrainz go once it takes a listen.
+    func testListenBrainzReleasesItsOwnWaits() async throws {
+        let lastfm = StubTransport()
+        let lb = ClosureTransport { _ in Self.lbOK }
+        let queue = queue(lastfm: lastfm, listenbrainz: lb, sessionKey: LockedBox(nil))
+        let records = try store(3)
+        for record in records.prefix(2) {
+            RetryPolicy.recordFailure(on: record, error: "offline", transient: true, now: now)
+        }
+
+        let report = await queue.flush(now: now + 10)
+        XCTAssertEqual(lb.requests.map(\.listenedTracks), [["Track 3"], ["Track 1", "Track 2"]])
+        XCTAssertEqual(report.listenbrainzSent, 3)
+        XCTAssertTrue(records.allSatisfy(\.listenbrainzSent))
+        XCTAssertTrue(lastfm.requests.isEmpty)
+    }
+
+    // A flush asked for while one runs, with retrying waits, makes the
+    // follow-up flush retry them.
+    func testRetryingWaitsJoinsARunningFlush() async throws {
+        let lb = GatedTransport(StubTransport(.json(#"{"code":503}"#, status: 503), Self.lbOK))
+        let queue = queue(lastfm: StubTransport(), listenbrainz: lb, sessionKey: LockedBox(nil))
+        let records = try store(2)
+        RetryPolicy.recordFailure(on: records[1], error: "offline", transient: true, now: now)
+
+        // The running flush's request fails, so it sends nothing else.
+        let first = Task { await queue.flush(now: now) }
+        await lb.waitUntilHeld()
+        let second = Task { await queue.flush(now: now, retryingWaits: true) }
+        await Task.yield()
+        lb.release()
+        _ = await first.value
+        let report = await second.value
+        XCTAssertEqual(report.listenbrainzSent, 2, "the follow-up flush retried both waits")
+        XCTAssertTrue(records.allSatisfy(\.listenbrainzSent))
+    }
+
+    // Last.fm's daily limit isn't the play's fault: plays over it wait an
+    // hour without using up tries, and aren't resent at every flush.
+    func testDailyLimitWaitsWithoutCountingOrRepeating() async throws {
+        let limited = LockedBox(true)
+        let lastfm = ClosureTransport { request in
+            let count = request.scrobbledTracks.count
+            return limited.value ? Self.lastfmAnswer(count, ignoredCodes: Array(repeating: 5, count: count))
+                : Self.lastfmAnswer(count)
+        }
+        let queue = queue(lastfm: lastfm, listenbrainz: StubTransport(), token: LockedBox(nil))
+        let first = try store(3)
+
+        _ = await queue.flush(now: now)
+        XCTAssertTrue(first.allSatisfy { $0.attempts == 0 && $0.transientFailures == 1 && $0.nextAttemptAt == now + 3600 })
+        XCTAssertEqual(first[0].lastError, "Last.fm daily scrobble limit reached")
+
+        let next = ScrobbleRecord(Scrobble(artist: "Artist", track: "Next", durationSec: 200, listenedAt: now),
+                                  source: .poll, createdAt: now)
+        container.mainContext.insert(next)
+        _ = await queue.flush(now: now + 60)
+        XCTAssertEqual(lastfm.requests.last?.scrobbledTracks, ["Next"], "the waiting plays aren't resent")
+
+        limited.value = false
+        let later = ScrobbleRecord(Scrobble(artist: "Artist", track: "Later", durationSec: 200, listenedAt: now + 600),
+                                   source: .poll, createdAt: now)
+        container.mainContext.insert(later)
+        _ = await queue.flush(now: now + 900)
+        XCTAssertTrue((first + [next, later]).allSatisfy(\.lastfmSent), "once Last.fm takes plays again, all go")
+        XCTAssertTrue(first.allSatisfy { $0.retryAfter == nil })
+    }
+
+    func testIgnoredReasons() {
+        let record = ScrobbleRecord(Scrobble(artist: "A", track: "B", listenedAt: now), source: .poll, createdAt: now)
+        XCTAssertNil(record.lastfmIgnoredReason)
+        let reasons = [1, 2, 3, 4, 9].map { code -> String? in
+            record.lastfmIgnored = code
+            return record.lastfmIgnoredReason
+        }
+        XCTAssertEqual(reasons, [
+            "Last.fm ignored it: artist ignored", "Last.fm ignored it: track ignored",
+            "Last.fm ignored it: too old", "Last.fm ignored it: too new", "Last.fm ignored it (code 9)",
+        ])
+    }
+
+    // MARK: Q3: accounts changing mid-send
+
+    // Disconnecting ListenBrainz while a backlog went out used to send the
+    // rest to the old account and mark it sent. The batch already out stays
+    // sent; nothing more goes with the old token, and the rest waits for the
+    // next account.
+    func testDisconnectMidFlushStopsListenBrainzBatches() async throws {
+        let token = LockedBox<String?>("OLD")
+        let lb = GatedTransport(StubTransport(Self.lbOK, Self.lbOK, Self.lbOK))
+        let queue = queue(lastfm: StubTransport(), listenbrainz: lb, sessionKey: LockedBox(nil), token: token)
+        let records = try store(250)
+
+        let flushing = Task { await queue.flush(now: now) }
+        await lb.waitUntilHeld()
+        token.value = nil
+        queue.credentialsChanged()
+        lb.release()
+        let report = await flushing.value
+
+        XCTAssertEqual(lb.inner.requests.map(\.authorization), ["Token OLD"], "no batch after the change")
+        XCTAssertEqual(report.listenbrainzSent, 100, "the batch already out went to the old account")
+        let rest = records.filter { !$0.listenbrainzSent }
+        XCTAssertEqual(rest.count, 150)
+        XCTAssertTrue(rest.allSatisfy { $0.attempts == 0 && $0.transientFailures == 0 && $0.lastError == nil })
+        XCTAssertEqual(queue.status.listenbrainz, .unknown, "the old account's answer isn't the new state")
+
+        token.value = "NEW"
+        queue.credentialsChanged()
+        _ = await queue.flush(now: now + 60)
+        XCTAssertEqual(lb.inner.requests.map(\.authorization), ["Token OLD", "Token NEW", "Token NEW"])
+        XCTAssertTrue(records.allSatisfy(\.listenbrainzSent))
+    }
+
+    func testLastFMLogoutMidFlushStops() async throws {
+        let session = LockedBox<String?>("OLD")
+        let lastfm = GatedTransport(StubTransport(Self.lastfmAnswer(50), Self.lastfmAnswer(50), Self.lastfmAnswer(20)))
+        let queue = queue(lastfm: lastfm, listenbrainz: StubTransport(), sessionKey: session, token: LockedBox(nil))
+        let records = try store(120)
+
+        let flushing = Task { await queue.flush(now: now) }
+        await lastfm.waitUntilHeld()
+        session.value = nil
+        queue.credentialsChanged()
+        lastfm.release()
+        let report = await flushing.value
+
+        XCTAssertEqual(lastfm.inner.requests.map { $0.formParameters["sk"] }, ["OLD"], "no batch after the logout")
+        XCTAssertEqual(report.lastfmSent, 50)
+        let rest = records.filter { !$0.lastfmSent }
+        XCTAssertEqual(rest.count, 70)
+        XCTAssertTrue(rest.allSatisfy { $0.attempts == 0 && $0.lastError == nil })
+        XCTAssertEqual(queue.status.lastfm, .unknown)
+
+        session.value = "NEW"
+        queue.credentialsChanged()
+        _ = await queue.flush(now: now + 60)
+        XCTAssertEqual(lastfm.inner.requests.map { $0.formParameters["sk"] }, ["OLD", "NEW", "NEW"])
+        XCTAssertTrue(records.allSatisfy(\.lastfmSent))
+    }
+
+    // The old login's "log in again" arriving after the user logged in anew
+    // used to flag the new login as expired and stop sending.
+    func testStaleLoginErrorDoesNotFlagNewLogin() async throws {
+        let token = LockedBox<String?>("OLD")
+        let lbUnauthorized = StubTransport.Response.json(#"{"code":401,"error":"Invalid token"}"#, status: 401)
+        let lb = GatedTransport(StubTransport(lbUnauthorized, Self.lbOK))
+        let listenbrainzOnly = queue(lastfm: StubTransport(), listenbrainz: lb, sessionKey: LockedBox(nil), token: token)
+        let record = try store(1)[0]
+
+        let flushing = Task { await listenbrainzOnly.flush(now: now) }
+        await lb.waitUntilHeld()
+        token.value = "NEW"
+        listenbrainzOnly.credentialsChanged()
+        lb.release()
+        _ = await flushing.value
+        XCTAssertNotEqual(listenbrainzOnly.status.listenbrainz, .needsLogin)
+        XCTAssertEqual(record.attempts, 0)
+        XCTAssertNil(record.lastError)
+        _ = await listenbrainzOnly.flush(now: now + 60)
+        XCTAssertTrue(record.listenbrainzSent, "the new login sends it")
+
+        let session = LockedBox<String?>("OLD")
+        let expired = StubTransport.Response.json(#"{"error":9,"message":"Invalid session key"}"#, status: 403)
+        let lastfm = GatedTransport(StubTransport(expired, Self.lastfmAnswer(1)))
+        let lastfmOnly = queue(lastfm: lastfm, listenbrainz: StubTransport(), sessionKey: session, token: LockedBox(nil))
+
+        let sending = Task { await lastfmOnly.flush(now: now) }
+        await lastfm.waitUntilHeld()
+        session.value = "NEW"
+        lastfmOnly.credentialsChanged()
+        lastfm.release()
+        _ = await sending.value
+        XCTAssertNotEqual(lastfmOnly.status.lastfm, .needsLogin)
+        XCTAssertEqual(record.attempts, 0)
+        _ = await lastfmOnly.flush(now: now + 60)
+        XCTAssertTrue(record.lastfmSent, "the new login sends it")
+    }
+
+    // The same for now playing, which also goes to the current account.
+    func testStaleNowPlayingErrorDoesNotFlagNewLogin() async throws {
+        let token = LockedBox<String?>("OLD")
+        let session = LockedBox<String?>("OLD")
+        let lastfm = GatedTransport(StubTransport(.json(#"{"error":9,"message":"Invalid session key"}"#, status: 403)))
+        let lb = StubTransport(Self.lbOK)
+        let queue = queue(lastfm: lastfm, listenbrainz: lb, sessionKey: session, token: token)
+        let playing = Scrobble(artist: "Artist", track: "Track", durationSec: 200, listenedAt: now)
+
+        let sending = Task { await queue.sendNowPlaying(playing) }
+        await lastfm.waitUntilHeld()
+        token.value = "NEW"
+        session.value = "NEW"
+        queue.credentialsChanged()
+        lastfm.release()
+        await sending.value
+        XCTAssertEqual(queue.status.lastfm, .unknown, "the old session's answer is ignored")
+        XCTAssertEqual(lb.requests.map(\.authorization), ["Token NEW"])
+    }
+
+    // MARK: Q4: one bad play in a Last.fm batch
+
+    private nonisolated static var invalidParameters: StubTransport.Response {
+        .json(#"{"error":6,"message":"Invalid parameters"}"#, status: 400)
+    }
+    private nonisolated static var invalidSignature: StubTransport.Response {
+        .json(#"{"error":13,"message":"Invalid method signature supplied"}"#, status: 403)
+    }
+    private nonisolated static var token: StubTransport.Response { .json(#"{"token":"t"}"#) }
+
+    // One play Last.fm won't take used to fail its whole batch of 50, ten
+    // times over, and then all 50 were given up on.
+    func testLastFMError6SplitsBatch() async throws {
+        let lastfm = ClosureTransport { request in
+            let tracks = request.scrobbledTracks
+            return tracks.contains("Track 17") ? Self.invalidParameters : Self.lastfmAnswer(tracks.count)
+        }
+        let queue = queue(lastfm: lastfm, listenbrainz: StubTransport(), token: LockedBox(nil))
+        let records = try store(50)
+
+        let report = await queue.flush(now: now)
+        let bad = records[16]
+        XCTAssertEqual(report.lastfmSent, 49)
+        XCTAssertEqual(records.filter(\.lastfmSent).count, 49)
+        XCTAssertFalse(bad.lastfmSent)
+        XCTAssertEqual(bad.attempts, 1, "one failed attempt, for this play only")
+        XCTAssertEqual(bad.lastError, "Last.fm error 6: Invalid parameters")
+        XCTAssertFalse(bad.permanentlyFailed)
+        XCTAssertTrue(records.filter { $0 !== bad }.allSatisfy { $0.attempts == 0 && $0.lastError == nil })
+        XCTAssertLessThanOrEqual(lastfm.requests.count, 13, "halves, not one request per play")
+        XCTAssertEqual(queue.status.lastfm, .ok, "Last.fm works; one play has a problem")
+    }
+
+    // Error 13 means the signature didn't match: a wrong shared secret, or
+    // text in one play that Last.fm signs differently. It used to switch
+    // Last.fm off for good either way.
+    func testError13OnScrobbleChecksKeyBeforeStopping() async throws {
+        let lastfm = ClosureTransport { request in
+            if request.lastfmMethod == "auth.getToken" { return Self.token }
+            let tracks = request.scrobbledTracks
+            return tracks.contains("Track 17") ? Self.invalidSignature : Self.lastfmAnswer(tracks.count)
+        }
+        let queue = queue(lastfm: lastfm, listenbrainz: StubTransport(), token: LockedBox(nil))
+        let records = try store(50)
+
+        _ = await queue.flush(now: now)
+        XCTAssertNotEqual(queue.status.lastfm, .keyRejected(code: 13))
+        XCTAssertEqual(defaults.integer(forKey: "lastfm.apiKeyRejectedCode"), 0)
+        XCTAssertEqual(lastfm.requests.filter { $0.lastfmMethod == "auth.getToken" }.count, 1, "the key is checked once")
+        XCTAssertEqual(records.filter(\.lastfmSent).count, 49, "the batch was split")
+        XCTAssertFalse(records[16].lastfmSent)
+        XCTAssertEqual(records[16].attempts, 1, "a single play still answering 13 fails alone")
+        XCTAssertFalse(records[16].permanentlyFailed)
+    }
+
+    // The key check can't run while offline: nothing is switched off, and
+    // the plays are tried again later without using up their tries.
+    func testError13WhileOfflineIsRetriedLater() async throws {
+        let lastfm = StubTransport(Self.invalidSignature, Self.offline)
+        let queue = queue(lastfm: lastfm, listenbrainz: StubTransport(), token: LockedBox(nil))
+        let record = try store(1)[0]
+
+        _ = await queue.flush(now: now)
+        XCTAssertNotEqual(queue.status.lastfm, .keyRejected(code: 13))
+        XCTAssertFalse(record.lastfmSent)
+        XCTAssertEqual(record.attempts, 0)
+        XCTAssertNotNil(record.nextAttemptAt)
+    }
+
+    func testError13OnNowPlayingChecksKey() async throws {
+        let playing = Scrobble(artist: "Artist", track: "Track", durationSec: 200, listenedAt: now)
+        let keyWorks = StubTransport(Self.invalidSignature, Self.token)
+        let one = queue(lastfm: keyWorks, listenbrainz: StubTransport(), token: LockedBox(nil))
+        await one.sendNowPlaying(playing)
+        XCTAssertEqual(keyWorks.requests.count, 2)
+        XCTAssertFalse(one.status.lastfm.isKeyRejected, "one track's text, not the key")
+
+        let wrongSecret = StubTransport(Self.invalidSignature, Self.invalidSignature)
+        let other = queue(lastfm: wrongSecret, listenbrainz: StubTransport(), token: LockedBox(nil))
+        await other.sendNowPlaying(playing)
+        XCTAssertEqual(other.status.lastfm, .keyRejected(code: 13))
+    }
+
+    // A blank artist or track makes Last.fm refuse the play (error 6); it's
+    // not stored at all.
+    func testEnqueueRejectsBlankArtistOrTrack() async throws {
+        let queue = queue(lastfm: StubTransport(), listenbrainz: StubTransport())
+        for (artist, track) in [("  ", "Track"), ("Artist", " \n"), ("", "")] {
+            do {
+                try await queue.enqueue(Scrobble(artist: artist, track: track, listenedAt: now), source: .mac, now: now)
+                XCTFail("stored a play without \(artist.isEmpty ? "an artist" : "a track")")
+            } catch {
+                XCTAssertEqual(error as? ScrobbleQueueError, .missingArtistOrTrack)
+            }
+        }
+        XCTAssertEqual(try container.mainContext.fetchCount(FetchDescriptor<ScrobbleRecord>()), 0)
+    }
+
+    // MARK: Q5: the failed headline, and short Repeat One plays
+
+    // One play ListenBrainz refused kept "1 scrobble failed" in red for good,
+    // and Retry All (which retries given-up plays) couldn't clear it. The
+    // refusal shows on the play instead.
+    func testRefusedPlayNotCountedAsFailed() async throws {
+        let refused = StubTransport.Response.json(#"{"code":400,"error":"Value for track_name is too long."}"#, status: 400)
+        let queue = queue(lastfm: StubTransport(Self.lastfmAnswer(1)), listenbrainz: StubTransport(refused))
+        let records = try store(2)
+        records[0].permanentlyFailed = true
+
+        _ = await queue.flush(now: now)
+        XCTAssertNotNil(records[1].listenbrainzRefusal)
+        XCTAssertTrue(records[1].lastfmSent)
+        XCTAssertEqual(queue.failedCount(), 1, "only the play given up on")
+    }
+
+    /// 12:00:00 in some minute: `now` is a whole minute.
+    private var minuteStart: Date { now }
+
+    private func live(at seconds: TimeInterval, duration: Int? = 45) -> Scrobble {
+        Scrobble(artist: "Artist", track: "Short", durationSec: duration, listenedAt: minuteStart + seconds)
+    }
+
+    private func storedCount() throws -> Int {
+        try container.mainContext.fetchCount(FetchDescriptor<ScrobbleRecord>())
+    }
+
+    // Repeat One on a 30-59 s track plays it twice in one minute; the two
+    // plays used to merge into one.
+    func testTwoLivePlaysOfShortTrackInSameMinuteBothKept() async throws {
+        let queue = queue(lastfm: StubTransport(), listenbrainz: StubTransport())
+        XCTAssertEqual(Int(minuteStart.timeIntervalSince1970) % 60, 0)
+
+        try await queue.enqueue(live(at: 5), source: .mac, now: now)
+        try await queue.enqueue(live(at: 50), source: .mac, now: now)
+        XCTAssertEqual(try storedCount(), 2, "two plays, 45 s apart")
+
+        // The same play reported again, a few seconds off, is still one play.
+        try await queue.enqueue(live(at: 8), source: .mac, now: now)
+        XCTAssertEqual(try storedCount(), 2)
+        // A replay starts a bit under the stored length after the first: the
+        // length is rounded to whole seconds.
+        try await queue.enqueue(live(at: 0.4, duration: 30).renamed("Thirty"), source: .foreground, now: now)
+        try await queue.enqueue(live(at: 29.9, duration: 30).renamed("Thirty"), source: .foreground, now: now)
+        XCTAssertEqual(try storedCount(), 4)
+    }
+
+    func testPollAndLivePlayInSameMinuteStillMerge() async throws {
+        let queue = queue(lastfm: StubTransport(), listenbrainz: StubTransport())
+        let first = try await queue.enqueue(live(at: 5), source: .mac, now: now)
+        let found = try await queue.enqueue(live(at: 50), source: .poll, now: now)
+        XCTAssertTrue(found === first, "Recently Played found the play already captured")
+        XCTAssertEqual(try storedCount(), 1)
+
+        // Unknown length: live plays under 30 s apart are one play.
+        try await queue.enqueue(live(at: 0, duration: nil).renamed("Unknown"), source: .mac, now: now)
+        try await queue.enqueue(live(at: 20, duration: nil).renamed("Unknown"), source: .mac, now: now)
+        try await queue.enqueue(live(at: 55, duration: nil).renamed("Unknown"), source: .mac, now: now)
+        XCTAssertEqual(try storedCount(), 3)
+    }
+
+    // With two plays of one track in a minute, a played time goes to the
+    // play it belongs to.
+    func testPlayedTimeGoesToTheRightRepeat() async throws {
+        let queue = queue(lastfm: StubTransport(), listenbrainz: StubTransport())
+        let first = try await queue.enqueue(live(at: 5), source: .mac, now: now)
+        let second = try await queue.enqueue(live(at: 50), source: .mac, now: now)
+
+        var ended = live(at: 50)
+        ended.playedSec = 44
+        queue.recordPlayedTime(ended)
+        XCTAssertNil(first.playedSec)
+        XCTAssertEqual(second.playedSec, 44)
+    }
+}
+
+// MARK: - Helpers
+
+extension QueueReliabilityTests {
+    /// Last.fm's answer to a `track.scrobble` of `count` plays: each accepted,
+    /// or ignored with its code in `ignoredCodes`.
+    nonisolated static func lastfmAnswer(_ count: Int, ignoredCodes: [Int]? = nil) -> StubTransport.Response {
+        let codes = ignoredCodes ?? Array(repeating: 0, count: count)
+        let items = codes.map { ##"{"ignoredMessage":{"code":"\##($0)","#text":""}}"## }.joined(separator: ",")
+        let ignored = codes.filter { $0 != 0 }.count
+        return .json(##"{"scrobbles":{"@attr":{"accepted":\##(count - ignored),"ignored":\##(ignored)},"scrobble":[\##(items)]}}"##)
+    }
+}
+
+/// Answers each request with what `respond` returns for it, for tests whose
+/// answer depends on the request (which plays it carries, whether the
+/// network is up).
+private final class ClosureTransport: HTTPTransport, @unchecked Sendable {
+    private let lock = NSLock()
+    private var recorded: [URLRequest] = []
+    private let respond: @Sendable (URLRequest) -> StubTransport.Response
+
+    var requests: [URLRequest] { lock.withLock { recorded } }
+
+    init(_ respond: @escaping @Sendable (URLRequest) -> StubTransport.Response) {
+        self.respond = respond
+    }
+
+    func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        lock.withLock { recorded.append(request) }
+        let response = respond(request)
+        if let error = response.error { throw error }
+        let http = HTTPURLResponse(
+            url: request.url!, statusCode: response.status, httpVersion: "HTTP/1.1", headerFields: response.headers
+        )!
+        return (response.body, http)
+    }
+}
+
+private extension Scrobble {
+    func renamed(_ track: String) -> Scrobble {
+        var copy = self
+        copy.track = track
+        return copy
+    }
+}
+
+private extension URLRequest {
+    /// The track names in a Last.fm `track.scrobble` request, in order.
+    var scrobbledTracks: [String] {
+        let parameters = formParameters
+        return (0..<LastFMClient.maxBatchSize).compactMap { parameters["track[\($0)]"] }
+    }
+
+    /// The Last.fm method the request calls.
+    var lastfmMethod: String? { formParameters["method"] }
+
+    var authorization: String? { value(forHTTPHeaderField: "Authorization") }
+
+    /// The track names in a ListenBrainz `submit-listens` request.
+    var listenedTracks: [String] {
+        (jsonBody?["payload"] as? [NSDictionary] ?? []).compactMap {
+            $0.value(forKeyPath: "track_metadata.track_name") as? String
+        }
+    }
+}

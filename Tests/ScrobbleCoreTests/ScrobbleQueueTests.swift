@@ -78,7 +78,8 @@ final class ScrobbleQueueTests: XCTestCase {
         _ = await queue.flush(now: now)
         XCTAssertTrue(record.lastfmSent)
         XCTAssertFalse(record.listenbrainzSent)
-        XCTAssertEqual(record.attempts, 1)
+        XCTAssertEqual(record.attempts, 0, "a 503 isn't the play's fault")
+        XCTAssertEqual(record.transientFailures, 1)
         XCTAssertEqual(record.nextAttemptAt, now + 30)
 
         _ = await queue.flush(now: now + 10)
@@ -97,14 +98,20 @@ final class ScrobbleQueueTests: XCTestCase {
         XCTAssertEqual(record.nextAttemptAt, now + 600)
     }
 
-    func testIgnoredByLastFMCountsAsSentExceptDailyLimit() async throws {
+    func testIgnoredByLastFMIsNotRetriedExceptDailyLimit() async throws {
         let lastfm = StubTransport(lastfmAccepted(2, ignoredCodes: [3, 5]))
         let queue = queue(lastfm: lastfm, listenbrainz: StubTransport(lbOK))
         let records = try await enqueue(queue, ["TooOld", "DailyLimit"])
         _ = await queue.flush(now: now)
-        XCTAssertTrue(records[0].lastfmSent, "code 3 (timestamp too old) won't change on retry")
+        XCTAssertFalse(records[0].lastfmSent, "code 3 (timestamp too old): not on Last.fm")
+        XCTAssertEqual(records[0].lastfmIgnored, 3)
+        XCTAssertFalse(records[0].owesLastFM, "and it won't change on retry")
         XCTAssertFalse(records[1].lastfmSent, "code 5 (daily limit) is retried later")
-        XCTAssertEqual(records[1].attempts, 1)
+        XCTAssertNil(records[1].lastfmIgnored)
+        XCTAssertTrue(records[1].owesLastFM)
+        XCTAssertEqual(records[1].attempts, 0, "the daily limit isn't the play's fault")
+        XCTAssertEqual(records[1].transientFailures, 1)
+        XCTAssertEqual(records[1].nextAttemptAt, now + 3600, "and Last.fm isn't asked again for an hour")
     }
 
     func testMissingCredentialsLeaveRecordsPendingWithoutCountingAttempts() async throws {
@@ -342,21 +349,6 @@ final class ScrobbleQueueTests: XCTestCase {
         queue.recordPlayedTime(livePlay("One", startedAt: start, played: 280))
         let record = try await queue.enqueue(livePlay("One", startedAt: start), source: .mac, now: now)
         XCTAssertEqual(record.playedSec, 280)
-    }
-
-    func testTenFailuresMarkPermanentlyFailed() async throws {
-        let failures = (0..<10).map { _ in StubTransport.Response(status: 500, body: Data()) }
-        let lastfm = StubTransport(failures[0], failures[1], failures[2], failures[3], failures[4],
-                                   failures[5], failures[6], failures[7], failures[8], failures[9])
-        let queue = queue(lastfm: lastfm, listenbrainz: StubTransport(lbOK), token: nil)
-        let record = try await enqueue(queue, ["One"])[0]
-        var clock = now
-        for _ in 0..<10 {
-            _ = await queue.flush(now: clock)
-            clock = (record.nextAttemptAt ?? clock) + 1
-        }
-        XCTAssertTrue(record.permanentlyFailed)
-        XCTAssertEqual(queue.failedCount(), 1)
     }
 
     func testEnqueueDeduplicates() async throws {
@@ -602,7 +594,7 @@ final class ScrobbleQueueTests: XCTestCase {
         XCTAssertFalse(records[2].permanentlyFailed, "Last.fm can still take it")
         XCTAssertEqual(report.listenbrainzSent, 3)
         XCTAssertEqual(report.failed, 1)
-        XCTAssertEqual(queue.failedCount(), 1)
+        XCTAssertEqual(queue.failedCount(), 0, "the refusal shows on the play, not as a failed count")
         XCTAssertEqual(queue.status.listenbrainz, .ok)
 
         _ = await queue.flush(now: now + 3600)
@@ -636,7 +628,7 @@ final class ScrobbleQueueTests: XCTestCase {
     // Last.fm isn't given up on at ListenBrainz's next failure: Last.fm's
     // failures no longer count against it.
     func testAServiceTakingThePlayStartsTheFailureCountAgain() async throws {
-        let lb = StubTransport(.json(#"{"code":503}"#, status: 503))
+        let lb = StubTransport(.json(#"{"status":"unknown"}"#))
         let queue = queue(lastfm: StubTransport(lastfmAccepted(1)), listenbrainz: lb)
         let record = try await enqueue(queue, ["One"])[0]
         record.attempts = 9

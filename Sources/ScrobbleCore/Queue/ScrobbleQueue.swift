@@ -41,6 +41,20 @@ public struct QueueStatus: Sendable, Equatable {
     public var lastFlush: Date?
 }
 
+public enum ScrobbleQueueError: Error, Equatable {
+    /// The play's artist or track name is empty or only spaces. Last.fm
+    /// refuses such a play, so it isn't stored.
+    case missingArtistOrTrack
+}
+
+extension ScrobbleQueueError: LocalizedError {
+    public var errorDescription: String? {
+        switch self {
+        case .missingArtistOrTrack: "The play has no artist or track name."
+        }
+    }
+}
+
 public struct FlushReport: Sendable, Equatable {
     public var lastfmSent = 0
     public var listenbrainzSent = 0
@@ -71,6 +85,8 @@ public final class ScrobbleQueue {
     /// A flush was asked for while one ran; it runs again when that ends, so
     /// a new login or key isn't left waiting for the next trigger.
     @ObservationIgnored private var flushAgain = false
+    /// That flush asked to retry waits.
+    @ObservationIgnored private var retryWaitsAgain = false
     /// Played times that arrived before their play was stored, by dedup key.
     @ObservationIgnored private var earlyPlayedTimes: [String: Int] = [:]
 
@@ -90,6 +106,9 @@ public final class ScrobbleQueue {
     /// Last.fm ignored-message code for the daily scrobble limit, the one
     /// ignore reason worth retrying.
     private static let dailyLimitCode = 5
+    /// How long plays over Last.fm's daily limit wait before Last.fm is
+    /// asked again.
+    private static let dailyLimitWait: TimeInterval = 60 * 60
 
     /// `lastfm` is nil when no API key is configured; Last.fm is then skipped.
     public init(
@@ -132,10 +151,14 @@ public final class ScrobbleQueue {
     /// With `resolvingMBID` false the lookup is left to `resolveMissingMBIDs`.
     /// Recently Played checks do that, so a burst of plays is saved before
     /// the 1-per-second lookups start.
+    ///
+    /// Throws `ScrobbleQueueError.missingArtistOrTrack`, storing nothing,
+    /// when the artist or track is empty or only spaces.
     @discardableResult
     public func enqueue(
         _ scrobble: Scrobble, source: ScrobbleSource, now: Date = Date(), resolvingMBID: Bool = true
     ) async throws -> ScrobbleRecord {
+        guard !scrobble.artist.isBlank, !scrobble.track.isBlank else { throw ScrobbleQueueError.missingArtistOrTrack }
         let record = try Dedup.insertOrMerge(scrobble, source: source, into: context, now: now).record
         if record.playedSec == nil, let played = earlyPlayedTimes.removeValue(forKey: record.dedupKey) {
             record.playedSec = played
@@ -178,9 +201,9 @@ public final class ScrobbleQueue {
     public func recordPlayedTime(_ scrobble: Scrobble) {
         guard let played = scrobble.playedSec else { return }
         let key = Dedup.key(artist: scrobble.artist, track: scrobble.track, listenedAt: scrobble.listenedAt)
-        var descriptor = FetchDescriptor<ScrobbleRecord>(predicate: #Predicate { $0.dedupKey == key })
-        descriptor.fetchLimit = 1
-        guard let record = (try? context.fetch(descriptor))?.first else {
+        let descriptor = FetchDescriptor<ScrobbleRecord>(predicate: #Predicate { $0.dedupKey == key })
+        // Repeat One can leave two plays of a short track in one minute.
+        guard let record = Dedup.closest(to: scrobble.listenedAt, in: (try? context.fetch(descriptor)) ?? []) else {
             earlyPlayedTimes[key] = played
             return
         }
@@ -207,31 +230,58 @@ public final class ScrobbleQueue {
     // MARK: Sending
 
     /// Sends now-playing to both services. Failures are logged, not retried:
-    /// a now-playing update is only useful while the track plays.
+    /// a now-playing update is only useful while the track plays. An error
+    /// for a login replaced meanwhile is ignored.
     public func sendNowPlaying(_ scrobble: Scrobble) async {
-        let credentials = credentials()
-        if let lastfm, let sessionKey = lastfmSession(credentials), !status.lastfm.waitsForUser {
+        if let lastfm, let sessionKey = lastfmSession(credentials()), !status.lastfm.waitsForUser {
             do {
                 try await lastfm.updateNowPlaying(scrobble, sessionKey: sessionKey)
             } catch {
                 if Self.isCancellation(error) { return }
-                handleLastFM(error, from: lastfm)
+                var problem: Error? = error
+                if (error as? LastFMError) == .invalidSignature {
+                    // Only a wrong secret turns Last.fm off, not one track's text.
+                    problem = await signatureErrorRejectsKey(lastfm)
+                }
+                if let problem, !Self.isCancellation(problem), lastfmSession(credentials()) == sessionKey {
+                    handleLastFM(problem, from: lastfm)
+                }
             }
         }
-        if let token = credentials.listenbrainzToken, status.listenbrainz != .needsLogin {
+        if let token = credentials().listenbrainzToken, status.listenbrainz != .needsLogin {
             do {
                 try await listenbrainz.submit([scrobble], as: .playingNow, token: token)
             } catch {
                 if Self.isCancellation(error) { return }
-                handleListenBrainz(error)
+                if credentials().listenbrainzToken == token { handleListenBrainz(error) }
             }
         }
     }
 
     /// Sends every due record to each service it hasn't reached yet, saving
-    /// after each batch a service accepts. A record gets at most one counted
-    /// failure per flush, even if both services fail. Missing credentials,
-    /// expired logins and cancellation don't count as failures.
+    /// after each batch a service accepts. A record gets at most one failure
+    /// per flush, even if both services fail; it counts toward giving up
+    /// unless every error was transient (`RetryPolicy.isTransient`). Missing
+    /// credentials, expired logins and cancellation aren't failures. Plays
+    /// waiting only on transient errors go out too once a service takes a
+    /// request, so a sync right after the connection is back sends them.
+    ///
+    /// Each batch goes with the login the flush started with. Once that
+    /// login is gone or replaced (log out, another account), the flush stops
+    /// sending to that service: a batch already out stays sent, the rest
+    /// waits for the next flush and the new login, and an error about the
+    /// old login is ignored.
+    ///
+    /// Once a service takes a play, the plays waiting on it only because of
+    /// transient errors go to it in the same flush, server-asked waits
+    /// (Retry-After, Last.fm's daily limit) included: the service just showed
+    /// it's back. A wait after a counted try is kept.
+    ///
+    /// With `retryingWaits` (Sync Now, pull to refresh, the Sync intent),
+    /// plays waiting only on transient errors are due now instead of when
+    /// their backoff ends: right after the connection is back, nothing may
+    /// be due yet. A wait the server asked for is kept until it ends or the
+    /// service takes a play, and a wait after a counted try is kept.
     ///
     /// Asked for while a flush runs, it waits for that flush, which then runs
     /// once more so a new login or key isn't left waiting, and returns the
@@ -239,13 +289,14 @@ public final class ScrobbleQueue {
     /// out of time) stops the flush for all of them: what was sent stays
     /// sent, and the rest waits for the next flush.
     @discardableResult
-    public func flush(now: Date = Date()) async -> FlushReport {
+    public func flush(now: Date = Date(), retryingWaits: Bool = false) async -> FlushReport {
         let task: Task<FlushReport, Never>
         if let running {
             flushAgain = true
+            if retryingWaits { retryWaitsAgain = true }
             task = running
         } else {
-            task = Task { await self.flushUntilSettled(now: now) }
+            task = Task { await self.flushUntilSettled(now: now, retryingWaits: retryingWaits) }
             running = task
         }
         return await withTaskCancellationHandler {
@@ -255,16 +306,19 @@ public final class ScrobbleQueue {
         }
     }
 
-    private func flushUntilSettled(now: Date) async -> FlushReport {
+    private func flushUntilSettled(now: Date, retryingWaits: Bool) async -> FlushReport {
         defer {
             running = nil
             flushAgain = false
+            retryWaitsAgain = false
         }
         let started = Date()
-        var report = await flushOnce(now: now)
+        var report = await flushOnce(now: now, retryingWaits: retryingWaits)
         while flushAgain, !Task.isCancelled {
             flushAgain = false
-            let more = await flushOnce(now: now.addingTimeInterval(Date().timeIntervalSince(started)))
+            let retrying = retryWaitsAgain
+            retryWaitsAgain = false
+            let more = await flushOnce(now: now.addingTimeInterval(Date().timeIntervalSince(started)), retryingWaits: retrying)
             report.lastfmSent += more.lastfmSent
             report.listenbrainzSent += more.listenbrainzSent
             report.failed += more.failed
@@ -272,47 +326,65 @@ public final class ScrobbleQueue {
         return report
     }
 
-    private func flushOnce(now: Date) async -> FlushReport {
+    private func flushOnce(now: Date, retryingWaits: Bool) async -> FlushReport {
         var report = FlushReport()
         guard !Task.isCancelled else { return report }
         let credentials = credentials()
         let sessionKey = lastfmSession(credentials)
         let wantsLastFM = lastfm != nil && sessionKey != nil && !status.lastfm.waitsForUser
         let wantsListenBrainz = credentials.listenbrainzToken != nil && status.listenbrainz != .needsLogin
-        let due: [ScrobbleRecord]
+        let unsent: [ScrobbleRecord]
         do {
-            due = try unsentRecords(lastfm: wantsLastFM, listenbrainz: wantsListenBrainz)
-                .filter { RetryPolicy.isDue($0, now: now) }
+            unsent = try unsentRecords(lastfm: wantsLastFM, listenbrainz: wantsListenBrainz)
         } catch {
             Log.queue.error("Couldn't read the queue: \(error.localizedDescription, privacy: .public)")
             return report
         }
+        /// The plays due now, and the plays waiting only because a service
+        /// couldn't be reached. Those go out too once the service takes a
+        /// request in this flush, so the queue empties as soon as the
+        /// connection is back, not as each wait runs out.
+        func dueAndWaiting(_ records: [ScrobbleRecord]) -> (due: [ScrobbleRecord], waiting: [ScrobbleRecord]) {
+            let isDue = { RetryPolicy.isDue($0, now: now, retryingWaits: retryingWaits) }
+            return (records.filter(isDue), records.filter { !isDue($0) && RetryPolicy.waitsOnlyOnTransientErrors($0) })
+        }
 
-        var failures: [ObjectIdentifier: (error: String, minimumDelay: TimeInterval?)] = [:]
-        func fail(_ batch: [ScrobbleRecord], _ error: String, minimumDelay: TimeInterval? = nil) {
+        var failures: [ObjectIdentifier: Failure] = [:]
+        func fail(_ batch: [ScrobbleRecord], _ failure: Failure) {
             for record in batch {
-                let previous = failures[ObjectIdentifier(record)]?.minimumDelay
-                failures[ObjectIdentifier(record)] = (error, max(previous ?? 0, minimumDelay ?? 0))
+                let id = ObjectIdentifier(record)
+                failures[id] = failures[id].map { $0.combined(with: failure) } ?? failure
             }
         }
+        // Plays a service answered for but won't take: ListenBrainz refused
+        // them, or Last.fm ignored them.
         var refused: Set<ObjectIdentifier> = []
         func refuse(_ record: ScrobbleRecord, _ reason: String) {
             record.listenbrainzRefusal = reason
             record.lastError = reason
             refused.insert(ObjectIdentifier(record))
         }
+        func ignore(_ record: ScrobbleRecord, _ code: Int) {
+            record.lastfmIgnored = code
+            accepted(record)
+            refused.insert(ObjectIdentifier(record))
+        }
 
-        await flushLastFM(wantsLastFM ? due.filter { !$0.lastfmSent } : [], sessionKey: sessionKey,
-                          report: &report, fail: fail)
-        // Plays deleted while Last.fm answered are left out.
-        let forListenBrainz = due.filter { isStored($0) && $0.owesListenBrainz && !Self.awaitsPlayedTime($0, now: now) }
-        await flushListenBrainz(wantsListenBrainz ? forListenBrainz : [], token: credentials.listenbrainzToken,
+        let forLastFM = dueAndWaiting(wantsLastFM ? unsent.filter(\.owesLastFM) : [])
+        await flushLastFM(forLastFM.due, waiting: forLastFM.waiting, sessionKey: sessionKey,
+                          report: &report, fail: fail, ignore: ignore)
+        // Plays deleted while Last.fm answered are left out. A play Last.fm
+        // took in this flush is due for ListenBrainz now.
+        let forListenBrainz = dueAndWaiting(wantsListenBrainz
+            ? unsent.filter { isStored($0) && $0.owesListenBrainz && !Self.awaitsPlayedTime($0, now: now) } : [])
+        await flushListenBrainz(forListenBrainz.due, waiting: forListenBrainz.waiting, token: credentials.listenbrainzToken,
                                 report: &report, fail: fail, refuse: refuse)
 
-        for record in due where isStored(record) {
+        for record in unsent where isStored(record) {
             let id = ObjectIdentifier(record)
             if let failure = failures[id] {
-                RetryPolicy.recordFailure(on: record, error: failure.error, now: now, minimumDelay: failure.minimumDelay)
+                RetryPolicy.recordFailure(on: record, error: failure.message, transient: failure.transient, now: now,
+                                          minimumDelay: failure.minimumDelay)
             }
             if failures[id] != nil || refused.contains(id) { report.failed += 1 }
         }
@@ -322,82 +394,163 @@ public final class ScrobbleQueue {
     }
 
     private func flushLastFM(
-        _ pending: [ScrobbleRecord], sessionKey: String?,
-        report: inout FlushReport, fail: ([ScrobbleRecord], String, TimeInterval?) -> Void
+        _ due: [ScrobbleRecord], waiting: [ScrobbleRecord], sessionKey: String?,
+        report: inout FlushReport, fail: ([ScrobbleRecord], Failure) -> Void, ignore: (ScrobbleRecord, Int) -> Void
     ) async {
         guard !status.lastfm.waitsForUser else { return }
         guard let lastfm, let sessionKey else {
             status.lastfm = .notConnected
             return
         }
-        for batch in pending.chunked(into: Self.lastfmBatchSize) {
+        /// The key and the login are still the ones this flush started with.
+        func isCurrent() -> Bool {
+            self.lastfm?.apiKey == lastfm.apiKey && lastfmSession(credentials()) == sessionKey
+        }
+        /// Last.fm took a request without plays in this flush, so error 13
+        /// is about a play, not the key (`signatureErrorRejectsKey`).
+        var keyWorks = false
+        var plan = SendPlan(due: due, waiting: waiting, size: Self.lastfmBatchSize)
+        sending: while let next = plan.next() {
             if Task.isCancelled { return }
-            // The key was replaced mid-flush: the next flush uses the new one.
-            guard self.lastfm?.apiKey == lastfm.apiKey else { return }
+            // The key or the login changed mid-flush: the next flush sends
+            // the rest with the new one.
+            guard isCurrent() else { return }
             // Plays deleted while an earlier batch was out are left out.
-            let batch = batch.filter(isStored)
-            guard !batch.isEmpty else { continue }
+            var batch = next
+            batch.plays = batch.plays.filter(isStored)
+            let plays = batch.plays
+            guard !plays.isEmpty else { continue }
             do {
-                let result = try await lastfm.scrobble(batch.map(\.scrobble), sessionKey: sessionKey)
-                for (index, record) in batch.enumerated() where isStored(record) {
+                let result = try await lastfm.scrobble(plays.map(\.scrobble), sessionKey: sessionKey)
+                var tookSome = false
+                for (index, record) in plays.enumerated() where isStored(record) {
                     let code = index < result.ignoredCodes.count ? result.ignoredCodes[index] : 0
-                    if code == Self.dailyLimitCode {
-                        fail([record], "Last.fm daily scrobble limit reached", nil)
-                    } else {
-                        // Accepted, or ignored for a reason a retry won't change.
+                    switch code {
+                    case 0:
                         record.lastfmSent = true
                         accepted(record)
                         report.lastfmSent += 1
+                        tookSome = true
+                    case Self.dailyLimitCode:
+                        // Not the play's fault; Last.fm isn't asked again for a while.
+                        fail([record], Failure(message: "Last.fm daily scrobble limit reached", transient: true,
+                                               minimumDelay: Self.dailyLimitWait))
+                    default:
+                        // Ignored for a reason a retry won't change.
+                        ignore(record, code)
+                        tookSome = true
                     }
                 }
-                if self.lastfm?.apiKey == lastfm.apiKey { status.lastfm = .ok }
+                if isCurrent() { status.lastfm = .ok }
                 // Saved now, so an app killed before the flush ends doesn't
                 // send this batch again.
                 save()
+                // Over the daily limit Last.fm takes nothing, and the plays
+                // waiting on it keep waiting.
+                plan.noteAnswer(tookPlays: tookSome)
             } catch {
                 if Self.isCancellation(error) { return }
-                if case .failing(let message)? = handleLastFM(error, from: lastfm) {
-                    fail(batch, message, nil)
+                // An answer about a key or login no longer in use.
+                guard isCurrent() else { return }
+                var error = error
+                if (error as? LastFMError) == .invalidSignature, !keyWorks {
+                    if let keyError = await signatureErrorRejectsKey(lastfm) {
+                        error = keyError
+                    } else {
+                        keyWorks = true
+                    }
+                    if Task.isCancelled || !isCurrent() { return }
                 }
-                return
+                let lastfmError = error as? LastFMError
+                if lastfmError?.code == 6 || (lastfmError == .invalidSignature && keyWorks) {
+                    plan.noteAnswer(tookPlays: false)
+                    // Last.fm won't take something in this batch. Halves are
+                    // sent until the play it won't take is alone; the rest
+                    // go through.
+                    if plays.count > 1 {
+                        plan.split(plays)
+                    } else {
+                        fail(plays, Failure(message: Self.describe(error)))
+                        // Last.fm answered and took the login: the problem
+                        // is this play, which shows on it.
+                        status.lastfm = .ok
+                    }
+                    continue
+                }
+                var waitingPlays = plays
+                if RetryPolicy.mayBeCausedByAPlay(error) {
+                    switch plan.serverError(on: batch, message: Self.describe(error)) {
+                    case .keepGoing: continue sending
+                    case .outage(let stopped): waitingPlays = stopped
+                    }
+                }
+                if Self.isRetryOfBadPlays(waitingPlays, error) {
+                    fail(waitingPlays, Failure(message: Self.describe(error), transient: true))
+                } else if case .failing(let message)? = handleLastFM(error, from: lastfm) {
+                    fail(waitingPlays, Failure(message: message, transient: RetryPolicy.isTransient(error)))
+                }
+                break sending
             }
+        }
+        plan.finish(fail)
+    }
+
+    /// Error 13 says Last.fm's signature didn't match: the shared secret
+    /// isn't the key's, or a play's text is signed differently on Last.fm's
+    /// side. `auth.getToken` carries no play, so it tells which. Returns nil
+    /// when the key works, else the check's error: 13 again for a wrong
+    /// secret, or why the check couldn't run (offline).
+    private func signatureErrorRejectsKey(_ client: LastFMClient) async -> Error? {
+        do {
+            _ = try await client.getToken()
+            return nil
+        } catch {
+            return error
         }
     }
 
     private func flushListenBrainz(
-        _ pending: [ScrobbleRecord], token: String?, report: inout FlushReport,
-        fail: ([ScrobbleRecord], String, TimeInterval?) -> Void, refuse: (ScrobbleRecord, String) -> Void
+        _ due: [ScrobbleRecord], waiting: [ScrobbleRecord], token: String?, report: inout FlushReport,
+        fail: ([ScrobbleRecord], Failure) -> Void, refuse: (ScrobbleRecord, String) -> Void
     ) async {
         guard status.listenbrainz != .needsLogin else { return }
         guard let token else {
             status.listenbrainz = .notConnected
             return
         }
-        var batches = pending.chunked(into: Self.listenbrainzBatchSize)
-        while !batches.isEmpty {
+        /// The token is still the one this flush started with.
+        func isCurrent() -> Bool { credentials().listenbrainzToken == token }
+        var plan = SendPlan(due: due, waiting: waiting, size: Self.listenbrainzBatchSize)
+        sending: while let next = plan.next() {
             if Task.isCancelled { return }
+            // Disconnected or connected to another account mid-flush: the
+            // next flush sends the rest with the new token.
+            guard isCurrent() else { return }
             // Plays deleted while an earlier batch was out are left out.
-            let batch = batches.removeFirst().filter(isStored)
-            guard !batch.isEmpty else { continue }
+            var batch = next
+            batch.plays = batch.plays.filter(isStored)
+            let plays = batch.plays
+            guard !plays.isEmpty else { continue }
             do {
-                let type: ListenType = batch.count == 1 ? .single : .import
-                try await listenbrainz.submit(batch.map(\.scrobble), as: type, token: token)
-                for record in batch where isStored(record) {
+                let type: ListenType = plays.count == 1 ? .single : .import
+                try await listenbrainz.submit(plays.map(\.scrobble), as: type, token: token)
+                for record in plays where isStored(record) {
                     record.listenbrainzSent = true
                     accepted(record)
                     report.listenbrainzSent += 1
                 }
-                status.listenbrainz = .ok
+                if isCurrent() { status.listenbrainz = .ok }
                 save()
-            } catch ListenBrainzError.badRequest(let message) {
-                if batch.count > 1 {
+                plan.noteAnswer(tookPlays: true)
+            } catch ListenBrainzError.badRequest(let message) where isCurrent() {
+                plan.noteAnswer(tookPlays: false)
+                if plays.count > 1 {
                     // One listen ListenBrainz won't take refuses the whole
                     // request. Halves are sent until each refused listen is
                     // alone; the rest go through.
-                    let half = batch.count / 2
-                    batches.insert(contentsOf: [Array(batch[..<half]), Array(batch[half...])], at: 0)
-                } else if isStored(batch[0]) {
-                    refuse(batch[0], Self.describe(ListenBrainzError.badRequest(message: message)))
+                    plan.split(plays)
+                } else if isStored(plays[0]) {
+                    refuse(plays[0], Self.describe(ListenBrainzError.badRequest(message: message)))
                     // ListenBrainz answered and took the token: the problem
                     // is this listen, which shows on the play.
                     status.listenbrainz = .ok
@@ -405,22 +558,220 @@ public final class ScrobbleQueue {
                 }
             } catch {
                 if Self.isCancellation(error) { return }
-                if case .failing(let message) = handleListenBrainz(error) {
-                    let delay: TimeInterval? = if case ListenBrainzError.rateLimited(let after) = error { after } else { nil }
-                    fail(batch, message, delay)
+                // An answer about a token no longer in use.
+                guard isCurrent() else { return }
+                var waitingPlays = plays
+                if RetryPolicy.mayBeCausedByAPlay(error) {
+                    switch plan.serverError(on: batch, message: Self.describe(error)) {
+                    case .keepGoing: continue sending
+                    case .outage(let stopped): waitingPlays = stopped
+                    }
                 }
-                return
+                if Self.isRetryOfBadPlays(waitingPlays, error) {
+                    fail(waitingPlays, Failure(message: Self.describe(error), transient: true))
+                } else if case .failing(let message) = handleListenBrainz(error) {
+                    let delay: TimeInterval? = if case ListenBrainzError.rateLimited(let after) = error { after } else { nil }
+                    fail(waitingPlays, Failure(message: message, transient: RetryPolicy.isTransient(error), minimumDelay: delay))
+                }
+                break sending
             }
+        }
+        plan.finish(fail)
+    }
+
+    /// A server error, with nothing in this flush to show the service
+    /// works, on plays that all counted a try before: most likely those
+    /// plays again, so the service's status stays as it was instead of
+    /// showing it failing while it works.
+    private static func isRetryOfBadPlays(_ plays: [ScrobbleRecord], _ error: Error) -> Bool {
+        RetryPolicy.mayBeCausedByAPlay(error) && !plays.isEmpty && plays.allSatisfy { $0.attempts > 0 }
+    }
+
+    /// What one flush sends to one service, in order: the due plays in
+    /// batches, then, once the service takes a play, the plays that only
+    /// waited because it couldn't be reached. A batch refused as a whole is
+    /// split in halves to find the play it's about.
+    ///
+    /// A server error (`RetryPolicy.mayBeCausedByAPlay`) on plays that have
+    /// waited the longest transient wait is searched the same way. A play
+    /// it's pinned on counts a try only if the service took another play in
+    /// this flush (`finish`): a request without plays being answered doesn't
+    /// show the scrobble endpoint works. A search that ends before any play
+    /// went through looks like an outage: its plays wait and sending stops.
+    private struct SendPlan {
+        struct Batch {
+            enum Role { case plain, firstHalf, secondHalf }
+            var plays: [ScrobbleRecord]
+            /// The halves of a batch split to find the play a server error
+            /// is about.
+            var role = Role.plain
+        }
+
+        enum ServerErrorStep {
+            /// The batch was split or set aside, or the play was pinned.
+            case keepGoing
+            /// No play went through in this flush, so the service may be
+            /// down: these plays wait, and sending stops.
+            case outage([ScrobbleRecord])
+        }
+
+        private var batches: [Batch]
+        private var waiting: [ScrobbleRecord]
+        private let size: Int
+        /// A first half that got a server error, until its other half
+        /// answers.
+        private var held: (plays: [ScrobbleRecord], message: String)?
+        /// The service took a play in this flush.
+        private var tookAPlay = false
+        /// Plays a server error was pinned on.
+        private var pinned: [(play: ScrobbleRecord, message: String)] = []
+        /// Halves holding a play a server error is about, searched in a
+        /// later flush.
+        private var setAside: [(plays: [ScrobbleRecord], message: String)] = []
+
+        init(due: [ScrobbleRecord], waiting: [ScrobbleRecord], size: Int) {
+            batches = due.chunked(into: size).map { Batch(plays: $0) }
+            self.waiting = waiting
+            self.size = size
+        }
+
+        mutating func next() -> Batch? {
+            batches.isEmpty ? nil : batches.removeFirst()
+        }
+
+        /// Sends `plays` (two or more) in halves before anything else.
+        mutating func split(_ plays: [ScrobbleRecord], findingServerError: Bool = false) {
+            let half = plays.count / 2
+            batches.insert(contentsOf: [
+                Batch(plays: Array(plays[..<half]), role: findingServerError ? .firstHalf : .plain),
+                Batch(plays: Array(plays[half...]), role: findingServerError ? .secondHalf : .plain),
+            ], at: 0)
+        }
+
+        /// The service answered a request that carried plays, and took some
+        /// (`tookPlays`) or none. Taking plays shows it's back, so the plays
+        /// waiting on it go out too. Any answer means a held half is what a
+        /// server error is about.
+        mutating func noteAnswer(tookPlays: Bool) {
+            if tookPlays {
+                tookAPlay = true
+                if !waiting.isEmpty {
+                    batches.append(contentsOf: waiting.chunked(into: size).map { Batch(plays: $0) })
+                    waiting = []
+                }
+            }
+            guard let held else { return }
+            self.held = nil
+            search(held.plays, held.message)
+        }
+
+        mutating func serverError(on batch: Batch, message: String) -> ServerErrorStep {
+            switch batch.role {
+            case .firstHalf:
+                held = ((held?.plays ?? []) + batch.plays, message)
+                return .keepGoing
+            case .secondHalf:
+                if let held {
+                    self.held = nil
+                    bothHalvesFailed(held, (batch.plays, message))
+                } else {
+                    search(batch.plays, message)
+                }
+            case .plain:
+                guard batch.plays.contains(where: RetryPolicy.reachedTransientCap) else { return .outage(batch.plays) }
+                search(batch.plays, message)
+            }
+            guard !tookAPlay, !isSearching else { return .keepGoing }
+            // The search is over and nothing went through.
+            defer {
+                pinned = []
+                setAside = []
+            }
+            return .outage(pinned.map(\.play) + setAside.flatMap(\.plays))
+        }
+
+        /// Ends the flush for this service. A pinned play counts a try if
+        /// the service took a play in this flush, and waits otherwise. Halves
+        /// set aside, and a held half nothing resolved, wait like the
+        /// service was down.
+        mutating func finish(_ fail: ([ScrobbleRecord], Failure) -> Void) {
+            for pin in pinned {
+                fail([pin.play], Failure(message: pin.message, transient: !tookAPlay))
+            }
+            for half in setAside + (held.map { [$0] } ?? []) {
+                fail(half.plays, Failure(message: half.message, transient: true))
+            }
+            pinned = []
+            setAside = []
+            held = nil
+        }
+
+        /// Each half holds a play the server fails on, or the service is
+        /// down. A half of one play is pinned. Of two larger halves the first
+        /// is searched now and the second is set aside for a later flush, so
+        /// each flush pins at least one play and the search costs a few
+        /// requests, not one a play.
+        private mutating func bothHalvesFailed(
+            _ first: (plays: [ScrobbleRecord], message: String), _ second: (plays: [ScrobbleRecord], message: String)
+        ) {
+            var searching = false
+            for half in [first, second] {
+                if half.plays.count == 1 {
+                    pinned.append((half.plays[0], half.message))
+                } else if !searching {
+                    split(half.plays, findingServerError: true)
+                    searching = true
+                } else {
+                    setAside.append(half)
+                }
+            }
+        }
+
+        /// Splits `plays` to find the one a server error is about, or pins
+        /// it once it's alone.
+        private mutating func search(_ plays: [ScrobbleRecord], _ message: String) {
+            if plays.count > 1 {
+                split(plays, findingServerError: true)
+            } else if let play = plays.first {
+                pinned.append((play, message))
+            }
+        }
+
+        /// A search still has halves to send.
+        private var isSearching: Bool {
+            held != nil || batches.contains { $0.role != .plain }
         }
     }
 
-    /// A service took the play. Its earlier failures stop counting, so they
-    /// don't use up the tries of a service that still owes it, and its error
-    /// goes away unless ListenBrainz refused it.
+    /// A service took the play, or answered that it never will. Its earlier
+    /// failures stop counting, so they don't use up the tries of a service
+    /// that still owes it, and its error goes away unless ListenBrainz
+    /// refused it or Last.fm ignored it.
     private func accepted(_ record: ScrobbleRecord) {
         record.attempts = 0
+        record.transientFailures = 0
         record.nextAttemptAt = nil
-        record.lastError = record.listenbrainzRefusal
+        record.retryAfter = nil
+        record.lastError = record.listenbrainzRefusal ?? record.lastfmIgnoredReason
+    }
+
+    /// Why sending a play to a service failed in this flush.
+    private struct Failure {
+        var message: String
+        /// The error wasn't the play's fault (`RetryPolicy.isTransient`).
+        var transient = false
+        /// A server's Retry-After.
+        var minimumDelay: TimeInterval?
+
+        /// One failure for a play both services failed: transient only if
+        /// both were, showing the error that counts toward giving up.
+        func combined(with other: Failure) -> Failure {
+            Failure(
+                message: transient || !other.transient ? other.message : message,
+                transient: transient && other.transient,
+                minimumDelay: max(minimumDelay ?? 0, other.minimumDelay ?? 0)
+            )
+        }
     }
 
     /// False once the record was deleted, saved or not. A deleted record's
@@ -479,6 +830,7 @@ public final class ScrobbleQueue {
             switch error {
             case .serviceOffline: "Last.fm is offline"
             case .temporaryError: "Last.fm had a temporary error"
+            case .invalidSignature: "Last.fm error 13: invalid signature"
             case .rateLimitExceeded: "Last.fm rate limit reached"
             case .api(let code, let message): "Last.fm error \(code): \(message)"
             case .httpStatus(let code): "Last.fm HTTP \(code)"
@@ -508,26 +860,31 @@ public final class ScrobbleQueue {
         let wantsListenBrainz = credentials.listenbrainzToken != nil
         let unsent = (try? unsentRecords(lastfm: wantsLastFM, listenbrainz: wantsListenBrainz)) ?? []
         return unsent.filter {
-            (wantsLastFM && !$0.lastfmSent)
+            (wantsLastFM && $0.owesLastFM)
                 || (wantsListenBrainz && $0.owesListenBrainz && !Self.awaitsPlayedTime($0, now: now))
         }.count
     }
 
-    /// Plays given up on, and plays ListenBrainz refused.
+    /// Plays given up on. A play ListenBrainz refused or Last.fm ignored
+    /// shows why on the play itself; it isn't counted here, since Retry All
+    /// can't change it.
     public func failedCount() -> Int {
-        let failed = #Predicate<ScrobbleRecord> { $0.permanentlyFailed == true || $0.listenbrainzRefusal != nil }
+        let failed = #Predicate<ScrobbleRecord> { $0.permanentlyFailed == true }
         return (try? context.fetchCount(FetchDescriptor(predicate: failed))) ?? 0
     }
 
-    /// Clears the failure state, and a ListenBrainz refusal, so the next
-    /// flush sends the record again.
+    /// Clears the failure state, a ListenBrainz refusal and a Last.fm
+    /// ignore, so the next flush sends the record again.
     public func retryNow(_ record: ScrobbleRecord) {
         guard isStored(record) else { return }
         record.attempts = 0
+        record.transientFailures = 0
         record.permanentlyFailed = false
         record.nextAttemptAt = nil
+        record.retryAfter = nil
         record.lastError = nil
         record.listenbrainzRefusal = nil
+        record.lastfmIgnored = nil
         save()
     }
 
@@ -643,10 +1000,11 @@ public final class ScrobbleQueue {
         case (true, true):
             predicate = #Predicate {
                 $0.permanentlyFailed == false
-                    && ($0.lastfmSent == false || ($0.listenbrainzSent == false && $0.listenbrainzRefusal == nil))
+                    && (($0.lastfmSent == false && $0.lastfmIgnored == nil)
+                        || ($0.listenbrainzSent == false && $0.listenbrainzRefusal == nil))
             }
         case (true, false):
-            predicate = #Predicate { $0.permanentlyFailed == false && $0.lastfmSent == false }
+            predicate = #Predicate { $0.permanentlyFailed == false && $0.lastfmSent == false && $0.lastfmIgnored == nil }
         case (false, true):
             predicate = #Predicate {
                 $0.permanentlyFailed == false && $0.listenbrainzSent == false && $0.listenbrainzRefusal == nil
@@ -670,6 +1028,10 @@ extension Array {
     func chunked(into size: Int) -> [[Element]] {
         stride(from: 0, to: count, by: size).map { Array(self[$0..<Swift.min($0 + size, count)]) }
     }
+}
+
+private extension String {
+    var isBlank: Bool { trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 }
 
 private extension ServiceState {
