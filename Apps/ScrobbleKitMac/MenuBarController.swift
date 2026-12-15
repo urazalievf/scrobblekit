@@ -524,8 +524,9 @@ final class MenuBarController {
         do {
             if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
         } catch {
+            // The system's own words stay in the log.
             Log.auth.error("Launch at login change failed: \(error.localizedDescription, privacy: .public)")
-            launchAtLoginError = "Couldn't change this: \(error.localizedDescription)"
+            launchAtLoginError = "Couldn't change this. Try again, or use System Settings → Login Items."
         }
         refreshLaunchAtLogin()
         // Registering while Login Items has it switched off fails; the
