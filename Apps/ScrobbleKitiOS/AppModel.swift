@@ -50,6 +50,10 @@ final class AppModel {
     @ObservationIgnored private var seenLive = SeenLivePlays()
     /// The sync under way. Every caller joins it rather than starting another.
     @ObservationIgnored private var syncTask: Task<FlushReport, Never>?
+    /// The user asked for this sync (Sync, pull to refresh, the Sync
+    /// intent), or joined it: its next send also takes plays waiting only on
+    /// the network, without waiting for their backoff (see `send`).
+    @ObservationIgnored private var retryWaitsInSync = false
     @ObservationIgnored private let listenbrainzClient = ListenBrainzClient()
 
     private enum Keys {
@@ -244,10 +248,11 @@ final class AppModel {
 
     /// Checks Recently Played and sends everything due, joining a sync
     /// already under way so the caller gets its result. Called from
-    /// pull-to-refresh, the Sync button and SyncNowIntent.
+    /// pull-to-refresh, the Sync button and SyncNowIntent: the user asked,
+    /// so plays waiting only on the network go now too.
     @discardableResult
     func sync() async -> FlushReport {
-        let task = startSync()
+        let task = startSync(retryingWaits: true)
         guard UIApplication.shared.applicationState == .background else { return await task.value }
         // In the background a caller is cancelled when iOS's time for it is
         // up (a Shortcut that ran too long); the sync stops with it.
@@ -267,15 +272,20 @@ final class AppModel {
     /// second: what's already waiting goes first, Recently Played is checked
     /// without lookups, then the new plays go too, and each step only starts
     /// if the run wasn't cancelled.
+    ///
+    /// `retryingWaits` is for the user's own sync (`sync`); the automatic
+    /// ones (opening the app, background tasks) leave plays waiting on the
+    /// network to their backoff.
     @discardableResult
-    func startSync() -> Task<FlushReport, Never> {
+    func startSync(retryingWaits: Bool = false) -> Task<FlushReport, Never> {
+        if retryingWaits { retryWaitsInSync = true }
         if let syncTask { return syncTask }
         let inBackground = UIApplication.shared.applicationState == .background
         isSyncing = true
         let task = Task {
             var report = FlushReport()
             if inBackground {
-                report = await queue.flush()
+                report = await send()
                 // iOS gives a background run about 30 seconds, too few for
                 // MusicBrainz lookups at one a second: those plays go out
                 // without a MusicBrainz ID.
@@ -283,7 +293,10 @@ final class AppModel {
             } else {
                 await pollRecentlyPlayed(resolvingMBIDs: true)
             }
-            if !Task.isCancelled { report.add(await queue.flush()) }
+            if !Task.isCancelled { report.add(await send()) }
+            // The user asked while that send ran: once more, retrying waits.
+            if retryWaitsInSync, !Task.isCancelled { report.add(await send()) }
+            retryWaitsInSync = false
             refreshCounts()
             if !Task.isCancelled {
                 lastSync = Date()
@@ -295,6 +308,15 @@ final class AppModel {
         }
         syncTask = task
         return task
+    }
+
+    /// One send in a sync. When the user asked for the sync, plays waiting
+    /// only on the network go too, rather than when their backoff ends:
+    /// right after the connection is back, nothing may be due yet.
+    private func send() async -> FlushReport {
+        let retrying = retryWaitsInSync
+        retryWaitsInSync = false
+        return await queue.flush(retryingWaits: retrying)
     }
 
     private func flush() async {

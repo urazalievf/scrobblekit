@@ -84,7 +84,7 @@ struct MenuView: View {
     private var footer: some View {
         HStack(spacing: 14) {
             Button {
-                Task { await controller.syncNow() }
+                Task { await controller.syncNow(retryingWaits: true) }
             } label: {
                 Label("Sync Now", systemImage: "arrow.triangle.2.circlepath")
                     .symbolEffect(.pulse, isActive: controller.isSyncing)

@@ -336,12 +336,16 @@ final class MenuBarController {
     /// returns at once while another flush runs), so this returns once a
     /// send that started after the call has finished: counts read then are
     /// current, and `isSyncing` stays on until the last send ends.
-    func syncNow() async {
+    ///
+    /// `retryingWaits` is for the user's Sync Now (the menu and the Sync
+    /// Scrobbles shortcut): plays waiting only on the network go now rather
+    /// than when their backoff ends. Automatic sends leave them waiting.
+    func syncNow(retryingWaits: Bool = false) async {
         syncsInFlight += 1
         let previous = latestSync
         let sync = Task {
             await previous?.value
-            let report = await queue.flush()
+            let report = await queue.flush(retryingWaits: retryingWaits)
             if report.lastfmSent + report.listenbrainzSent > 0 { historyVersion += 1 }
             refreshCounts()
             syncsInFlight -= 1

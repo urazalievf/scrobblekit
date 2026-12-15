@@ -18,7 +18,7 @@ struct SyncNowIntent: AppIntent {
         let controller = MenuBarController.shared
         let checked = await controller.checkOtherDevices()
         // Returns after a send that started now, even if one was running.
-        await controller.syncNow()
+        await controller.syncNow(retryingWaits: true)
         var text = Self.outcome(controller)
         if !checked {
             text += " Other devices weren't checked; see General in Preferences."
