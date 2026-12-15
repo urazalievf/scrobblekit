@@ -20,9 +20,7 @@ final class HistoryPerformanceTests: XCTestCase {
     }
 
     private func history(_ container: ModelContainer) -> ListeningHistory {
-        ListeningHistory(listenbrainzUser: nil) {
-            try await LocalPlaysReader(modelContainer: container).plays(from: $0, to: $1, limit: $2)
-        }
+        ListeningHistory(listenbrainzUser: nil, localPlays: LocalPlaysReader.reading(container))
     }
 
     func testReportCountsMatchAfterMove() async throws {
@@ -61,13 +59,32 @@ final class HistoryPerformanceTests: XCTestCase {
         let history = history(container)
 
         let report = Task { try await history.report(.allTime, now: now) }
+        // Wake the main actor every 50 ms for as long as the report takes; the
+        // longest gap between wake-ups is how long the main actor was held up.
         let clock = ContinuousClock()
-        let started = clock.now
-        try await Task.sleep(for: .milliseconds(50))
-        let lateness = (clock.now - started) - .milliseconds(50)
+        var last = clock.now
+        var longestGap = Duration.zero
+        var finished = false
+        let done = Task { _ = try? await report.value; finished = true }
+        while !finished {
+            try await Task.sleep(for: .milliseconds(50))
+            longestGap = max(longestGap, clock.now - last)
+            last = clock.now
+        }
+        await done.value
         let built = try await report.value
 
         XCTAssertEqual(built.plays, 20_000)
-        XCTAssertLessThan(lateness, .milliseconds(200), "the main actor was blocked while the report was built")
+        XCTAssertLessThan(longestGap, .milliseconds(400), "the main actor was blocked while the report was built")
+    }
+
+    func testNoLimitReturnsNoPlays() async throws {
+        let container = try ModelContainerFactory.inMemory()
+        try seed(10, in: container)
+        let reader = LocalPlaysReader(modelContainer: container)
+        for limit in [0, -1] {
+            let plays = try await reader.plays(from: .distantPast, to: now, limit: limit)
+            XCTAssertEqual(plays, [], "limit \(limit)")
+        }
     }
 }

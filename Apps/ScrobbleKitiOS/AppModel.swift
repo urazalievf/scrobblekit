@@ -436,9 +436,7 @@ final class AppModel {
 
     /// ListenBrainz when connected (every device), otherwise this iPhone's plays.
     var history: ListeningHistory {
-        ListeningHistory(listenbrainzUser: listenbrainzUser) { [container] from, to, limit in
-            try await LocalPlaysReader(modelContainer: container).plays(from: from, to: to, limit: limit)
-        }
+        ListeningHistory(listenbrainzUser: listenbrainzUser, localPlays: LocalPlaysReader.reading(container))
     }
 
     var historySourceLabel: String {
