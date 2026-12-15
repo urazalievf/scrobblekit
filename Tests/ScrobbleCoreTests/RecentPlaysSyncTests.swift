@@ -46,11 +46,8 @@ final class RecentPlaysSyncTests: XCTestCase {
         let check = CaptureCheck(defaults: defaults)
         check.start(at: now)
         let outcome = try await sync.run(listenbrainzUser: nil, checkListenBrainz: false, captureCheck: check, now: now + 600)
-        XCTAssertEqual(outcome, .init(found: 2, stored: 0), "the phone may not have sent Sunflower yet")
-        // Next check: Sunflower ended before Words was first listed, 2 minutes ago or more.
-        let next = try await sync.run(listenbrainzUser: nil, checkListenBrainz: false, captureCheck: check, now: now + 900)
-        XCTAssertEqual(next, .init(found: 1, stored: 1))
 
+        XCTAssertEqual(outcome, .init(found: 2, stored: 1))
         let tracks = queue.scrobbles(from: .distantPast, to: .distantFuture).map(\.track)
         XCTAssertEqual(Set(tracks), ["Words", "Sunflower"])
         let report = check.report(exactPlays: queue.scrobbles(from: .distantPast, to: .distantFuture, sources: [.mac]),
@@ -88,11 +85,8 @@ final class RecentPlaysSyncTests: XCTestCase {
         let skipped = Scrobble(artist: "Low", track: "Skipped", durationSec: 200, listenedAt: now + 530)
         let outcome = try await sync.run(listenbrainzUser: nil, checkListenBrainz: false,
                                          skipping: [playing, skipped], now: now + 600)
-        XCTAssertEqual(outcome, .init(found: 3, stored: 0), "Sunflower ended just before; its sender may be late")
-        let next = try await sync.run(listenbrainzUser: nil, checkListenBrainz: false,
-                                      skipping: [playing, skipped], now: now + 900)
 
-        XCTAssertEqual(next, .init(found: 1, stored: 1))
+        XCTAssertEqual(outcome, .init(found: 3, stored: 1))
         XCTAssertEqual(queue.scrobbles(from: .distantPast, to: .distantFuture).map(\.track), ["Sunflower"])
     }
 

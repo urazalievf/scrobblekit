@@ -3,14 +3,15 @@ import Foundation
 /// One Recently Played check, as both apps run it: poll, drop plays another
 /// capture path already has, store the rest. Sending is left to the caller.
 ///
-/// A play that may still be playing, or have only just ended, on another
-/// device waits for a later check: that device may not have sent it to
-/// ListenBrainz yet. A dated play waits until its length and
-/// `OtherDeviceFilter.sendingLag` have passed since Apple's date; the newest
-/// undated one until they have since a check first found it; an undated one
-/// below a newer play until `sendingLag` has passed since that play started.
-/// The play the live tracker is following waits too, until it counts or the
-/// app stops following it.
+/// When ListenBrainz is checked, a play that may still be playing, or have
+/// only just ended, on another device waits for a later check: that device
+/// may not have sent it to ListenBrainz yet. Every dated play waits until its
+/// length and `OtherDeviceFilter.sendingLag` have passed since Apple's date;
+/// the newest undated one until they have since a check first found it; and
+/// every undated one below a newer play until `sendingLag` has passed since
+/// that play started. Without a ListenBrainz check there's nothing to wait
+/// for, and they're stored at once. The play the live tracker is following
+/// always waits, until it counts or the app stops following it.
 @MainActor
 public struct RecentPlaysSync {
     public struct Outcome: Sendable, Equatable {
@@ -57,6 +58,7 @@ public struct RecentPlaysSync {
         var records: [ScrobbleRecord] = []
         var saveError: Error?
         var listenbrainzFailed = false
+        let checksListenBrainz = checkListenBrainz && listenbrainzUser != nil
         // The poller saves what it saw only after this returns, so plays
         // aren't counted as seen before they're stored.
         let result = try await poller.poll(now: now) { result in
@@ -101,12 +103,12 @@ public struct RecentPlaysSync {
             // Cancelled (the app's time ran out, or the check was turned off):
             // store nothing, and the plays are found again next time.
             if Task.isCancelled { return held + plays }
-            let waiting = plays.filter { $0.mayBeUnsent(now: now) }
+            let waiting = checksListenBrainz ? plays.filter { $0.mayBeUnsent(now: now) } : []
             // Store every play first, then look up MusicBrainz, which takes a
             // second per new track. Plays that fail to store are found again
             // next time.
             var unsaved = held + waiting
-            for play in plays where !play.mayBeUnsent(now: now) {
+            for play in plays where !waiting.contains(play) {
                 do {
                     records.append(try await queue.enqueue(play.scrobble, source: play.source, now: now, resolvingMBID: false))
                 } catch {

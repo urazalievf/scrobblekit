@@ -67,6 +67,18 @@ final class CaptureReliabilityTests: XCTestCase {
 
     private let words = PlayingTrack(id: "pid:1", artist: "Low", title: "Words", durationSec: 200)
 
+    /// What the iPhone app does with live events: notes them, and stores a
+    /// scrobble unless a check stored it while the app was away.
+    private func storeLive(_ events: [PlaybackTracker.Event], seen: inout SeenLivePlays, in queue: ScrobbleQueue,
+                           at time: Date) async throws {
+        for event in events {
+            seen.note(event, now: time)
+            if case .scrobble(let play) = event, !seen.wasStoredWhileAway(play, context: container.mainContext, now: time) {
+                try await queue.enqueue(play, source: .foreground, now: time, resolvingMBID: false)
+            }
+        }
+    }
+
     // MARK: The play the iPhone app was following when it left (bug 2)
 
     // The app leaves the screen 30 seconds into a 4-minute song.
@@ -294,6 +306,47 @@ final class CaptureReliabilityTests: XCTestCase {
         XCTAssertEqual(scrobbles(events).map(\.listenedAt), [now])
     }
 
+    // Repeat One, back in the last seconds of the same loop: still the play
+    // that counted. The next loop starts when the playhead goes back to 0.
+    func testRepeatOneReturnNearTheEndOfTheSameLoopIsTheSamePlay() {
+        var tracker = PlaybackTracker()
+        tracker.repeatsOne = true
+        var events = tracker.handle(track: words, state: .playing, position: 0, at: now)
+        events += tracker.tick(position: 100, at: now + 100)
+        events += tracker.tick(position: 150, at: now + 150)
+        events += tracker.endCurrent(at: now + 152)
+
+        events += tracker.handle(track: words, state: .playing, position: 195, at: now + 197)
+        for second in stride(from: 202.0, through: 302, by: 5) {
+            events += tracker.tick(position: second - 200, at: now + second)
+        }
+        XCTAssertEqual(scrobbles(events).map(\.listenedAt), [now, now + 200])
+    }
+
+    // Repeat One: left while playing 50 seconds in, then paused in the
+    // background at 60, and a check stored it. Back long after, still
+    // paused: the same play, so resuming it doesn't store it again.
+    func testRepeatOnePausedWhileAwayIsStoredOnce() async throws {
+        let queue = makeQueue()
+        var seen = SeenLivePlays()
+        var tracker = PlaybackTracker()
+        tracker.repeatsOne = true
+        try await storeLive(tracker.handle(track: words, state: .playing, position: 0, at: now), seen: &seen, in: queue, at: now)
+        try await storeLive(tracker.tick(position: 50, at: now + 50) + tracker.endCurrent(at: now + 50),
+                            seen: &seen, in: queue, at: now + 50)
+        try await queue.enqueue(Scrobble(artist: "Low", track: "Words", durationSec: 200, listenedAt: now + 40),
+                                source: .inferred, now: now + 250, resolvingMBID: false)
+
+        try await storeLive(tracker.handle(track: words, state: .paused, position: 60, at: now + 300),
+                            seen: &seen, in: queue, at: now + 300)
+        try await storeLive(tracker.handle(track: words, state: .playing, position: 60, at: now + 310),
+                            seen: &seen, in: queue, at: now + 310)
+        for second in stride(from: 315.0, through: 420, by: 5) {
+            try await storeLive(tracker.tick(position: second - 250, at: now + second), seen: &seen, in: queue, at: now + second)
+        }
+        XCTAssertEqual(stored(queue).count, 1)
+    }
+
     // MARK: Repeat One on the Mac (bug 4)
 
     // A 199.6-second song Music reports as 200 seconds: with Repeat One its
@@ -391,21 +444,39 @@ final class CaptureReliabilityTests: XCTestCase {
         XCTAssertTrue(stored(queue).isEmpty)
     }
 
-    // A device that sends nothing (a HomePod), or no ListenBrainz at all:
-    // the newest play is stored once it can't be playing any more, with the
-    // time estimated when it was first found.
+    // Without a ListenBrainz check (none connected, or the setting off)
+    // there is nothing to wait for: every new play is stored at once.
+    func testWithoutAListenBrainzCheckNothingWaits() async throws {
+        for (user, check) in [(nil, true), ("me", false)] as [(String?, Bool)] {
+            container = try ModelContainerFactory.inMemory()
+            defaults = MemoryDefaults()
+            let feed = Feed(["Old"])
+            let queue = makeQueue()
+            let sync = makeSync(feed, queue)
+            _ = try await sync.run(listenbrainzUser: user, checkListenBrainz: check, now: now)
+
+            feed.tracks = ["Lullaby", "Sunflower", "Old"]
+            feed.dates = ["Lullaby": now + 580]
+            let outcome = try await sync.run(listenbrainzUser: user, checkListenBrainz: check, now: now + 600)
+            XCTAssertEqual(outcome, .init(found: 2, stored: 2), "user \(user ?? "none"), check \(check)")
+        }
+    }
+
+    // A device that sends nothing (a HomePod): the newest play is stored
+    // once it can't be playing any more, with the time estimated when it
+    // was first found.
     func testNewestUndatedPlayIsStoredOnceItCannotBePlaying() async throws {
         let feed = Feed(["Old"])
         let queue = makeQueue()
-        let sync = makeSync(feed, queue)
-        _ = try await sync.run(listenbrainzUser: nil, checkListenBrainz: false, now: now)
+        let sync = makeSync(feed, queue, listenbrainz: StubTransport(noListens, noListens, noListens))
+        _ = try await sync.run(listenbrainzUser: "me", checkListenBrainz: true, now: now)
 
         feed.tracks = ["Sunflower", "Old"]
-        let first = try await sync.run(listenbrainzUser: nil, checkListenBrainz: false, now: now + 600)
-        let second = try await sync.run(listenbrainzUser: nil, checkListenBrainz: false, now: now + 800)
+        let first = try await sync.run(listenbrainzUser: "me", checkListenBrainz: true, now: now + 600)
+        let second = try await sync.run(listenbrainzUser: "me", checkListenBrainz: true, now: now + 800)
         XCTAssertEqual([first.stored, second.stored], [0, 0], "found at 600, it may play until 800")
 
-        let third = try await sync.run(listenbrainzUser: nil, checkListenBrainz: false, now: now + 1000)
+        let third = try await sync.run(listenbrainzUser: "me", checkListenBrainz: true, now: now + 1000)
         XCTAssertEqual(third.stored, 1)
         XCTAssertEqual(stored(queue).map(\.listenedAt), [now + 400])
     }
@@ -416,16 +487,16 @@ final class CaptureReliabilityTests: XCTestCase {
     func testDatedPlayWaitsForItsLengthAndTwoMinutes() async throws {
         let feed = Feed(["Old"])
         let queue = makeQueue()
-        let sync = makeSync(feed, queue)
-        _ = try await sync.run(listenbrainzUser: nil, checkListenBrainz: false, now: now)
+        let sync = makeSync(feed, queue, listenbrainz: StubTransport(noListens, noListens))
+        _ = try await sync.run(listenbrainzUser: "me", checkListenBrainz: true, now: now)
 
         feed.tracks = ["Sunflower", "Words", "Old"]
         feed.dates = ["Sunflower": now + 500]
-        let early = try await sync.run(listenbrainzUser: nil, checkListenBrainz: false, now: now + 650)
+        let early = try await sync.run(listenbrainzUser: "me", checkListenBrainz: true, now: now + 650)
         XCTAssertEqual(early, .init(found: 2, stored: 1))
         XCTAssertEqual(stored(queue).map(\.track), ["Words"])
 
-        let late = try await sync.run(listenbrainzUser: nil, checkListenBrainz: false, now: now + 821)
+        let late = try await sync.run(listenbrainzUser: "me", checkListenBrainz: true, now: now + 821)
         XCTAssertEqual(late.stored, 1)
         XCTAssertEqual(stored(queue).map(\.listenedAt).first, now + 500)
     }
