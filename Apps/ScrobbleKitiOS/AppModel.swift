@@ -55,6 +55,9 @@ final class AppModel {
     /// the network, without waiting for their backoff (see `send`).
     @ObservationIgnored private var retryWaitsInSync = false
     @ObservationIgnored private let listenbrainzClient = ListenBrainzClient()
+    /// Debug sample plays (`SamplePlays`) are made up: a sample run sends
+    /// nothing, though the Keychain's real logins are there.
+    @ObservationIgnored private let isSample: Bool
 
     private enum Keys {
         static let ignoreOtherDevices = "ignoreOtherDevices"
@@ -67,6 +70,7 @@ final class AppModel {
         #else
         let samplePlays = false
         #endif
+        isSample = samplePlays
         do {
             container = samplePlays
                 ? try ModelContainer(for: ScrobbleRecord.self, MBIDCache.self,
@@ -207,7 +211,7 @@ final class AppModel {
         switch event {
         case .nowPlaying(let scrobble):
             Task {
-                await queue.sendNowPlaying(scrobble)
+                if !isSample { await queue.sendNowPlaying(scrobble) }
                 let lookup = try? await resolver.resolve(
                     artist: scrobble.artist, track: scrobble.track, album: scrobble.album,
                     durationSec: scrobble.durationSec
@@ -278,6 +282,9 @@ final class AppModel {
     /// network to their backoff.
     @discardableResult
     func startSync(retryingWaits: Bool = false) -> Task<FlushReport, Never> {
+        // Sample plays are made up: nothing is sent, and Recently Played
+        // isn't read into them, which would mark real plays as seen.
+        guard !isSample else { return Task { FlushReport() } }
         if retryingWaits { retryWaitsInSync = true }
         if let syncTask { return syncTask }
         let inBackground = UIApplication.shared.applicationState == .background
@@ -316,12 +323,20 @@ final class AppModel {
     private func send() async -> FlushReport {
         let retrying = retryWaitsInSync
         retryWaitsInSync = false
-        return await queue.flush(retryingWaits: retrying)
+        return await flushQueue(retryingWaits: retrying)
     }
 
     private func flush() async {
-        await queue.flush()
+        await flushQueue()
         refreshCounts()
+    }
+
+    /// Every send goes through here, so a sample run sends nothing whatever
+    /// asks for it.
+    @discardableResult
+    private func flushQueue(retryingWaits: Bool = false) async -> FlushReport {
+        guard !isSample else { return FlushReport() }
+        return await queue.flush(retryingWaits: retryingWaits)
     }
 
     private func pollRecentlyPlayed(resolvingMBIDs: Bool) async {
@@ -441,7 +456,7 @@ final class AppModel {
         queue.resumeLastFM()
         // Sends now, or makes a flush under way go round once more; a sync
         // under way is waited for, so the state is read after Last.fm was tried.
-        await queue.flush()
+        await flushQueue()
         if let syncTask { _ = await syncTask.value }
         refreshCounts()
         return queue.status.lastfm
@@ -480,8 +495,10 @@ final class AppModel {
             Scrobble(artist: artist, track: title, album: player.albumTitle,
                      durationSec: player.playbackDuration > 0 ? Int(player.playbackDuration.rounded()) : nil,
                      listenedAt: Date())
-        } else {
+        } else if !isSample {
             queue.latestScrobble()
+        } else {
+            nil // a made-up sample play
         }
         guard let target else { return "Nothing has played yet, so there's nothing to love." }
         let mbid = try? await resolver.resolve(

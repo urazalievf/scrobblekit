@@ -341,6 +341,8 @@ final class MenuBarController {
     /// Scrobbles shortcut): plays waiting only on the network go now rather
     /// than when their backoff ends. Automatic sends leave them waiting.
     func syncNow(retryingWaits: Bool = false) async {
+        // A preview run's plays and logins are made up: nothing is sent.
+        guard !isPreview else { return refreshCounts() }
         syncsInFlight += 1
         let previous = latestSync
         let sync = Task {
@@ -491,7 +493,7 @@ final class MenuBarController {
     func loveCurrentTrack() async -> String {
         let target: Scrobble? = nowPlaying.map {
             Scrobble(artist: $0.artist, track: $0.title, album: $0.album, durationSec: $0.durationSec, listenedAt: Date())
-        } ?? queue.latestScrobble()
+        } ?? (isPreview ? nil : queue.latestScrobble()) // a preview's plays are made up
         guard let target else { return "Nothing has played yet, so there's nothing to love." }
         let mbid = try? await resolver.resolve(
             artist: target.artist, track: target.track, album: target.album, durationSec: target.durationSec
