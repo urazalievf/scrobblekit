@@ -14,6 +14,10 @@ final class ForegroundMonitor {
     private var observers: [NSObjectProtocol] = []
     private var timer: Timer?
 
+    /// Whether the play `onChange` reported has scrobbled. A play picked up
+    /// again when the app comes back may have before it left.
+    var playHasScrobbled: Bool { tracker.hasScrobbled }
+
     func start() {
         guard observers.isEmpty, MPMediaLibrary.authorizationStatus() == .authorized else { return }
         player.beginGeneratingPlaybackNotifications()

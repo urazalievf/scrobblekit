@@ -50,6 +50,14 @@ final class CaptureReliabilityTests: XCTestCase {
         events.compactMap { if case .scrobble(let s) = $0 { s } else { nil } }
     }
 
+    private func nowPlaying(_ events: [PlaybackTracker.Event]) -> [Scrobble] {
+        events.compactMap { if case .nowPlaying(let s) = $0 { s } else { nil } }
+    }
+
+    private func finished(_ events: [PlaybackTracker.Event]) -> [Scrobble] {
+        events.compactMap { if case .finished(let s) = $0 { s } else { nil } }
+    }
+
     private let words = PlayingTrack(id: "pid:1", artist: "Low", title: "Words", durationSec: 200)
 
     // MARK: The play the iPhone app was following when it left (bug 2)
@@ -138,6 +146,45 @@ final class CaptureReliabilityTests: XCTestCase {
         events.forEach { seen.note($0, now: now + 100) }
         let play = try XCTUnwrap(scrobbles(events).first)
         XCTAssertFalse(seen.wasStoredWhileAway(play, queue: queue, now: now + 100))
+    }
+
+    // MARK: Reopening the app on the same play (bug 3)
+
+    // Scrobbled at 2:05, the app left at 2:10, the song sat paused for 30
+    // seconds, and the app came back a minute later at 2:40.
+    func testReopenAfterLongPauseSameTrackNoSecondScrobble() {
+        var tracker = PlaybackTracker()
+        let song = PlayingTrack(id: "pid:1", artist: "Low", title: "Words", durationSec: 250)
+        var events = tracker.handle(track: song, state: .playing, position: 0, at: now)
+        for second in stride(from: 5, through: 130, by: 5) {
+            events += tracker.tick(position: Double(second), at: now + Double(second))
+        }
+        XCTAssertEqual(scrobbles(events).map(\.listenedAt), [now])
+        _ = tracker.endCurrent(at: now + 130)
+
+        var back = tracker.handle(track: song, state: .playing, position: 160, at: now + 190)
+        XCTAssertEqual(nowPlaying(back).map(\.listenedAt), [now], "the same play, with its start time")
+        XCTAssertTrue(tracker.hasScrobbled)
+        for second in stride(from: 5, through: 90, by: 5) {
+            back += tracker.tick(position: 160 + Double(second), at: now + 190 + Double(second))
+        }
+        back += tracker.handle(track: nil, state: .stopped, at: now + 280)
+        XCTAssertTrue(scrobbles(back).isEmpty, "it counted before the app left")
+        XCTAssertEqual(finished(back).map(\.listenedAt), [now])
+    }
+
+    // Left 30 seconds in and paused while away; reopened an hour later and
+    // played on from there: one play, counted from its first start.
+    func testReopenOnAPausedPlayThatHadNotCountedCountsItOnce() {
+        var tracker = PlaybackTracker()
+        _ = tracker.handle(track: words, state: .playing, position: 0, at: now)
+        _ = tracker.tick(position: 30, at: now + 30)
+        _ = tracker.endCurrent(at: now + 30)
+
+        var events = tracker.handle(track: words, state: .paused, position: 31, at: now + 3600)
+        events += tracker.handle(track: words, state: .playing, position: 31, at: now + 3700)
+        events += tracker.tick(position: 101, at: now + 3770)
+        XCTAssertEqual(scrobbles(events).map(\.listenedAt), [now])
     }
 
     // Plays seen live are kept for 6 hours, whether or not a check runs.

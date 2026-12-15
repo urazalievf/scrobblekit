@@ -75,14 +75,17 @@ public struct PlaybackTracker: Sendable {
     /// A jump from near the end back to within this many seconds of the
     /// start is the track playing again.
     static let restartWindow: TimeInterval = 30
-    /// How near the start of the play that just ended a play of the same
-    /// track must start to be that play, still going.
-    static let sameStartTolerance: TimeInterval = 10
 
+    /// What `begin` needs to pick up a play that ended (`endCurrent`) and
+    /// turns out to be still going.
     private struct EndedPlay {
-        var id: String
+        var track: PlayingTrack
         var startedAt: Date
         var accumulated: TimeInterval
+        var positionBase: TimeInterval
+        /// The last position reported before it ended.
+        var playhead: TimeInterval?
+        var scrobbled: Bool
     }
 
     private var current: PlayingTrack?
@@ -104,6 +107,9 @@ public struct PlaybackTracker: Sendable {
 
     public var currentTrack: PlayingTrack? { current }
     public var isPlaying: Bool { playingSince != nil }
+    /// Whether the current play has scrobbled. One picked up again (see
+    /// `begin`) may have done so before this report.
+    public var hasScrobbled: Bool { current != nil && scrobbled }
 
     /// Feed every player notification. `track` nil means nothing is loaded.
     public mutating func handle(
@@ -175,8 +181,8 @@ public struct PlaybackTracker: Sendable {
     /// `.finished`. One that was seen playing and could still count gets
     /// `.abandoned`. For when the app stops hearing about the player (iOS
     /// suspends it): what plays meanwhile is Recently Played's job. The next
-    /// report starts a new play, unless it's this one still playing (the
-    /// playhead is where this play would be), which keeps its start time.
+    /// report starts a new play, unless it's this one, still going or
+    /// resumed (see `begin`), which carries on.
     public mutating func endCurrent(at now: Date) -> [Event] {
         guard let track = current else { return [] }
         var events = finish(at: now)
@@ -219,25 +225,31 @@ public struct PlaybackTracker: Sendable {
 
     /// `position` only moves the start time back. It doesn't count as played
     /// time until a later report confirms it.
+    ///
+    /// The same track as the play that just ended, at or past where that
+    /// play's playhead was, is that play still going: the iPhone app came
+    /// back from the background, whether the song played on or sat paused
+    /// meanwhile. It keeps its start time, its played time and whether it
+    /// has counted, so it isn't scrobbled a second time. A playhead further
+    /// back is the song playing again.
     private mutating func begin(_ track: PlayingTrack, playing: Bool, position: TimeInterval? = nil, at now: Date) {
         current = track
         startedAt = now.addingTimeInterval(-Self.offset(position ?? 0, in: track))
         accumulated = 0
-        if playing, position != nil, let ended = lastEnded, ended.id == track.id,
-           abs(startedAt.timeIntervalSince(ended.startedAt)) <= Self.sameStartTolerance {
-            // The play that just ended, still going (the iPhone app came back
-            // from the background): same start time, so scrobbling it again
-            // gives the same record rather than a second play.
+        positionBase = 0
+        scrobbled = false
+        if let position, let ended = lastEnded, Self.isSameTrack(ended.track, track),
+           let left = ended.playhead, position >= left {
             startedAt = ended.startedAt
             accumulated = ended.accumulated
+            positionBase = ended.positionBase
+            scrobbled = ended.scrobbled
         }
         lastEnded = nil
         furthestPosition = 0
-        positionBase = 0
         playhead = position
         playingSince = playing ? now : nil
         announced = false
-        scrobbled = false
     }
 
     private mutating func pause(at now: Date) {
@@ -254,7 +266,10 @@ public struct PlaybackTracker: Sendable {
             played.playedSec = Int(accumulated.rounded())
             events.append(.finished(played))
         }
-        lastEnded = EndedPlay(id: track.id, startedAt: startedAt, accumulated: accumulated)
+        lastEnded = EndedPlay(
+            track: track, startedAt: startedAt, accumulated: accumulated, positionBase: positionBase,
+            playhead: playhead, scrobbled: scrobbled
+        )
         current = nil
         return events
     }

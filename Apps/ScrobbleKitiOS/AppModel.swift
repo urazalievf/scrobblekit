@@ -195,7 +195,7 @@ final class AppModel {
     private func trackChanged(_ track: PlayingTrack?, playing: Bool) {
         if track?.id != nowPlaying?.id {
             nowPlayingReleaseMBID = nil
-            nowPlayingScrobbled = false
+            nowPlayingScrobbled = monitor.playHasScrobbled
         }
         nowPlaying = track
         isPlaying = playing
