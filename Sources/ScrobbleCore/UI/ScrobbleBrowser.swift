@@ -192,10 +192,12 @@ struct WeekStrip: View {
         let most = max(1, counts.values.max() ?? 1)
 
         VStack(spacing: 12) {
-            // Two slots of equal width either side, so the title stays in the
-            // middle whether or not "Today" shows. "Today" keeps its place
-            // in this week too, just hidden. From xxxLarge text the title
-            // gets a line of its own, above the buttons, so it's never cut.
+            // The title takes the width it needs, and two flexible slots
+            // either side share the rest: with room to spare the title sits
+            // in the middle; when space is short it can sit a few points off
+            // it, since "Today" never shrinks, but it's never cut. "Today"
+            // keeps its place in this week too, just hidden. From xxxLarge
+            // text the title gets a line of its own, above the buttons.
             Group {
                 if titleOnItsOwnLine {
                     VStack(spacing: 8) {
