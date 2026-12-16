@@ -389,7 +389,9 @@ struct LastFMAccountScreen: View {
                         .foregroundStyle(.secondary)
                 }
                 if keys.source == .own {
-                    Button(showingKeyForm ? "Cancel" : "Replace Key…") { showKeyForm(!showingKeyForm) }
+                    Button { showKeyForm(!showingKeyForm) } label: {
+                        SteadyTitle(showingKeyForm ? "Cancel" : "Replace Key…", among: ["Cancel", "Replace Key…"])
+                    }
                         .disabled(busy == .saving)
                     Button("Remove Key", role: .destructive) { confirmingRemoveKey = true }
                         .disabled(busy != nil)
@@ -409,7 +411,9 @@ struct LastFMAccountScreen: View {
                                  : "This also logs you out of Last.fm.")
                         }
                 } else {
-                    Button(showingKeyForm ? "Cancel" : "Use My Own Key…") { showKeyForm(!showingKeyForm) }
+                    Button { showKeyForm(!showingKeyForm) } label: {
+                        SteadyTitle(showingKeyForm ? "Cancel" : "Use My Own Key…", among: ["Cancel", "Use My Own Key…"])
+                    }
                         .disabled(busy == .saving)
                 }
             }

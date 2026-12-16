@@ -341,3 +341,23 @@ public struct ScrobbleRowView: View {
         }
     }
 }
+
+/// A button's words that keep the room of the widest of `others`, so the
+/// button doesn't change width when its words change.
+public struct SteadyTitle: View {
+    let title: String
+    let others: [String]
+
+    public init(_ title: String, among others: [String]) {
+        self.title = title
+        self.others = others
+    }
+
+    public var body: some View {
+        ZStack(alignment: .leading) {
+            ForEach(others, id: \.self) { Text($0).hidden() }
+                .accessibilityHidden(true)
+            Text(title)
+        }
+    }
+}
