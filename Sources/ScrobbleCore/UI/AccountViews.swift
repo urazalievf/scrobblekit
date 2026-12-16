@@ -192,10 +192,9 @@ public struct AccountHeader: View {
     public var body: some View {
         VStack(spacing: 10) {
             ServiceIcon(kind, size: 64)
-            Text(title)
+            WordWrappedTitle(text: title, centered: true)
                 .font(.title2.weight(.bold))
                 .foregroundStyle(.primary)
-                .multilineTextAlignment(.center)
             if let subtitle {
                 Text(subtitle)
                     .font(.callout)
@@ -243,7 +242,10 @@ public struct SetupStep<Accessory: View>: View {
             .frame(width: 22, height: 22)
             .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 4 }
             VStack(alignment: .leading, spacing: 3) {
-                Text(title).font(.callout.weight(.semibold))
+                // "ListenBrainz" shrinks rather than breaking over two lines
+                // with a hyphen.
+                WordWrappedTitle(text: title)
+                    .font(.callout.weight(.semibold))
                 if let detail {
                     Text(detail)
                         .font(.caption)
@@ -320,5 +322,78 @@ public struct InlineMessage: View {
         .font(.callout)
         .foregroundStyle(kind == .error ? Color.red : Color.green)
         .transition(.opacity.combined(with: .move(edge: .top)))
+    }
+}
+
+/// A title that wraps only at spaces. A word wider than the line shrinks
+/// (down to half) instead of being hyphenated, so "ListenBrainz" is never
+/// split over two lines.
+struct WordWrappedTitle: View {
+    let text: String
+    var centered = false
+    @ScaledMetric(relativeTo: .body) private var space = 5
+
+    var body: some View {
+        WordWrap(spacing: space, centered: centered) {
+            ForEach(Array(text.split(separator: " ").enumerated()), id: \.offset) { _, word in
+                Text(String(word)).lineLimit(1).minimumScaleFactor(0.5)
+            }
+        }
+        .accessibilityRepresentation { Text(text) }
+    }
+}
+
+/// Lays its children out left to right, starting a new row where the next
+/// one wouldn't fit. A child wider than the row is offered the row's width.
+private struct WordWrap: Layout {
+    let spacing: CGFloat
+    let centered: Bool
+
+    private struct Placed {
+        var origin: CGPoint
+        var size: CGSize
+    }
+
+    private func place(_ subviews: Subviews, width: CGFloat) -> (items: [Placed], rows: [Range<Int>], size: CGSize) {
+        var items: [Placed] = []
+        var rows: [Range<Int>] = []
+        var x: CGFloat = 0, y: CGFloat = 0, rowHeight: CGFloat = 0, rowStart = 0, widest: CGFloat = 0
+        for (index, subview) in subviews.enumerated() {
+            var size = subview.sizeThatFits(.unspecified)
+            if size.width > width { size = subview.sizeThatFits(ProposedViewSize(width: width, height: nil)) }
+            if x > 0, x + spacing + size.width > width {
+                rows.append(rowStart..<index)
+                y += rowHeight
+                x = 0
+                rowHeight = 0
+                rowStart = index
+            }
+            if x > 0 { x += spacing }
+            items.append(Placed(origin: CGPoint(x: x, y: y), size: size))
+            x += size.width
+            rowHeight = max(rowHeight, size.height)
+            widest = max(widest, x)
+        }
+        rows.append(rowStart..<subviews.count)
+        return (items, rows, CGSize(width: widest, height: y + rowHeight))
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        place(subviews, width: proposal.width ?? .infinity).size
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let (items, rows, _) = place(subviews, width: bounds.width)
+        for row in rows where !row.isEmpty {
+            let rowWidth = items[row.upperBound - 1].origin.x + items[row.upperBound - 1].size.width - items[row.lowerBound].origin.x
+            let shift = centered ? (bounds.width - rowWidth) / 2 : 0
+            for index in row {
+                let item = items[index]
+                subviews[index].place(
+                    at: CGPoint(x: bounds.minX + item.origin.x + shift, y: bounds.minY + item.origin.y),
+                    anchor: .topLeading, proposal: ProposedViewSize(item.size)
+                )
+            }
+        }
     }
 }

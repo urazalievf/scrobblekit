@@ -40,6 +40,23 @@ final class ChartsLayoutTests: XCTestCase {
                        "ListenBrainz isn't answering. Try again later.")
     }
 
+    // At accessibility sizes a Day chart marks every 12 hours and a Year
+    // chart every 3 months, so labels never touch; usual sizes are unchanged.
+    func testAxisLabelsAreFewerAtAccessibilitySizes() {
+        for range in ReportRange.allCases {
+            let usual = ChartAxis.labelStride(for: range, accessibilitySize: false)
+            let large = ChartAxis.labelStride(for: range, accessibilitySize: true)
+            XCTAssertGreaterThanOrEqual(large, usual, "\(range)")
+        }
+        XCTAssertEqual(ChartAxis.labelStride(for: .day, accessibilitySize: false), 6)
+        XCTAssertEqual(ChartAxis.labelStride(for: .day, accessibilitySize: true), 12)
+        XCTAssertEqual(ChartAxis.labelStride(for: .year, accessibilitySize: false), 1)
+        XCTAssertEqual(ChartAxis.labelStride(for: .year, accessibilitySize: true), 3)
+        // 24 hours and 12 months divide evenly, so the last label isn't squeezed against the end.
+        XCTAssertEqual(24 % ChartAxis.labelStride(for: .day, accessibilitySize: true), 0)
+        XCTAssertEqual(12 % ChartAxis.labelStride(for: .year, accessibilitySize: true), 0)
+    }
+
     func testEveryPeriodHasATemplate() {
         XCTAssertEqual(Set(templates().keys), Set(ReportRange.allCases))
     }

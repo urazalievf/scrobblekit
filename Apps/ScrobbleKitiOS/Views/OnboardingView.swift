@@ -19,8 +19,7 @@ struct OnboardingView: View {
                 permission.tag(2)
                 connect.tag(3)
             }
-            .tabViewStyle(.page(indexDisplayMode: .always))
-            .indexViewStyle(.page(backgroundDisplayMode: .always))
+            .tabViewStyle(.page(indexDisplayMode: .never))
             .animation(.smooth, value: page)
             #if DEBUG
             .task {
@@ -28,6 +27,11 @@ struct OnboardingView: View {
                 if (1..<pageCount).contains(start) { page = start }
             }
             #endif
+
+            // Below the page, not over it: a page that scrolls never runs
+            // under the dots or the button.
+            PageDots(page: page, count: pageCount)
+                .padding(.vertical, 12)
 
             Button {
                 if page < pageCount - 1 {
@@ -169,9 +173,7 @@ private struct OnboardingPage<Content: View>: View {
             page
             ScrollView {
                 page
-                    .padding(.top, 24)
-                    // Clear of the page dots, which sit over the bottom.
-                    .padding(.bottom, 48)
+                    .padding(.vertical, 24)
             }
         }
     }
@@ -200,6 +202,24 @@ private struct OnboardingPage<Content: View>: View {
             Spacer()
         }
         .padding(.horizontal, 28)
+    }
+}
+
+/// Where you are in the pages, under them.
+private struct PageDots: View {
+    let page: Int
+    let count: Int
+
+    var body: some View {
+        HStack(spacing: 8) {
+            ForEach(0..<count, id: \.self) { index in
+                Circle()
+                    .fill(index == page ? Color.accentColor : Color.secondary.opacity(0.35))
+                    .frame(width: 8, height: 8)
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Page \(page + 1) of \(count)")
     }
 }
 
