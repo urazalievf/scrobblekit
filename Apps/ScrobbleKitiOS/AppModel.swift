@@ -77,10 +77,14 @@ final class AppModel {
         #endif
         isSample = samplePlays
         do {
+            #if DEBUG
             container = samplePlays
                 ? try ModelContainer(for: ScrobbleRecord.self, MBIDCache.self,
                                      configurations: ModelConfiguration(isStoredInMemoryOnly: true))
                 : try ModelContainer(for: ScrobbleRecord.self, MBIDCache.self)
+            #else
+            container = try ModelContainer(for: ScrobbleRecord.self, MBIDCache.self)
+            #endif
         } catch {
             fatalError("Couldn't open the scrobble database: \(error)")
         }
