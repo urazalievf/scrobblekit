@@ -537,7 +537,7 @@ final class QueueReliabilityTests: XCTestCase {
         XCTAssertEqual(ignored.lastfmIgnored, 3)
         XCTAssertTrue(ignored.lastfmGaveUp)
         XCTAssertFalse(ignored.owesLastFM)
-        XCTAssertEqual(ignored.lastError, "Last.fm ignored it: too old")
+        XCTAssertEqual(ignored.lastError, "Last.fm didn't count it: the play is too old.")
         XCTAssertEqual(ignored.attempts, 0)
         XCTAssertNil(ignored.nextAttemptAt)
         XCTAssertTrue(RetryPolicy.isDue(ignored, now: now), "still owed to ListenBrainz")
@@ -552,7 +552,7 @@ final class QueueReliabilityTests: XCTestCase {
         _ = await queue.flush(now: now + 7200)
         XCTAssertTrue(ignored.listenbrainzSent, "ListenBrainz still gets it")
         XCTAssertEqual(lastfm.requests.count, 1)
-        XCTAssertEqual(ignored.lastError, "Last.fm ignored it: too old", "the reason still shows")
+        XCTAssertEqual(ignored.lastError, "Last.fm didn't count it: the play is too old.", "the reason still shows")
         XCTAssertFalse(RetryPolicy.isDue(ignored, now: now + 7200), "nothing left to send")
 
         queue.retryNow(ignored)
@@ -703,13 +703,17 @@ final class QueueReliabilityTests: XCTestCase {
     func testIgnoredReasons() {
         let record = ScrobbleRecord(Scrobble(artist: "A", track: "B", listenedAt: now), source: .poll, createdAt: now)
         XCTAssertNil(record.lastfmIgnoredReason)
-        let reasons = [1, 2, 3, 4, 9].map { code -> String? in
+        let reasons = [1, 2, 3, 4, 5, 9].map { code -> String? in
             record.lastfmIgnored = code
             return record.lastfmIgnoredReason
         }
         XCTAssertEqual(reasons, [
-            "Last.fm ignored it: artist ignored", "Last.fm ignored it: track ignored",
-            "Last.fm ignored it: too old", "Last.fm ignored it: too new", "Last.fm ignored it (code 9)",
+            "Last.fm didn't count it: it filters out this artist name.",
+            "Last.fm didn't count it: it filters out this track name.",
+            "Last.fm didn't count it: the play is too old.",
+            "Last.fm didn't count it: its time is in the future.",
+            "Last.fm didn't count it: the daily scrobble limit was reached.",
+            "Last.fm didn't count it.",
         ])
     }
 

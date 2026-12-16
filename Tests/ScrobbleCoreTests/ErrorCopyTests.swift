@@ -19,6 +19,25 @@ final class ErrorCopyTests: XCTestCase {
         assertPlain(RecentPlaysSync.listenbrainzUnreachableNote, "the note while ListenBrainz can't be read")
     }
 
+    // MARK: Why Last.fm didn't count a play
+
+    // Each of Last.fm's reasons in its own plain line, without saying
+    // "ignored" twice or showing a code; one Last.fm doesn't document gets a
+    // plain line too.
+    func testEveryLastFMIgnoredReasonIsPlain() {
+        let record = ScrobbleRecord(Scrobble(artist: "A", track: "B", listenedAt: Date()), source: .poll)
+        var reasons: [String] = []
+        for code in [1, 2, 3, 4, 5, 9, 0, -1] {
+            record.lastfmIgnored = code
+            let reason = record.lastfmIgnoredReason ?? ""
+            assertPlain(reason, "the reason for Last.fm's code \(code)")
+            XCTAssertLessThanOrEqual(reason.components(separatedBy: "ignored").count, 2, "says ignored twice: \(reason)")
+            reasons.append(reason)
+        }
+        XCTAssertEqual(Set(reasons.prefix(5)).count, 5, "one line per documented reason")
+        XCTAssertEqual(reasons[5], "Last.fm didn't count it.")
+    }
+
     // MARK: What a play's row and a service's status say about a send
 
     /// Errors a send can end with, of every kind the queue tells apart.
