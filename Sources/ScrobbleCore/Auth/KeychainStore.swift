@@ -21,8 +21,8 @@ extension KeychainError: LocalizedError {
             "This build can't use the Keychain. Install the signed app, or sign it with your team."
         case .unexpectedStatus(errSecInteractionNotAllowed):
             "The Keychain is locked. Unlock your device and try again."
-        case .unexpectedStatus(let status):
-            "The Keychain wouldn't save this (error \(status))."
+        case .unexpectedStatus:
+            "Couldn't save this login. Try again."
         case .invalidData:
             "A saved login couldn't be read. Connect again."
         }

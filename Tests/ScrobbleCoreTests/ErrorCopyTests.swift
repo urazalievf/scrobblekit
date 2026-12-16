@@ -20,6 +20,52 @@ final class ErrorCopyTests: XCTestCase {
         assertPlain(RecentPlaysSync.listenbrainzUnreachableNote, "the note while ListenBrainz can't be read")
     }
 
+    // MARK: No codes in any error's own description
+
+    // Shortcuts, alerts and rows show an error's description as it is: no
+    // code, no "HTTP", no raw status. Last.fm's own plain message may stay.
+    func testNoErrorTextShowsCodes() {
+        var errors: [Error] = []
+        let lastfm: [LastFMError] = [
+            .invalidSession, .invalidAPIKey, .serviceOffline, .invalidSignature, .temporaryError, .rateLimitExceeded,
+            .apiKeySuspended, .proRequired, .api(code: 6, message: ""), .api(code: 99, message: "Something went wrong"),
+            .httpStatus(404), .httpStatus(503), .unexpectedResponse, .invalidBatchSize(51),
+        ]
+        let listenbrainz: [ListenBrainzError] = [
+            .invalidToken, .rateLimited(retryAfter: 30), .badRequest(message: ""), .badRequest(message: "Bad listen"),
+            .httpStatus(404), .httpStatus(503), .unexpectedResponse, .invalidListenCount(.single, 2),
+        ]
+        let keychain: [KeychainError] = [
+            .unexpectedStatus(-25300), .unexpectedStatus(errSecMissingEntitlement),
+            .unexpectedStatus(errSecInteractionNotAllowed), .invalidData,
+        ]
+        errors.append(contentsOf: lastfm as [Error])
+        errors.append(contentsOf: listenbrainz as [Error])
+        errors.append(contentsOf: keychain as [Error])
+        // A server's message with a number in it, or a very long one, never reaches a person.
+        let long = String(repeating: "Something went wrong. ", count: 10)
+        errors.append(LastFMError.api(code: 6, message: "Invalid value 1700000000"))
+        errors.append(LastFMError.api(code: 6, message: long))
+        errors.append(ListenBrainzError.badRequest(message: "Invalid value 1700000000"))
+        errors.append(ListenBrainzError.badRequest(message: long))
+        for error in errors {
+            let said = error.localizedDescription
+            XCTAssertLessThanOrEqual(said.count, limit, "\(error) is too long: \(said)")
+            XCTAssertFalse(said.contains("HTTP"), "\(error): \(said)")
+            XCTAssertNil(said.range(of: #"\d"#, options: .regularExpression), "\(error) shows a number: \(said)")
+            XCTAssertNil(said.range(of: "error", options: .caseInsensitive), "\(error) says error: \(said)")
+        }
+        XCTAssertEqual(LastFMError.httpStatus(503).localizedDescription, "Last.fm isn't answering right now. Try again later.")
+        XCTAssertEqual(ListenBrainzError.httpStatus(503).localizedDescription, "ListenBrainz isn't answering right now. Try again later.")
+        XCTAssertEqual(LastFMError.api(code: 6, message: "").localizedDescription, "Last.fm couldn't do that. Try again later.")
+        XCTAssertEqual(LastFMError.api(code: 6, message: "Invalid parameters").localizedDescription, "Invalid parameters")
+        XCTAssertEqual(LastFMError.api(code: 6, message: "Invalid value 1700000000").localizedDescription,
+                       "Last.fm couldn't do that. Try again later.")
+        XCTAssertEqual(ListenBrainzError.badRequest(message: "Invalid value 1700000000").localizedDescription,
+                       "ListenBrainz refused the request.")
+        XCTAssertEqual(KeychainError.unexpectedStatus(-25300).localizedDescription, "Couldn't save this login. Try again.")
+    }
+
     // MARK: What a failing Shortcuts action shows
 
     // Shortcuts shows an error's own description when an action fails.

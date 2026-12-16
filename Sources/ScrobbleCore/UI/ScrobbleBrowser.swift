@@ -234,9 +234,20 @@ struct WeekStrip: View {
                     }
                 } else {
                     HStack(spacing: 8) {
-                        HStack(spacing: 12) {
-                            previousButton
-                            Spacer(minLength: 0)
+                        // As wide as the other side (Today and next, hidden
+                        // here), so the title sits in the middle, not off it.
+                        ZStack(alignment: .leading) {
+                            HStack(spacing: 12) {
+                                todayButton(isThisWeek: true)
+                                nextButton(isThisWeek: true)
+                            }
+                            .hidden()
+                            .accessibilityHidden(true)
+                            .allowsHitTesting(false)
+                            HStack(spacing: 12) {
+                                previousButton
+                                Spacer(minLength: 0)
+                            }
                         }
                         .frame(maxWidth: .infinity)
                         title(calendar: calendar)

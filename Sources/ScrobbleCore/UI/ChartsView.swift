@@ -30,6 +30,7 @@ public struct ChartsView: View {
 
     private let load: Load
     private let sourceLabel: String
+    private let fromListenBrainz: Bool
     private let refreshID: Int
 
     @AppStorage("chartsRange") private var range: ReportRange = .week
@@ -55,9 +56,12 @@ public struct ChartsView: View {
 
     /// `sourceLabel` says where counted plays come from; a new `refreshID`
     /// (for example after a sync) loads the period again.
-    public init(sourceLabel: String, refreshID: Int = 0, load: @escaping Load) {
+    /// `fromListenBrainz` says whether `load` asks ListenBrainz (rather than
+    /// the plays stored on this device), so a failure names the right source.
+    public init(sourceLabel: String, fromListenBrainz: Bool, refreshID: Int = 0, load: @escaping Load) {
         self.load = load
         self.sourceLabel = sourceLabel
+        self.fromListenBrainz = fromListenBrainz
         self.refreshID = refreshID
     }
 
@@ -292,7 +296,7 @@ public struct ChartsView: View {
         } catch is CancellationError {
         } catch {
             if (error as? URLError)?.code == .cancelled { return }
-            failures[slot] = ConnectionMessage.text(for: error, service: "ListenBrainz")
+            failures[slot] = ChartFailure.text(for: error, fromListenBrainz: fromListenBrainz)
         }
     }
 }
@@ -302,6 +306,15 @@ private extension View {
     /// chosen one loads.
     func dimmed(_ waiting: Bool) -> some View {
         opacity(waiting ? 0.35 : 1).accessibilityHidden(waiting)
+    }
+}
+
+/// What a chart says when its period can't load: the source that failed.
+enum ChartFailure {
+    static let local = "Couldn't read your plays on this device."
+
+    static func text(for error: Error, fromListenBrainz: Bool) -> String {
+        fromListenBrainz ? ConnectionMessage.text(for: error, service: "ListenBrainz") : local
     }
 }
 
@@ -520,11 +533,25 @@ enum ChartAxis {
     static func emptyY(for activity: [ActivityBucket]) -> EmptyY? {
         activity.contains { $0.plays > 0 } ? nil : EmptyY(top: 4, marks: [0, 2, 4])
     }
+
+    /// How many hours, days or months lie between two x-axis labels. At
+    /// accessibility sizes the labels are fewer so none touch: "12 AM" and
+    /// "6 AM" overlap in a Day chart, and twelve months in a Year chart.
+    static func labelStride(for range: ReportRange, accessibilitySize: Bool) -> Int {
+        switch range {
+        case .day: accessibilitySize ? 12 : 6
+        case .week: 1
+        case .month: accessibilitySize ? 14 : 7
+        case .year: accessibilitySize ? 3 : 1
+        case .allTime: 1
+        }
+    }
 }
 
 /// Scrobbles per hour, day, month or year of the period.
 struct ActivityChart: View {
     let report: ListeningReport
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
         let emptyY = ChartAxis.emptyY(for: report.activity)
@@ -568,11 +595,12 @@ struct ActivityChart: View {
 
     private var axisValues: AxisMarkValues {
         let calendar = Calendar.reports
+        let every = ChartAxis.labelStride(for: report.range, accessibilitySize: dynamicTypeSize.isAccessibilitySize)
         return switch report.range {
-        case .day: .stride(by: .hour, count: 6, calendar: calendar)
-        case .week: .stride(by: .day, calendar: calendar)
-        case .month: .stride(by: .day, count: 7, calendar: calendar)
-        case .year: .stride(by: .month, calendar: calendar)
+        case .day: .stride(by: .hour, count: every, calendar: calendar)
+        case .week: .stride(by: .day, count: every, calendar: calendar)
+        case .month: .stride(by: .day, count: every, calendar: calendar)
+        case .year: .stride(by: .month, count: every, calendar: calendar)
         // A label per year (every few years for a long history); automatic
         // marks fall several to a year and all read the same year.
         case .allTime: .stride(by: .year, count: max(1, Int((Double(report.activity.count) / 6).rounded(.up))),
@@ -626,6 +654,10 @@ struct TopRow: View {
     let row: Item
     let most: Int
     let showsArtwork: Bool
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    /// Two lines at accessibility sizes, so a long title isn't cut after one.
+    private var titleLines: Int { dynamicTypeSize.isAccessibilitySize ? 2 : 1 }
 
     var body: some View {
         HStack(spacing: 10) {
@@ -643,9 +675,9 @@ struct TopRow: View {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(alignment: .firstTextBaseline) {
                     VStack(alignment: .leading, spacing: 1) {
-                        Text(row.title).font(.callout.weight(.medium)).lineLimit(1)
+                        Text(row.title).font(.callout.weight(.medium)).lineLimit(titleLines)
                         if let subtitle = row.subtitle {
-                            Text(subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                            Text(subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(titleLines)
                         }
                     }
                     Spacer(minLength: 8)

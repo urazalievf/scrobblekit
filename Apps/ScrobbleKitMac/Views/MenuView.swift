@@ -179,9 +179,12 @@ private struct NowPlayingCard: View {
     }
 
     private func scrobbleHint(for track: PlayingTrack) -> String {
-        guard let duration = track.durationSec else { return "Scrobbles after 4:00" }
-        guard duration > PlaybackTracker.minimumDuration else { return "Too short to scrobble" }
-        let seconds = Int(min(Double(duration) / 2, PlaybackTracker.maximumRequiredPlay))
+        // The unrounded length when the player gave one: Last.fm counts a
+        // track longer than 30 seconds, so 30.2 s counts although it rounds to 30.
+        let exact = track.exactDuration.flatMap { $0 > 0 ? $0 : nil }
+        guard let length = exact ?? track.durationSec.map(Double.init) else { return "Scrobbles after 4:00" }
+        guard length > Double(PlaybackTracker.minimumDuration) else { return "Too short to scrobble" }
+        let seconds = Int(min(length / 2, PlaybackTracker.maximumRequiredPlay))
         return "Scrobbles after \(seconds / 60):\(String(format: "%02d", seconds % 60))"
     }
 }

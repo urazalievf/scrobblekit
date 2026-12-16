@@ -357,14 +357,17 @@ private struct ServiceChip: View {
 private struct NowPlayingRow: View {
     @Environment(AppModel.self) private var model
     let track: PlayingTrack
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
         HStack(spacing: 12) {
             ArtworkView(releaseMBID: model.nowPlayingReleaseMBID, size: 56)
                 .shadow(color: .black.opacity(0.15), radius: 5, y: 2)
             VStack(alignment: .leading, spacing: 2) {
-                Text(track.title).font(.headline).lineLimit(1)
-                Text(track.artist).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+                // Two lines at accessibility sizes, so a long title isn't cut after one.
+                let lines = dynamicTypeSize.isAccessibilitySize ? 2 : 1
+                Text(track.title).font(.headline).lineLimit(lines)
+                Text(track.artist).font(.subheadline).foregroundStyle(.secondary).lineLimit(lines)
                 Group {
                     if model.nowPlayingScrobbled {
                         Label("Scrobbled", systemImage: "checkmark.circle.fill").foregroundStyle(.green)

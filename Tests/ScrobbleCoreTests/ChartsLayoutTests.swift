@@ -28,6 +28,35 @@ final class ChartsLayoutTests: XCTestCase {
         }
     }
 
+    // A chart that can't load names the source that failed: the plays on
+    // this device (SwiftData) or ListenBrainz.
+    func testChartFailureNamesTheSource() {
+        struct StoreError: Error {}
+        XCTAssertEqual(ChartFailure.text(for: StoreError(), fromListenBrainz: false),
+                       "Couldn't read your plays on this device.")
+        XCTAssertEqual(ChartFailure.text(for: URLError(.notConnectedToInternet), fromListenBrainz: true),
+                       ConnectionMessage.text(for: URLError(.notConnectedToInternet), service: "ListenBrainz"))
+        XCTAssertEqual(ChartFailure.text(for: ListenBrainzError.httpStatus(503), fromListenBrainz: true),
+                       "ListenBrainz isn't answering. Try again later.")
+    }
+
+    // At accessibility sizes a Day chart marks every 12 hours and a Year
+    // chart every 3 months, so labels never touch; usual sizes are unchanged.
+    func testAxisLabelsAreFewerAtAccessibilitySizes() {
+        for range in ReportRange.allCases {
+            let usual = ChartAxis.labelStride(for: range, accessibilitySize: false)
+            let large = ChartAxis.labelStride(for: range, accessibilitySize: true)
+            XCTAssertGreaterThanOrEqual(large, usual, "\(range)")
+        }
+        XCTAssertEqual(ChartAxis.labelStride(for: .day, accessibilitySize: false), 6)
+        XCTAssertEqual(ChartAxis.labelStride(for: .day, accessibilitySize: true), 12)
+        XCTAssertEqual(ChartAxis.labelStride(for: .year, accessibilitySize: false), 1)
+        XCTAssertEqual(ChartAxis.labelStride(for: .year, accessibilitySize: true), 3)
+        // 24 hours and 12 months divide evenly, so the last label isn't squeezed against the end.
+        XCTAssertEqual(24 % ChartAxis.labelStride(for: .day, accessibilitySize: true), 0)
+        XCTAssertEqual(12 % ChartAxis.labelStride(for: .year, accessibilitySize: true), 0)
+    }
+
     func testEveryPeriodHasATemplate() {
         XCTAssertEqual(Set(templates().keys), Set(ReportRange.allCases))
     }

@@ -23,6 +23,16 @@ public enum ConnectionMessage {
         }
     }
 
+    /// A service's own message, when it reads as one short plain line: up to
+    /// 90 characters and no digits. Nil otherwise, so a code, a timestamp or
+    /// a long explanation never reaches a person.
+    static func plainServerMessage(_ message: String) -> String? {
+        let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.count <= 90,
+              trimmed.range(of: #"\d"#, options: .regularExpression) == nil else { return nil }
+        return trimmed
+    }
+
     /// The line for a send the queue makes by itself (a play's row, a
     /// service's status). After an error that isn't the play's fault
     /// (`RetryPolicy.isTransient`) the queue sends again on its own, so the
