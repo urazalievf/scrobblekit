@@ -560,9 +560,10 @@ final class CaptureReliabilityTests: XCTestCase {
         XCTAssertEqual(many, .init(found: 23, stored: 23, listenbrainzFailed: true))
     }
 
-    // A read that works ends the outage: the next failure starts a new
-    // 5 hours.
-    func testListenBrainzReadThatWorksClearsTheOutage() async throws {
+    // A read that works ends the outage (it clears the saved failing-since
+    // time): the next failure starts a new 5 hours, so it's held at once
+    // however long ago the first one was.
+    func testOutageStartResetsAfterASuccessfulRead() async throws {
         let feed = Feed(["Old"])
         let queue = makeQueue()
         let sync = makeSync(feed, queue, listenbrainz: StubTransport(readFailure, noListens, readFailure))
