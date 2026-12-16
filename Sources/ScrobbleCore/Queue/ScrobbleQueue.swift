@@ -456,9 +456,10 @@ public final class ScrobbleQueue {
                         fail([record], Failure(message: "Last.fm daily scrobble limit reached", transient: true,
                                                minimumDelay: Self.dailyLimitWait))
                     default:
-                        // Ignored for a reason a retry won't change.
+                        // Ignored for a reason a retry won't change. Not a
+                        // play taken: Last.fm ignores a play this way even
+                        // over its daily limit.
                         ignore(record, code)
-                        tookSome = true
                     }
                 }
                 if isCurrent() { status.lastfm = .ok }
@@ -467,7 +468,7 @@ public final class ScrobbleQueue {
                 // send this batch again.
                 save()
                 // Over the daily limit Last.fm takes nothing, and the plays
-                // waiting on it keep waiting.
+                // waiting on it keep waiting, even when it ignored some.
                 plan.noteAnswer(tookPlays: tookSome)
             } catch {
                 if Self.isCancellation(error) { return }

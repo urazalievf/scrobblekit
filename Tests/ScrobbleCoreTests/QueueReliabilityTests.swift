@@ -1365,6 +1365,30 @@ final class QueueReliabilityTests: XCTestCase {
             XCTAssertEqual(found.attempts, 1, "\(service): Track 2 was taken")
         }
     }
+
+    // MARK: Waits for Last.fm's daily limit
+
+    // Last.fm ignoring a play for a reason of its own (code 3, too old)
+    // counted as Last.fm taking a play, so the plays waiting out its daily
+    // limit went again at once, only to hit the limit again.
+    func testIgnoredCodesDoNotReleaseDailyLimitWait() async throws {
+        let lastfm = ClosureTransport { request in
+            let tracks = request.scrobbledTracks
+            return Self.lastfmAnswer(tracks.count, ignoredCodes: tracks.map { $0 == "Old" ? 3 : 5 })
+        }
+        let queue = queue(lastfm: lastfm, listenbrainz: StubTransport(), token: LockedBox(nil))
+        let limited = try store(2)
+        _ = await queue.flush(now: now)
+        let limitEnds = now + 3600
+        XCTAssertTrue(limited.allSatisfy { $0.retryAfter == limitEnds }, "they wait out the daily limit")
+
+        let old = listen("Old", at: now)
+        _ = await queue.flush(now: now + 60)
+        XCTAssertEqual(lastfm.requests.map(\.scrobbledTracks), [["Track 1", "Track 2"], ["Old"]],
+                       "the plays waiting on the limit aren't sent again")
+        XCTAssertEqual(old.lastfmIgnored, 3)
+        XCTAssertTrue(limited.allSatisfy { !$0.lastfmSent && $0.retryAfter == limitEnds && $0.attempts == 0 })
+    }
 }
 
 // MARK: - Helpers
