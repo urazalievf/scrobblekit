@@ -319,7 +319,7 @@ final class MenuBarController {
         } catch {
             // Turning the check off cancels it; that's not a failure.
             guard catchOtherDevices, !Task.isCancelled, !(error is CancellationError) else { return true }
-            otherDevicesError = "Couldn't reach Apple Music. Trying again in 3 minutes."
+            otherDevicesError = OtherDevicesErrorLine.text(for: error, retry: .mac)
             Log.capture.error("Other-devices check failed: \(error.localizedDescription, privacy: .public)")
             return false
         }
