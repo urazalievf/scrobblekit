@@ -801,7 +801,12 @@ final class CaptureReliabilityTests: XCTestCase {
                        "Couldn't reach Apple Music. Trying again in 3 minutes.")
         XCTAssertEqual(OtherDevicesErrorLine.text(for: URLError(.timedOut), retry: .iPhone),
                        "Couldn't reach Apple Music. Trying again later.")
+        // On iPhone the check is the app's own capture while it's away, for
+        // everyone: the plays it couldn't save are mostly this iPhone's.
         XCTAssertEqual(OtherDevicesErrorLine.text(for: saveError, retry: .iPhone),
-                       "Couldn't save plays from other devices. Trying again later.")
+                       "Couldn't save some plays. Trying again later.")
+        // A background run iOS stopped can end its request this way.
+        XCTAssertNil(OtherDevicesErrorLine.text(for: URLError(.cancelled), retry: .iPhone))
+        XCTAssertNil(OtherDevicesErrorLine.text(for: URLError(.cancelled), retry: .mac))
     }
 }

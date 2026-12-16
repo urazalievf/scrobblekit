@@ -35,11 +35,6 @@ struct SettingsView: View {
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                     }
-                    if model.ignoreOtherDevices && listenbrainzConnected, let error = model.otherDevicesError {
-                        Text(error)
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                    }
                 } header: {
                     Text("Capture")
                 } footer: {
@@ -54,6 +49,11 @@ struct SettingsView: View {
                     }
                     if let note = model.musicAccess.note {
                         Text(note).font(.footnote).foregroundStyle(.secondary)
+                    }
+                    // Recently Played is how plays are caught while the app
+                    // is away, whatever "Ignore other devices" is set to.
+                    if let error = model.recentlyPlayedError {
+                        Text(error).font(.footnote).foregroundStyle(.secondary)
                     }
                     MusicAccessButton()
                 }

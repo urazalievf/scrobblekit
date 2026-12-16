@@ -39,8 +39,10 @@ final class AppModel {
     /// plays other devices sent. Plays still count: they wait for it for a
     /// while, then are stored without it (`RecentPlaysSync`).
     private(set) var listenbrainzUnreachable = false
-    /// Why the last Recently Played check failed, if it did (`OtherDevicesErrorLine`).
-    private(set) var otherDevicesError: String?
+    /// Why the last Recently Played check failed, if it did
+    /// (`OtherDevicesErrorLine`). The check is how plays are caught while the
+    /// app is away, so this shows whatever "Ignore other devices" is set to.
+    private(set) var recentlyPlayedError: String?
 
     /// On by default. See SettingsView for what it does on iPhone.
     var ignoreOtherDevices: Bool {
@@ -357,7 +359,12 @@ final class AppModel {
     }
 
     private func pollRecentlyPlayed(resolvingMBIDs: Bool) async {
-        guard musicAuthorized else { return }
+        // No check without access, so no failure to show: the access row
+        // says what to do.
+        guard musicAuthorized else {
+            recentlyPlayedError = nil
+            return
+        }
         do {
             // Plays another device already scrobbled show up in the user's
             // ListenBrainz history; with "Ignore other devices" on, skip those.
@@ -369,9 +376,13 @@ final class AppModel {
                 skipping: seenLive.plays + queue.recentlyDeleted(), playingHere: monitor.playInProgress,
                 resolvingMBIDs: resolvingMBIDs
             )
-            otherDevicesError = nil
+            recentlyPlayedError = nil
         } catch {
-            if !(error is CancellationError) { otherDevicesError = OtherDevicesErrorLine.text(for: error, retry: .iPhone) }
+            // A run iOS stopped when its time ran out is cancelled, not a
+            // failure, though its request may end in `URLError.cancelled`.
+            if !Task.isCancelled && !(error is CancellationError) {
+                recentlyPlayedError = OtherDevicesErrorLine.text(for: error, retry: .iPhone)
+            }
             Log.capture.error("Recently Played poll failed: \(error.localizedDescription, privacy: .public)")
         }
         listenbrainzUnreachable = recentSync.listenbrainzFailingSince != nil
