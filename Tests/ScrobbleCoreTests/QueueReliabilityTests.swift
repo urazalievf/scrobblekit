@@ -72,7 +72,7 @@ final class QueueReliabilityTests: XCTestCase {
             #"{"code":400,"error":"Value for track_name is too long: 1,000 characters is over the 500 allowed."}"#, status: 400
         )
         let cases: [(lastfm: StubTransport.Response, listenbrainz: StubTransport.Response, said: String?)] = [
-            (Self.offline, Self.offline, "You're offline. Connect to the internet and try again."),
+            (Self.offline, Self.offline, "You're offline. Plays are saved and send when you're back online."),
             (Self.serverError, unavailable, nil),
             (Self.invalidParameters, refused, nil),
             (.failure(URLError(.timedOut)), .failure(URLError(.cannotFindHost)), nil),
@@ -128,7 +128,7 @@ final class QueueReliabilityTests: XCTestCase {
         XCTAssertEqual(record.attempts, 0, "being offline isn't the play's fault")
         XCTAssertGreaterThanOrEqual(flushes, 30)
         XCTAssertLessThanOrEqual(longestWait, 3600, "tried at least once an hour")
-        XCTAssertEqual(record.lastError, "You're offline. Connect to the internet and try again.")
+        XCTAssertEqual(record.lastError, "You're offline. Plays are saved and send when you're back online.")
 
         online.value = true
         _ = await queue.flush(now: clock.now())
@@ -354,8 +354,8 @@ final class QueueReliabilityTests: XCTestCase {
         XCTAssertTrue(records.allSatisfy { !$0.lastfmSent && !$0.listenbrainzSent })
         XCTAssertLessThanOrEqual(lastfm.requests.count, flushes * Self.searchCost(records.count))
         XCTAssertLessThanOrEqual(lb.requests.count, flushes * Self.searchCost(records.count))
-        XCTAssertEqual(queue.status.lastfm, .failing("Last.fm isn't answering. Try again later."))
-        XCTAssertEqual(queue.status.listenbrainz, .failing("ListenBrainz isn't answering. Try again later."))
+        XCTAssertEqual(queue.status.lastfm, .failing("Last.fm isn't answering. ScrobbleKit will try again."))
+        XCTAssertEqual(queue.status.listenbrainz, .failing("ListenBrainz isn't answering. ScrobbleKit will try again."))
     }
 
     // Two plays the server fails on in one batch used to look like an outage
@@ -443,7 +443,7 @@ final class QueueReliabilityTests: XCTestCase {
         XCTAssertTrue(records.allSatisfy { $0.attempts == 0 && !$0.permanentlyFailed })
         XCTAssertEqual(lastfm.requests.count, flushes, "one request a flush")
         XCTAssertEqual(lb.requests.count, flushes)
-        XCTAssertEqual(queue.status.lastfm, .failing("Last.fm isn't answering. Try again later."))
+        XCTAssertEqual(queue.status.lastfm, .failing("Last.fm isn't answering. ScrobbleKit will try again."))
     }
 
     // Once a server error is pinned on a play, the service works: the
@@ -464,8 +464,8 @@ final class QueueReliabilityTests: XCTestCase {
             _ = await queue.flush(now: clock)
             clock = record.nextAttemptAt! + 1
         }
-        XCTAssertEqual(queue.status.lastfm, .failing("Last.fm isn't answering. Try again later."))
-        XCTAssertEqual(queue.status.listenbrainz, .failing("ListenBrainz isn't answering. Try again later."))
+        XCTAssertEqual(queue.status.lastfm, .failing("Last.fm isn't answering. ScrobbleKit will try again."))
+        XCTAssertEqual(queue.status.listenbrainz, .failing("ListenBrainz isn't answering. ScrobbleKit will try again."))
 
         listen("Next", at: clock)
         _ = await queue.flush(now: clock)
@@ -537,7 +537,7 @@ final class QueueReliabilityTests: XCTestCase {
         XCTAssertEqual(ignored.lastfmIgnored, 3)
         XCTAssertTrue(ignored.lastfmGaveUp)
         XCTAssertFalse(ignored.owesLastFM)
-        XCTAssertEqual(ignored.lastError, "Last.fm ignored it: too old")
+        XCTAssertEqual(ignored.lastError, "Last.fm didn't count it: the play is too old.")
         XCTAssertEqual(ignored.attempts, 0)
         XCTAssertNil(ignored.nextAttemptAt)
         XCTAssertTrue(RetryPolicy.isDue(ignored, now: now), "still owed to ListenBrainz")
@@ -552,7 +552,7 @@ final class QueueReliabilityTests: XCTestCase {
         _ = await queue.flush(now: now + 7200)
         XCTAssertTrue(ignored.listenbrainzSent, "ListenBrainz still gets it")
         XCTAssertEqual(lastfm.requests.count, 1)
-        XCTAssertEqual(ignored.lastError, "Last.fm ignored it: too old", "the reason still shows")
+        XCTAssertEqual(ignored.lastError, "Last.fm didn't count it: the play is too old.", "the reason still shows")
         XCTAssertFalse(RetryPolicy.isDue(ignored, now: now + 7200), "nothing left to send")
 
         queue.retryNow(ignored)
@@ -703,13 +703,17 @@ final class QueueReliabilityTests: XCTestCase {
     func testIgnoredReasons() {
         let record = ScrobbleRecord(Scrobble(artist: "A", track: "B", listenedAt: now), source: .poll, createdAt: now)
         XCTAssertNil(record.lastfmIgnoredReason)
-        let reasons = [1, 2, 3, 4, 9].map { code -> String? in
+        let reasons = [1, 2, 3, 4, 5, 9].map { code -> String? in
             record.lastfmIgnored = code
             return record.lastfmIgnoredReason
         }
         XCTAssertEqual(reasons, [
-            "Last.fm ignored it: artist ignored", "Last.fm ignored it: track ignored",
-            "Last.fm ignored it: too old", "Last.fm ignored it: too new", "Last.fm ignored it (code 9)",
+            "Last.fm didn't count it: it filters out this artist name.",
+            "Last.fm didn't count it: it filters out this track name.",
+            "Last.fm didn't count it: the play is too old.",
+            "Last.fm didn't count it: its time is in the future.",
+            "Last.fm didn't count it: the daily scrobble limit was reached.",
+            "Last.fm didn't count it.",
         ])
     }
 
@@ -927,6 +931,70 @@ final class QueueReliabilityTests: XCTestCase {
             }
         }
         XCTAssertEqual(try container.mainContext.fetchCount(FetchDescriptor<ScrobbleRecord>()), 0)
+    }
+
+    // MARK: A play deleted while its failing send is out
+
+    // On iPhone a play can be swiped away while its batch is out. When the
+    // send then fails, the deleted play mustn't be read (SwiftData can
+    // crash), and the play left is handled as it would be on its own.
+    // Here the two plays differ in what the queue reads about them after a
+    // failure: the deleted one had reached the longest wait (a server error
+    // would be searched, one play at a time) or hadn't counted a try (a
+    // server error would then be the service's, not a retry of bad plays).
+    func testPlayDeletedWhileItsFailingSendIsOut() async throws {
+        let lastfmError8 = StubTransport.Response.json(#"{"error":8,"message":"Operation failed"}"#)
+        let cases: [(service: ServiceKind, failure: StubTransport.Response, name: String)] = [
+            (.lastfm, Self.serverError, "Last.fm server error"),
+            (.lastfm, lastfmError8, "Last.fm error 8"),
+            (.lastfm, Self.offline, "Last.fm offline"),
+            (.listenbrainz, Self.serverError, "ListenBrainz server error"),
+            (.listenbrainz, Self.offline, "ListenBrainz offline"),
+        ]
+        for (service, failure, name) in cases {
+            let isServerError = failure.error == nil
+            for deletedAtLongestWait in [true, false] {
+                let what = "\(name), the deleted play \(deletedAtLongestWait ? "at the longest wait" : "not tried before")"
+                container = try ModelContainerFactory.inMemory()
+                let failing = GatedTransport(StubTransport(Array(repeating: failure, count: 8)))
+                let queue = service == .lastfm
+                    ? queue(lastfm: failing, listenbrainz: StubTransport())
+                    : queue(lastfm: StubTransport(), listenbrainz: failing)
+                let records = try store(2)
+                let (deleted, left) = (records[0], records[1])
+                for record in records {
+                    // The other service has them already.
+                    if service == .lastfm { record.listenbrainzSent = true } else { record.lastfmSent = true }
+                }
+                if deletedAtLongestWait {
+                    deleted.transientFailures = RetryPolicy.transientSchedule.count
+                } else {
+                    left.attempts = 1
+                }
+                try container.mainContext.save()
+                let (attempts, transientFailures) = (left.attempts, left.transientFailures)
+
+                let flush = Task { await queue.flush(now: now) }
+                await failing.waitUntilHeld()
+                queue.delete(deleted)
+                failing.release()
+                _ = await flush.value
+
+                XCTAssertEqual(try container.mainContext.fetch(FetchDescriptor<ScrobbleRecord>()).map(\.track),
+                               ["Track 2"], what)
+                XCTAssertEqual(left.attempts, attempts, "\(what): no try counted")
+                XCTAssertEqual(left.transientFailures, transientFailures + 1, "\(what): waits on the service")
+                XCTAssertFalse(service == .lastfm ? left.lastfmSent : left.listenbrainzSent, what)
+                XCTAssertEqual(failing.inner.requests.count, 1, "\(what): not searched; it hadn't waited that long")
+                let state = service == .lastfm ? queue.status.lastfm : queue.status.listenbrainz
+                if isServerError && !deletedAtLongestWait {
+                    XCTAssertEqual(state, .unknown, "\(what): most likely the play that failed before, not the service")
+                } else if case .failing = state {
+                } else {
+                    XCTFail("\(what): the service shows failing, not \(state)")
+                }
+            }
+        }
     }
 
     // MARK: Q5: the failed headline, and short Repeat One plays

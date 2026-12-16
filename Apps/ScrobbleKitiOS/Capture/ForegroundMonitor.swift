@@ -24,6 +24,10 @@ final class ForegroundMonitor {
 
     func start() {
         guard observers.isEmpty, MPMediaLibrary.authorizationStatus() == .authorized else { return }
+        #if DEBUG
+        // What the player reports on a device (0 default, 1 none, 2 one, 3 all).
+        Log.capture.debug("Back in the foreground; the player's repeat mode is \(self.player.repeatMode.rawValue)")
+        #endif
         player.beginGeneratingPlaybackNotifications()
         for name in [Notification.Name.MPMusicPlayerControllerNowPlayingItemDidChange,
                      .MPMusicPlayerControllerPlaybackStateDidChange] {
@@ -81,14 +85,14 @@ final class ForegroundMonitor {
     }
 
     /// `.default` is the player's own default, which may not be the Music
-    /// app's setting, so the tracker treats it as unknown.
+    /// app's setting: it's taken as Repeat off (see `PlaybackTracker.RepeatMode`).
     static func repeatMode(_ mode: MPMusicRepeatMode) -> PlaybackTracker.RepeatMode {
         switch mode {
         case .none: .off
         case .all: .all
         case .one: .one
-        case .default: .unknown
-        @unknown default: .unknown
+        case .default: .off
+        @unknown default: .off
         }
     }
 

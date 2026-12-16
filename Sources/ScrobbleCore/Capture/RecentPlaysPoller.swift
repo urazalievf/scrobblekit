@@ -36,7 +36,8 @@ public final class RecentPlaysPoller {
     public typealias DatedFetcher = @Sendable () async throws -> [RecentPlay]
 
     public let pages: Int
-    private let defaults: UserDefaults
+    /// Where the check's state is kept (`RecentPlaysSync` keeps its own there too).
+    let defaults: UserDefaults
     private let fetchPage: PageFetcher
     private let fetchDated: DatedFetcher
     private var isChecking = false

@@ -2,8 +2,9 @@ import Foundation
 import Security
 
 /// One short, plain sentence for a failed connect, login, check or send,
-/// for the place where the user tried it. No status codes: they mean nothing
-/// to someone who wanted to log in.
+/// for the place where the user tried it (`text`), or for a send the queue
+/// retries by itself (`sendText`). No status codes: they mean nothing to
+/// someone who wanted to log in.
 ///
 /// Every case of the app's own errors has its own line: the switches have no
 /// `default`, so a new case doesn't compile until it says something.
@@ -19,6 +20,58 @@ public enum ConnectionMessage {
         // Its own words come from an exhaustive switch where it's defined.
         case let error as LastFMKeyError: error.errorDescription ?? fallback(error, service: service)
         default: fallback(error, service: service)
+        }
+    }
+
+    /// The line for a send the queue makes by itself (a play's row, a
+    /// service's status). After an error that isn't the play's fault
+    /// (`RetryPolicy.isTransient`) the queue sends again on its own, so the
+    /// line says what happens next instead of asking the user to try again.
+    /// Anything else reads as `text` does.
+    public static func sendText(for error: Error, service: String) -> String {
+        switch error {
+        case let error as URLError: sendURLError(error, service: service)
+        case let error as LastFMError: sendLastFM(error)
+        case let error as ListenBrainzError: sendListenBrainz(error)
+        default: text(for: error, service: service)
+        }
+    }
+
+    private static func sendURLError(_ error: URLError, service: String) -> String {
+        guard RetryPolicy.isTransient(error) else { return urlError(error, service: service) }
+        return switch error.code {
+        case .notConnectedToInternet, .networkConnectionLost, .dataNotAllowed, .internationalRoamingOff:
+            "You're offline. Plays are saved and send when you're back online."
+        case .timedOut:
+            "\(service) took too long to answer. ScrobbleKit will try again."
+        // A Wi-Fi login page: something only the user can do.
+        case .secureConnectionFailed:
+            urlError(error, service: service)
+        default:
+            "Couldn't reach \(service). ScrobbleKit will try again."
+        }
+    }
+
+    private static func sendLastFM(_ error: LastFMError) -> String {
+        switch error {
+        case .serviceOffline: "Last.fm isn't answering. ScrobbleKit will try again."
+        case .temporaryError, .api(code: 8, _): "Last.fm had a temporary problem. ScrobbleKit will try again."
+        case .rateLimitExceeded, .httpStatus(429): "Last.fm is busy. ScrobbleKit will try again."
+        case .httpStatus(let status) where (500..<600).contains(status):
+            "Last.fm isn't answering. ScrobbleKit will try again."
+        case .invalidSession, .invalidAPIKey, .invalidSignature, .apiKeySuspended, .proRequired, .api, .httpStatus,
+             .unexpectedResponse, .invalidBatchSize:
+            lastfm(error)
+        }
+    }
+
+    private static func sendListenBrainz(_ error: ListenBrainzError) -> String {
+        switch error {
+        case .rateLimited: "ListenBrainz is busy. ScrobbleKit will try again."
+        case .httpStatus(let status) where (500..<600).contains(status):
+            "ListenBrainz isn't answering. ScrobbleKit will try again."
+        case .invalidToken, .badRequest, .httpStatus, .unexpectedResponse, .invalidListenCount:
+            listenbrainz(error)
         }
     }
 

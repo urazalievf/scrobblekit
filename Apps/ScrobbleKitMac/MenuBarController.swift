@@ -302,19 +302,20 @@ final class MenuBarController {
             )
             // Turned off while Recently Played answered: leave it at that.
             guard catchOtherDevices, !Task.isCancelled else { return true }
-            // Nothing was stored; the next check finds the plays again.
+            // The plays wait for ListenBrainz for a while, then are stored
+            // without it (`RecentPlaysSync`), and those are sent below.
             if outcome.listenbrainzFailed {
-                otherDevicesError = "Couldn't reach ListenBrainz. Trying again in 3 minutes."
-                return false
+                otherDevicesError = RecentPlaysSync.listenbrainzUnreachableNote
+            } else {
+                lastOtherDevicesCheck = Date()
+                otherDevicesError = nil
+                refreshCaptureReport()
             }
-            lastOtherDevicesCheck = Date()
-            otherDevicesError = nil
-            refreshCaptureReport()
             if outcome.stored > 0 {
                 historyVersion += 1
                 await syncNow()
             }
-            return true
+            return !outcome.listenbrainzFailed
         } catch {
             // Turning the check off cancels it; that's not a failure.
             guard catchOtherDevices, !Task.isCancelled, !(error is CancellationError) else { return true }

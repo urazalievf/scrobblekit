@@ -130,15 +130,17 @@ public final class ScrobbleRecord {
     public var lastfmGaveUp: Bool { lastfmIgnored != nil }
 
     /// Why Last.fm didn't count the play, as shown to the user; nil unless
-    /// it ignored it.
+    /// it ignored it. Last.fm's codes: 1 artist and 2 track ignored by its
+    /// filters, 3 timestamp too old, 4 too new, 5 daily scrobble limit.
     public var lastfmIgnoredReason: String? {
         guard let code = lastfmIgnored else { return nil }
         return switch code {
-        case 1: "Last.fm ignored it: artist ignored"
-        case 2: "Last.fm ignored it: track ignored"
-        case 3: "Last.fm ignored it: too old"
-        case 4: "Last.fm ignored it: too new"
-        default: "Last.fm ignored it (code \(code))"
+        case 1: "Last.fm didn't count it: it filters out this artist name."
+        case 2: "Last.fm didn't count it: it filters out this track name."
+        case 3: "Last.fm didn't count it: the play is too old."
+        case 4: "Last.fm didn't count it: its time is in the future."
+        case 5: "Last.fm didn't count it: the daily scrobble limit was reached."
+        default: "Last.fm didn't count it."
         }
     }
 }

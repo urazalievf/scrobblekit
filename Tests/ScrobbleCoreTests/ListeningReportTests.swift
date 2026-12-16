@@ -445,6 +445,6 @@ final class LastFMProRequiredTests: XCTestCase {
             lastfm: client, lastfmSession: "sk",
             listenbrainz: ListenBrainzClient(transport: StubTransport()), listenbrainzToken: nil
         )
-        XCTAssertEqual(sentence, "Couldn't love Words by Low. Last.fm takes loves only through an API key whose owner has Last.fm Pro.")
+        XCTAssertEqual(sentence, "Couldn't love Words by Low. Last.fm loves need a Pro key.")
     }
 }

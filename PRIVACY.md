@@ -1,6 +1,6 @@
 # ScrobbleKit privacy policy
 
-Last updated: November 20, 2026
+Last updated: December 15, 2026
 
 ScrobbleKit (the iPhone app and the Mac app) is made by
 Feruz Urazaliev. ScrobbleKit runs no servers and collects nothing for its
@@ -41,8 +41,9 @@ privacy policies. Listening history on ListenBrainz is public.
 
 ## Siri and Shortcuts
 
-- **Siri and Shortcuts answers** are worked out on your device from your
-  scrobbles, or fetched from your ListenBrainz history.
+Siri and Shortcuts answers are worked out on your device from your
+scrobbles, or fetched from your ListenBrainz history. "Love This Song" sends
+the song to the ListenBrainz and Last.fm accounts you connected.
 
 ## TestFlight
 
