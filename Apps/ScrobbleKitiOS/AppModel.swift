@@ -39,6 +39,8 @@ final class AppModel {
     /// plays other devices sent. Plays still count: they wait for it for a
     /// while, then are stored without it (`RecentPlaysSync`).
     private(set) var listenbrainzUnreachable = false
+    /// Why the last Recently Played check failed, if it did (`OtherDevicesErrorLine`).
+    private(set) var otherDevicesError: String?
 
     /// On by default. See SettingsView for what it does on iPhone.
     var ignoreOtherDevices: Bool {
@@ -362,7 +364,9 @@ final class AppModel {
                 skipping: seenLive.plays + queue.recentlyDeleted(), playingHere: monitor.playInProgress,
                 resolvingMBIDs: resolvingMBIDs
             )
+            otherDevicesError = nil
         } catch {
+            if !(error is CancellationError) { otherDevicesError = OtherDevicesErrorLine.text(for: error, retry: .iPhone) }
             Log.capture.error("Recently Played poll failed: \(error.localizedDescription, privacy: .public)")
         }
         listenbrainzUnreachable = recentSync.listenbrainzFailingSince != nil

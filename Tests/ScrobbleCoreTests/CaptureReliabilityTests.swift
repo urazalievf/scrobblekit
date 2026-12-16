@@ -560,9 +560,10 @@ final class CaptureReliabilityTests: XCTestCase {
         XCTAssertEqual(many, .init(found: 23, stored: 23, listenbrainzFailed: true))
     }
 
-    // A read that works ends the outage: the next failure starts a new
-    // 5 hours.
-    func testListenBrainzReadThatWorksClearsTheOutage() async throws {
+    // A read that works ends the outage (it clears the saved failing-since
+    // time): the next failure starts a new 5 hours, so it's held at once
+    // however long ago the first one was.
+    func testOutageStartResetsAfterASuccessfulRead() async throws {
         let feed = Feed(["Old"])
         let queue = makeQueue()
         let sync = makeSync(feed, queue, listenbrainz: StubTransport(readFailure, noListens, readFailure))
@@ -711,5 +712,22 @@ final class CaptureReliabilityTests: XCTestCase {
         let sixHours: TimeInterval = 6 * 3600
         seen.note(.nowPlaying(Scrobble(artist: "Low", track: "Lullaby", listenedAt: now + sixHours)), now: now + sixHours + 1)
         XCTAssertEqual(seen.plays.map(\.track), ["Lullaby"])
+    }
+
+    // MARK: The line under "other devices" when a check fails
+
+    func testOtherDevicesErrorLines() {
+        let saveError = RecentPlaysSync.SaveError(underlying: URLError(.cannotWriteToFile))
+        XCTAssertEqual(OtherDevicesErrorLine.text(for: saveError, retry: .mac),
+                       "Couldn't save plays from other devices. Trying again in 3 minutes.")
+        XCTAssertNil(OtherDevicesErrorLine.text(for: RecentPlaysPoller.CheckError.emptyList, retry: .mac),
+                     "an empty Recently Played is no error")
+        XCTAssertNil(OtherDevicesErrorLine.text(for: CancellationError(), retry: .mac))
+        XCTAssertEqual(OtherDevicesErrorLine.text(for: URLError(.notConnectedToInternet), retry: .mac),
+                       "Couldn't reach Apple Music. Trying again in 3 minutes.")
+        XCTAssertEqual(OtherDevicesErrorLine.text(for: URLError(.timedOut), retry: .iPhone),
+                       "Couldn't reach Apple Music. Trying again later.")
+        XCTAssertEqual(OtherDevicesErrorLine.text(for: saveError, retry: .iPhone),
+                       "Couldn't save plays from other devices. Trying again later.")
     }
 }

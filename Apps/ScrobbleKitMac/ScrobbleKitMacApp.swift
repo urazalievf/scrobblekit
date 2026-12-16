@@ -36,10 +36,11 @@ struct ScrobbleKitMacApp: App {
     /// would both capture and send every play. A second copy brings the
     /// first one forward and quits before it opens the database or watches
     /// Music. Two launched together each see the other: only the newer one
-    /// quits. Preview runs, which do neither, are left alone.
+    /// quits. Debug runs with `-ScrobbleKitPreview YES` or sample plays are left
+    /// alone, so they don't quit the installed app.
     private static func leaveToRunningCopy() {
         #if DEBUG
-        if PreviewMode.isOn { return }
+        if PreviewMode.isOn || SamplePlays.isRequested { return }
         #endif
         let me = NSRunningApplication.current
         guard let id = Bundle.main.bundleIdentifier,

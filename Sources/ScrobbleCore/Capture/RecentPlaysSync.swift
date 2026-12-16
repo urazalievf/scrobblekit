@@ -33,6 +33,12 @@ public struct RecentPlaysSync {
         public var listenbrainzFailed: Bool = false
     }
 
+    /// The check read Recently Played but couldn't store some plays it found.
+    public struct SaveError: LocalizedError {
+        public let underlying: Error
+        public var errorDescription: String? { underlying.localizedDescription }
+    }
+
     /// How long plays wait for ListenBrainz while it can't be read. Shorter
     /// than `SeenLivePlays.period`, so plays seen here before the outage
     /// are still remembered when the wait ends, and aren't stored.
@@ -170,7 +176,7 @@ public struct RecentPlaysSync {
             return unsaved
         }
         if resolvingMBIDs { await queue.resolveMissingMBIDs(records, now: now) }
-        if let saveError { throw saveError }
+        if let saveError { throw SaveError(underlying: saveError) }
         return Outcome(found: result.plays.count, stored: records.count, listenbrainzFailed: listenbrainzFailed)
     }
 
