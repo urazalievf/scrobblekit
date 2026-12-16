@@ -55,7 +55,7 @@ final class ScreenCopyTests: XCTestCase {
         }
         // What connecting needs, not a slogan.
         XCTAssertEqual(ServiceKind.listenbrainz.tagline, "Free, with a MusicBrainz account.")
-        XCTAssertEqual(ServiceKind.lastfm.tagline, "Needs a Last.fm account and an API key.")
+        XCTAssertEqual(ServiceKind.lastfm.tagline, "Needs a Last.fm account.")
 
         for text in [MusicAccessCopy.notAllowedYet, MusicAccessCopy.off, MusicAccessCopy.restricted] {
             assertShort(text, "MusicAccessCopy")

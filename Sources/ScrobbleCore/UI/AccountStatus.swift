@@ -26,7 +26,7 @@ public enum ServiceKind: String, CaseIterable, Identifiable, Hashable, Sendable 
     public var tagline: String {
         switch self {
         case .listenbrainz: "Free, with a MusicBrainz account."
-        case .lastfm: "Needs a Last.fm account and an API key."
+        case .lastfm: "Needs a Last.fm account."
         }
     }
 
