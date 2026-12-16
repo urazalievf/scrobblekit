@@ -58,6 +58,19 @@ public struct StatusSummary: Sendable, Equatable {
         }
         return StatusSummary(level: .good, headline: "All caught up")
     }
+
+    /// Every headline `make` gives, counts as wide as 88,888, and the Apple
+    /// Music ones: room kept for the longest of them stays the same size
+    /// whichever shows.
+    public static var headlineTemplates: [String] {
+        let many = 88_888.formatted()
+        return [
+            "Last.fm refused the API key", "Log in to Last.fm again", "Paste a new ListenBrainz token",
+            "Connect ListenBrainz or Last.fm", "\(many) scrobbles failed", "Retrying Last.fm",
+            "Retrying ListenBrainz", "\(many) scrobbles waiting", "ListenBrainz not connected", "All caught up",
+            MusicAccessCopy.notAllowedYet, MusicAccessCopy.off, MusicAccessCopy.restricted,
+        ]
+    }
 }
 
 /// The iPhone status card's headline while Apple Music access is missing.

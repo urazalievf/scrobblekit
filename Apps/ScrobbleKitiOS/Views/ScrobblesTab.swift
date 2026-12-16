@@ -189,12 +189,26 @@ struct StatusCard: View {
             Text(verbatim: " ").font(font).hidden()
                 .frame(width: 9)
                 .overlay { StatusDot(summary.level) }
-            Text(summary.headline)
-                .font(font)
-                .monospacedDigit()
-                .lineLimit(2)
-                .fixedSize(horizontal: false, vertical: true)
-                .contentTransition(.numericText())
+            Group {
+                if dynamicTypeSize.isAccessibilitySize {
+                    // The card's full width, wrapped in full. It keeps the
+                    // room of the longest headline the card can show, so the
+                    // card grows with the text size, not with the state.
+                    ZStack(alignment: .topLeading) {
+                        ForEach(StatusSummary.headlineTemplates, id: \.self) { Text(verbatim: $0).hidden() }
+                            .accessibilityHidden(true)
+                        Text(summary.headline)
+                            .contentTransition(.numericText())
+                    }
+                } else {
+                    Text(summary.headline)
+                        .lineLimit(2)
+                        .contentTransition(.numericText())
+                }
+            }
+            .font(font)
+            .monospacedDigit()
+            .fixedSize(horizontal: false, vertical: true)
         }
     }
 
