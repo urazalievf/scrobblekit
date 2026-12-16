@@ -138,7 +138,8 @@ final class MusicWatcher {
             id: id, artist: artist, title: title,
             album: (info["Album"] as? String).flatMap { $0.isEmpty ? nil : $0 },
             albumArtist: (info["Album Artist"] as? String).flatMap { $0.isEmpty ? nil : $0 },
-            durationSec: totalMs > 0 ? Int((totalMs / 1000).rounded()) : nil
+            durationSec: totalMs > 0 ? Int((totalMs / 1000).rounded()) : nil,
+            exactDuration: totalMs > 0 ? totalMs / 1000 : nil
         )
         return (track, state)
     }
@@ -214,7 +215,8 @@ final class MusicWatcher {
             artist: snapshot.artist, title: snapshot.title,
             album: snapshot.album.isEmpty ? nil : snapshot.album,
             albumArtist: snapshot.albumArtist.isEmpty ? nil : snapshot.albumArtist,
-            durationSec: snapshot.duration > 0 ? Int(snapshot.duration.rounded()) : nil
+            durationSec: snapshot.duration > 0 ? Int(snapshot.duration.rounded()) : nil,
+            exactDuration: snapshot.duration > 0 ? snapshot.duration : nil
         )
     }
 

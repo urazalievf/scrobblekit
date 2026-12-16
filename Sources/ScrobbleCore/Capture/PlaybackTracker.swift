@@ -10,11 +10,15 @@ public struct PlayingTrack: Sendable, Equatable, Codable {
     public var album: String?
     public var albumArtist: String?
     public var durationSec: Int?
+    /// The player's length before it's rounded to `durationSec`. Last.fm
+    /// counts a track longer than 30 seconds, so 30.2 s counts although it
+    /// rounds to 30.
+    public var exactDuration: TimeInterval?
     public var isPodcast: Bool
 
     public init(
         id: String, artist: String, title: String, album: String? = nil, albumArtist: String? = nil,
-        durationSec: Int? = nil, isPodcast: Bool = false
+        durationSec: Int? = nil, exactDuration: TimeInterval? = nil, isPodcast: Bool = false
     ) {
         self.id = id
         self.artist = artist
@@ -22,7 +26,14 @@ public struct PlayingTrack: Sendable, Equatable, Codable {
         self.album = album
         self.albumArtist = albumArtist
         self.durationSec = durationSec
+        self.exactDuration = exactDuration
         self.isPodcast = isPodcast
+    }
+
+    /// How long the track is: the unrounded length when the player gave one.
+    var length: TimeInterval? {
+        if let exactDuration, exactDuration > 0 { return exactDuration }
+        return durationSec.map(Double.init)
     }
 
     /// Identifies a track by artist and title when there's no store ID.
@@ -262,8 +273,7 @@ public struct PlaybackTracker: Sendable {
     private mutating func restartIfLooped(
         _ track: PlayingTrack, position: TimeInterval?, notified: Bool, at now: Date
     ) -> [Event]? {
-        guard scrobbled, let duration = track.durationSec, duration > Self.minimumDuration else { return nil }
-        let length = Double(duration)
+        guard scrobbled, let length = track.length, length > Double(Self.minimumDuration) else { return nil }
         let reachedEnd = furthestPosition >= length - 15 || wallClock(at: now) >= length
         let looped = if let position {
             reachedEnd && position < Self.restartWindow && position + Self.restartWindow < furthestPosition
@@ -376,9 +386,9 @@ public struct PlaybackTracker: Sendable {
         let played = max(wallClock(at: now), furthestPosition - positionBase)
 
         let required: TimeInterval
-        if let duration = track.durationSec, duration > 0 {
-            guard duration > Self.minimumDuration else { return [] }
-            required = min(Double(duration) / 2, Self.maximumRequiredPlay)
+        if let length = track.length, length > 0 {
+            guard length > Double(Self.minimumDuration) else { return [] }
+            required = min(length / 2, Self.maximumRequiredPlay)
         } else {
             required = Self.maximumRequiredPlay
         }
@@ -405,8 +415,8 @@ public struct PlaybackTracker: Sendable {
     /// Podcasts and tracks of 30 seconds or less never scrobble.
     private static func canCount(_ track: PlayingTrack) -> Bool {
         guard !track.isPodcast else { return false }
-        guard let duration = track.durationSec, duration > 0 else { return true }
-        return duration > minimumDuration
+        guard let length = track.length, length > 0 else { return true }
+        return length > Double(minimumDuration)
     }
 
     private static func offset(_ position: TimeInterval, in track: PlayingTrack) -> TimeInterval {

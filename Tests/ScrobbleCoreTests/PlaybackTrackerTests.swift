@@ -177,4 +177,16 @@ final class PlaybackTrackerTests: XCTestCase {
         _ = second.handle(track: track(duration: 200), state: .playing, position: 125, at: later)
         XCTAssertEqual(scrobbles(second.tick(position: 225, at: later + 100)).count, 1, "a new play")
     }
+
+    func testThirtySecondBoundary() {
+        // Rounded, a 30.2 s track is 30 s; Last.fm counts anything over 30.
+        let cases: [(exact: TimeInterval, counts: Bool)] = [(30.0, false), (30.2, true), (31, true)]
+        for (exact, counts) in cases {
+            var tracker = PlaybackTracker()
+            let rounded = PlayingTrack(id: "A", artist: "Artist", title: "Title",
+                                       durationSec: Int(exact.rounded()), exactDuration: exact)
+            _ = tracker.handle(track: rounded, state: .playing, position: 0, at: t0)
+            XCTAssertEqual(scrobbles(tracker.tick(position: 20, at: t0 + 20)).count, counts ? 1 : 0, "\(exact)s track")
+        }
+    }
 }
