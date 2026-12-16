@@ -11,7 +11,9 @@ import Foundation
 /// HTTP 500 and Last.fm's error 8 are transient too, but one play can cause
 /// them (`mayBeCausedByAPlay`). Once a batch's plays have waited the longest
 /// transient wait, the queue splits the batch to find the play, which counts
-/// a try in a flush where the service took another play.
+/// a try in a flush where the service took another play. Sent alone after
+/// that, it also counts while the service took a play in the last 15
+/// minutes.
 public enum RetryPolicy {
     public static let schedule: [TimeInterval] = [30, 2 * 60, 10 * 60, 60 * 60, 6 * 60 * 60, 24 * 60 * 60]
     public static let transientSchedule: [TimeInterval] = [30, 2 * 60, 10 * 60, 60 * 60]

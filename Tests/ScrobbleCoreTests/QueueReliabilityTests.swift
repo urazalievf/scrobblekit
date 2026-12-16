@@ -274,8 +274,10 @@ final class QueueReliabilityTests: XCTestCase {
         XCTAssertEqual(bad.attempts, 1, "the play the server fails on counts a try")
         XCTAssertFalse(bad.lastfmSent)
 
-        // Alone, it can't be told from an outage: it waits without counting.
-        clock = bad.nextAttemptAt! + 1
+        // Alone, with nothing taken in the last 15 minutes, it can't be told
+        // from an outage: it waits without counting.
+        let sixteenMinutes: TimeInterval = 16 * 60
+        clock = clock + sixteenMinutes
         _ = await queue.flush(now: clock)
         XCTAssertEqual(bad.attempts, 1, "nothing else went through")
 
@@ -473,9 +475,11 @@ final class QueueReliabilityTests: XCTestCase {
         XCTAssertEqual(queue.status.lastfm, .ok)
         XCTAssertEqual(queue.status.listenbrainz, .ok)
 
-        // Retried on its own, it waits without counting, and the service it
-        // was pinned on doesn't show as failing.
-        _ = await queue.flush(now: record.nextAttemptAt! + 1)
+        // Retried on its own with nothing taken in the last 15 minutes, it
+        // waits without counting, and the service it was pinned on doesn't
+        // show as failing.
+        let sixteenMinutes: TimeInterval = 16 * 60
+        _ = await queue.flush(now: clock + sixteenMinutes)
         XCTAssertEqual(record.attempts, 1)
         XCTAssertEqual(queue.status.lastfm, .ok)
         XCTAssertEqual(queue.status.listenbrainz, .ok)
@@ -1125,6 +1129,81 @@ final class QueueReliabilityTests: XCTestCase {
             XCTAssertEqual(record.attempts, RetryPolicy.maxAttempts, name)
             XCTAssertEqual(record.lastError, givenUp, "\(name): given up")
         }
+    }
+
+    // MARK: A play the server keeps failing on, sent alone
+
+    /// Last.fm and ListenBrainz, in that order: they fail with HTTP 500 on
+    /// every request that carries `bad`, and take every other play, while
+    /// `down` is false.
+    private func choking(on bad: String, down: LockedBox<Bool> = LockedBox(false)) -> (ClosureTransport, ClosureTransport) {
+        let lastfm = ClosureTransport { request in
+            let tracks = request.scrobbledTracks
+            return down.value || tracks.contains(bad) ? Self.serverError : Self.lastfmAnswer(tracks.count)
+        }
+        let lb = ClosureTransport { request in
+            down.value || request.listenedTracks.contains(bad) ? Self.serverError : Self.lbOK
+        }
+        return (lastfm, lb)
+    }
+
+    /// Three plays, "Track 1" to "Track 3", sent once: the services fail on
+    /// "Track 1", which had waited the longest wait, so it's pinned and
+    /// counts a try while the other two go. Returns "Track 1".
+    private func pinTrackOne(_ queue: ScrobbleQueue) async throws -> ScrobbleRecord {
+        let records = try store(3)
+        let bad = records[0]
+        bad.transientFailures = RetryPolicy.transientSchedule.count
+        try container.mainContext.save()
+        _ = await queue.flush(now: now)
+        XCTAssertTrue(records.dropFirst().allSatisfy { $0.lastfmSent && $0.listenbrainzSent })
+        XCTAssertEqual(bad.attempts, 1, "pinned on the play while the others went")
+        return bad
+    }
+
+    // A play the search pinned a server error on is then sent alone, and
+    // alone a server error looked like an outage: it went back to the
+    // hourly wait without counting. On a Mac, which sends each play as it
+    // ends, it seldom shared a send with another play again, so giving it
+    // up took weeks. When the service took a play in the 15 minutes before,
+    // the failure is the play's.
+    func testIsolatedBadPlayCountsWhenServiceRecentlyTookPlays() async throws {
+        let (lastfm, lb) = choking(on: "Track 1")
+        let queue = queue(lastfm: lastfm, listenbrainz: lb)
+        let bad = try await pinTrackOne(queue)
+
+        let window: TimeInterval = 15 * 60
+        var clock = bad.nextAttemptAt! + 1
+        var counted = bad.attempts
+        while clock < now + window {
+            _ = await queue.flush(now: clock)
+            counted += 1
+            XCTAssertEqual(bad.attempts, counted, "alone \(Int(clock.timeIntervalSince(now))) s after the others went")
+            XCTAssertEqual(lastfm.requests.last?.scrobbledTracks, ["Track 1"])
+            XCTAssertEqual(lb.requests.last?.listenedTracks, ["Track 1"])
+            clock = bad.nextAttemptAt! + 1
+        }
+        XCTAssertGreaterThan(counted, 2)
+        XCTAssertEqual(queue.status.lastfm, .ok, "the services work; the play shows the problem")
+        XCTAssertEqual(queue.status.listenbrainz, .ok)
+    }
+
+    // Alone with nothing taken in the last 15 minutes, a server error can't
+    // be told from an outage: the play waits without counting, as before.
+    func testLoneServerErrorDuringOutageDoesNotCount() async throws {
+        let down = LockedBox(false)
+        let (lastfm, lb) = choking(on: "Track 1", down: down)
+        let queue = queue(lastfm: lastfm, listenbrainz: lb)
+        let bad = try await pinTrackOne(queue)
+
+        down.value = true
+        let failures = bad.transientFailures
+        let sixteenMinutes: TimeInterval = 16 * 60
+        _ = await queue.flush(now: now + sixteenMinutes)
+        XCTAssertEqual(lastfm.requests.last?.scrobbledTracks, ["Track 1"], "sent alone")
+        XCTAssertEqual(bad.attempts, 1, "an outage isn't the play's fault")
+        XCTAssertEqual(bad.transientFailures, failures + 1)
+        XCTAssertFalse(bad.permanentlyFailed)
     }
 }
 

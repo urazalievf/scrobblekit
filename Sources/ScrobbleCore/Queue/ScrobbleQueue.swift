@@ -110,6 +110,9 @@ public final class ScrobbleQueue {
     /// How long plays over Last.fm's daily limit wait before Last.fm is
     /// asked again.
     private static let dailyLimitWait: TimeInterval = 60 * 60
+    /// How long after a service took a play a server error on a play sent
+    /// alone is still that play's, not an outage (`SendPlan`).
+    static let recentlyTookWindow: TimeInterval = 15 * 60
 
     /// `lastfm` is nil when no API key is configured; Last.fm is then skipped.
     public init(
@@ -372,14 +375,14 @@ public final class ScrobbleQueue {
         }
 
         let forLastFM = dueAndWaiting(wantsLastFM ? unsent.filter(\.owesLastFM) : [])
-        await flushLastFM(forLastFM.due, waiting: forLastFM.waiting, sessionKey: sessionKey,
+        await flushLastFM(forLastFM.due, waiting: forLastFM.waiting, sessionKey: sessionKey, now: now,
                           report: &report, fail: fail, ignore: ignore)
         // Plays deleted while Last.fm answered are left out. A play Last.fm
         // took in this flush is due for ListenBrainz now.
         let forListenBrainz = dueAndWaiting(wantsListenBrainz
             ? unsent.filter { isStored($0) && $0.owesListenBrainz && !Self.awaitsPlayedTime($0, now: now) } : [])
         await flushListenBrainz(forListenBrainz.due, waiting: forListenBrainz.waiting, token: credentials.listenbrainzToken,
-                                report: &report, fail: fail, refuse: refuse)
+                                now: now, report: &report, fail: fail, refuse: refuse)
 
         for record in unsent where isStored(record) {
             let id = ObjectIdentifier(record)
@@ -395,7 +398,7 @@ public final class ScrobbleQueue {
     }
 
     private func flushLastFM(
-        _ due: [ScrobbleRecord], waiting: [ScrobbleRecord], sessionKey: String?,
+        _ due: [ScrobbleRecord], waiting: [ScrobbleRecord], sessionKey: String?, now: Date,
         report: inout FlushReport, fail: ([ScrobbleRecord], Failure) -> Void, ignore: (ScrobbleRecord, Int) -> Void
     ) async {
         guard !status.lastfm.waitsForUser else { return }
@@ -410,7 +413,8 @@ public final class ScrobbleQueue {
         /// Last.fm took a request without plays in this flush, so error 13
         /// is about a play, not the key (`signatureErrorRejectsKey`).
         var keyWorks = false
-        var plan = SendPlan(due: due, waiting: waiting, size: Self.lastfmBatchSize)
+        var plan = SendPlan(due: due, waiting: waiting, size: Self.lastfmBatchSize,
+                            tookRecently: tookRecently(.lastfm, now: now))
         sending: while let next = plan.next() {
             if Task.isCancelled { return }
             // The key or the login changed mid-flush: the next flush sends
@@ -443,6 +447,7 @@ public final class ScrobbleQueue {
                     }
                 }
                 if isCurrent() { status.lastfm = .ok }
+                if tookSome { noteTookPlay(.lastfm, now: now) }
                 // Saved now, so an app killed before the flush ends doesn't
                 // send this batch again.
                 save()
@@ -516,7 +521,7 @@ public final class ScrobbleQueue {
     }
 
     private func flushListenBrainz(
-        _ due: [ScrobbleRecord], waiting: [ScrobbleRecord], token: String?, report: inout FlushReport,
+        _ due: [ScrobbleRecord], waiting: [ScrobbleRecord], token: String?, now: Date, report: inout FlushReport,
         fail: ([ScrobbleRecord], Failure) -> Void, refuse: (ScrobbleRecord, String) -> Void
     ) async {
         guard status.listenbrainz != .needsLogin else { return }
@@ -526,7 +531,8 @@ public final class ScrobbleQueue {
         }
         /// The token is still the one this flush started with.
         func isCurrent() -> Bool { credentials().listenbrainzToken == token }
-        var plan = SendPlan(due: due, waiting: waiting, size: Self.listenbrainzBatchSize)
+        var plan = SendPlan(due: due, waiting: waiting, size: Self.listenbrainzBatchSize,
+                            tookRecently: tookRecently(.listenbrainz, now: now))
         sending: while let next = plan.next() {
             if Task.isCancelled { return }
             // Disconnected or connected to another account mid-flush: the
@@ -546,6 +552,7 @@ public final class ScrobbleQueue {
                     report.listenbrainzSent += 1
                 }
                 if isCurrent() { status.listenbrainz = .ok }
+                noteTookPlay(.listenbrainz, now: now)
                 save()
                 plan.noteAnswer(tookPlays: true)
             } catch ListenBrainzError.badRequest(let message) where isCurrent() {
@@ -610,6 +617,11 @@ public final class ScrobbleQueue {
     /// this flush (`finish`): a request without plays being answered doesn't
     /// show the scrobble endpoint works. A search that ends before any play
     /// went through looks like an outage: its plays wait and sending stops.
+    ///
+    /// The exception is a play that counted a try before, sent alone: once
+    /// pinned, a bad play is mostly retried on its own, and if that never
+    /// counted it would take weeks to give up. It counts when the service
+    /// took a play in the 15 minutes before this flush (`tookRecently`).
     private struct SendPlan {
         struct Batch {
             enum Role { case plain, firstHalf, secondHalf }
@@ -630,6 +642,11 @@ public final class ScrobbleQueue {
         private var batches: [Batch]
         private var waiting: [ScrobbleRecord]
         private let size: Int
+        /// The service took a play in the 15 minutes before this flush.
+        private let tookRecently: Bool
+        /// The plays that had counted a try when the flush started. Read
+        /// once, here: a play deleted later in the flush mustn't be read.
+        private let countedBefore: Set<ObjectIdentifier>
         /// A first half that got a server error, until its other half
         /// answers.
         private var held: (plays: [ScrobbleRecord], message: SendText)?
@@ -641,10 +658,12 @@ public final class ScrobbleQueue {
         /// later flush.
         private var setAside: [(plays: [ScrobbleRecord], message: SendText)] = []
 
-        init(due: [ScrobbleRecord], waiting: [ScrobbleRecord], size: Int) {
+        init(due: [ScrobbleRecord], waiting: [ScrobbleRecord], size: Int, tookRecently: Bool) {
             batches = due.chunked(into: size).map { Batch(plays: $0) }
             self.waiting = waiting
             self.size = size
+            self.tookRecently = tookRecently
+            countedBefore = Set((due + waiting).filter { $0.attempts > 0 }.map(ObjectIdentifier.init))
         }
 
         mutating func next() -> Batch? {
@@ -694,21 +713,27 @@ public final class ScrobbleQueue {
                 search(batch.plays, message)
             }
             guard !tookAPlay, !isSearching else { return .keepGoing }
-            // The search is over and nothing went through.
-            defer {
-                pinned = []
-                setAside = []
-            }
-            return .outage(pinned.map(\.play) + setAside.flatMap(\.plays))
+            // The search is over and nothing went through. A pinned play
+            // that still counts stays pinned for `finish`; the rest wait.
+            let waits = pinned.filter { !counts($0.play) }.map(\.play) + setAside.flatMap(\.plays)
+            pinned = pinned.filter { counts($0.play) }
+            setAside = []
+            return waits.isEmpty ? .keepGoing : .outage(waits)
         }
 
-        /// Ends the flush for this service. A pinned play counts a try if
-        /// the service took a play in this flush, and waits otherwise. Halves
-        /// set aside, and a held half nothing resolved, wait like the
-        /// service was down.
+        /// A play a server error was pinned on counts a try if the service
+        /// took a play in this flush, or if it took one in the 15 minutes
+        /// before and this play had counted a try already.
+        private func counts(_ play: ScrobbleRecord) -> Bool {
+            tookAPlay || (tookRecently && countedBefore.contains(ObjectIdentifier(play)))
+        }
+
+        /// Ends the flush for this service. A pinned play counts a try
+        /// (`counts`) or waits. Halves set aside, and a held half nothing
+        /// resolved, wait like the service was down.
         mutating func finish(_ fail: ([ScrobbleRecord], Failure) -> Void) {
             for pin in pinned {
-                fail([pin.play], Failure(pin.message, transient: !tookAPlay))
+                fail([pin.play], Failure(pin.message, transient: !counts(pin.play)))
             }
             for half in setAside + (held.map { [$0] } ?? []) {
                 fail(half.plays, Failure(half.message, transient: true))
@@ -865,6 +890,20 @@ public final class ScrobbleQueue {
     private static func describe(_ error: Error, service: String, status: String? = nil) -> SendText {
         SendText(waiting: status ?? ConnectionMessage.sendText(for: error, service: service),
                  givenUp: ConnectionMessage.text(for: error, service: service))
+    }
+
+    private static func lastTookPlayKey(_ service: ServiceKind) -> String { "queue.lastTookPlay.\(service.rawValue)" }
+
+    /// The service took a play in the 15 minutes before `now`. Kept across
+    /// launches; a time after `now` (the clock was set back) doesn't count.
+    private func tookRecently(_ service: ServiceKind, now: Date) -> Bool {
+        guard let last = defaults.object(forKey: Self.lastTookPlayKey(service)) as? Date else { return false }
+        let age = now.timeIntervalSince(last)
+        return age >= 0 && age < Self.recentlyTookWindow
+    }
+
+    private func noteTookPlay(_ service: ServiceKind, now: Date) {
+        defaults.set(now, forKey: Self.lastTookPlayKey(service))
     }
 
     // MARK: Managing records
