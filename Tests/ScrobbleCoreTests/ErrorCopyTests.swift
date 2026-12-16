@@ -38,6 +38,61 @@ final class ErrorCopyTests: XCTestCase {
         XCTAssertEqual(reasons[5], "Last.fm didn't count it.")
     }
 
+    // MARK: What Siri says after Love This Song
+
+    private enum LastFMLove: CaseIterable { case loved, needsPro, failed, notConnected }
+    private enum ListenBrainzLove: CaseIterable { case loved, noMatch, failed, notConnected }
+
+    private func love(_ track: String, by artist: String, lastfm: LastFMLove, listenbrainz: ListenBrainzLove) async -> String {
+        let lastfmAnswer: StubTransport.Response = switch lastfm {
+        case .loved, .notConnected: .json("{}")
+        case .needsPro: .json(#"{"error":33,"message":"Pro Required"}"#, status: 403)
+        case .failed: .failure(URLError(.notConnectedToInternet))
+        }
+        let listenbrainzAnswer: StubTransport.Response = listenbrainz == .failed
+            ? .failure(URLError(.timedOut)) : .json(#"{"status":"ok"}"#)
+        return await Love.send(
+            Scrobble(artist: artist, track: track, listenedAt: Date()),
+            recordingMBID: listenbrainz == .noMatch ? nil : "mbid",
+            lastfm: LastFMClient(apiKey: "k", sharedSecret: "s", transport: StubTransport(lastfmAnswer)),
+            lastfmSession: lastfm == .notConnected ? nil : "sk",
+            listenbrainz: ListenBrainzClient(transport: StubTransport(listenbrainzAnswer)),
+            listenbrainzToken: listenbrainz == .notConnected ? nil : "token"
+        )
+    }
+
+    // Whatever happened, and however long the names, Siri's answer is one
+    // short line: long names give way to the track alone, then to "it".
+    func testLoveAnswersAreShortForLongNames() async {
+        let names = [
+            ("Words", "Low"),
+            ("Variations on a Theme by Haydn for Orchestra, Including the Long Finale", "Low"),
+            ("Variations on a Theme by Haydn for Orchestra, Including the Long Finale",
+             "The Philharmonic Orchestra of a Very Long City Name and Its Chorus"),
+        ]
+        for (track, artist) in names {
+            for lastfm in LastFMLove.allCases {
+                for listenbrainz in ListenBrainzLove.allCases {
+                    let said = await love(track, by: artist, lastfm: lastfm, listenbrainz: listenbrainz)
+                    XCTAssertLessThanOrEqual(said.count, limit, "\(lastfm), \(listenbrainz): \(said.count): \(said)")
+                    XCTAssertFalse(said.contains("Apple"), said)
+                }
+            }
+        }
+    }
+
+    func testLoveAnswersNameTheSongWhenThereIsRoom() async {
+        let both = await love("Words", by: "Low", lastfm: .loved, listenbrainz: .loved)
+        XCTAssertEqual(both, "Loved Words by Low on Last.fm and ListenBrainz.")
+        let pro = await love("Words", by: "Low", lastfm: .needsPro, listenbrainz: .loved)
+        XCTAssertEqual(pro, "Loved Words by Low on ListenBrainz. Last.fm loves need a Pro key.")
+        let neither = await love("Words", by: "Low", lastfm: .needsPro, listenbrainz: .noMatch)
+        XCTAssertEqual(neither, "Couldn't love it. Last.fm loves need a Pro key and ListenBrainz needs a MusicBrainz match.")
+        let long = "Variations on a Theme by Haydn for Orchestra, Including the Long Finale"
+        let trackOnly = await love(long, by: "Low", lastfm: .loved, listenbrainz: .notConnected)
+        XCTAssertEqual(trackOnly, "Loved \(long) on Last.fm.")
+    }
+
     // MARK: What a play's row and a service's status say about a send
 
     /// Errors a send can end with, of every kind the queue tells apart.
