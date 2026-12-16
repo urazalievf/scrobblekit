@@ -332,14 +332,20 @@ struct WordWrappedTitle: View {
     let text: String
     var centered = false
     @ScaledMetric(relativeTo: .body) private var space = 5
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
-        WordWrap(spacing: space, centered: centered) {
-            ForEach(Array(text.split(separator: " ").enumerated()), id: \.offset) { _, word in
-                Text(String(word)).lineLimit(1).minimumScaleFactor(0.5)
+        // Plain text at usual sizes, where a word never has to break.
+        if dynamicTypeSize.isAccessibilitySize {
+            WordWrap(spacing: space, centered: centered) {
+                ForEach(Array(text.split(separator: " ").enumerated()), id: \.offset) { _, word in
+                    Text(String(word)).lineLimit(1).minimumScaleFactor(0.5)
+                }
             }
+            .accessibilityRepresentation { Text(text) }
+        } else {
+            Text(text).multilineTextAlignment(centered ? .center : .leading)
         }
-        .accessibilityRepresentation { Text(text) }
     }
 }
 
