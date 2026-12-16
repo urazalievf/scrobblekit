@@ -35,6 +35,11 @@ final class AppModel {
     /// Low Power Mode pauses background refresh while it's on.
     private(set) var lowPowerMode = false
 
+    /// The last Recently Played check couldn't read ListenBrainz to skip
+    /// plays other devices sent. Plays still count: they wait for it for a
+    /// while, then are stored without it (`RecentPlaysSync`).
+    private(set) var listenbrainzUnreachable = false
+
     /// On by default. See SettingsView for what it does on iPhone.
     var ignoreOtherDevices: Bool {
         didSet { UserDefaults.standard.set(ignoreOtherDevices, forKey: Keys.ignoreOtherDevices) }
@@ -107,6 +112,7 @@ final class AppModel {
         )
 
         recentSync = RecentPlaysSync(poller: poller, queue: queue)
+        listenbrainzUnreachable = recentSync.listenbrainzFailingSince != nil
         listenbrainzUser = listenbrainzAuth.username
         musicAccess = MusicAuthorization.currentStatus
         lowPowerMode = ProcessInfo.processInfo.isLowPowerModeEnabled
@@ -355,6 +361,7 @@ final class AppModel {
         } catch {
             Log.capture.error("Recently Played poll failed: \(error.localizedDescription, privacy: .public)")
         }
+        listenbrainzUnreachable = recentSync.listenbrainzFailingSince != nil
     }
 
     /// Asks iOS for time to finish `work` if the app leaves the screen before

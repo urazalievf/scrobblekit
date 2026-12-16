@@ -463,6 +463,124 @@ final class CaptureReliabilityTests: XCTestCase {
         XCTAssertTrue(stored(queue).isEmpty)
     }
 
+    // MARK: ListenBrainz down for a long time
+
+    private var readFailure: StubTransport.Response { .failure(URLError(.cannotConnectToHost)) }
+
+    // A short outage: the plays wait for ListenBrainz, as above, until just
+    // before 6 hours after the first failed read.
+    func testListenBrainzOutageUnderSixHoursWaits() async throws {
+        let feed = Feed(["Old"])
+        let queue = makeQueue()
+        let sync = makeSync(feed, queue, listenbrainz: StubTransport(readFailure, readFailure))
+        _ = try await sync.run(listenbrainzUser: "me", checkListenBrainz: true, now: now)
+
+        feed.tracks = ["Sunflower", "Words", "Old"]
+        let first = try await sync.run(listenbrainzUser: "me", checkListenBrainz: true, now: now + 600)
+        XCTAssertEqual(first, .init(found: 2, stored: 0, listenbrainzFailed: true))
+        XCTAssertEqual(sync.listenbrainzFailingSince, now + 600)
+
+        let later = try await sync.run(listenbrainzUser: "me", checkListenBrainz: true, now: now + 600 + 6 * 3600 - 1)
+        XCTAssertEqual(later, .init(found: 2, stored: 0, listenbrainzFailed: true))
+        XCTAssertTrue(stored(queue).isEmpty)
+        XCTAssertEqual(sync.listenbrainzFailingSince, now + 600, "kept from the first failed read")
+    }
+
+    // 6 hours after reads started failing, plays are stored as if the check
+    // were off: only plays seen here (live or deleted) and the one playing
+    // here are skipped. Another device's play may then count twice.
+    func testListenBrainzOutageOfSixHoursStoresWithoutTheCheck() async throws {
+        let feed = Feed(["Old"])
+        let queue = makeQueue()
+        let sync = makeSync(feed, queue, listenbrainz: StubTransport(readFailure, readFailure))
+        _ = try await sync.run(listenbrainzUser: "me", checkListenBrainz: true, now: now)
+
+        feed.tracks = ["Sunflower", "Old"]
+        _ = try await sync.run(listenbrainzUser: "me", checkListenBrainz: true, now: now + 600)
+
+        let later = now + 600 + 6 * 3600
+        feed.tracks = ["Playing", "Seen", "Caught", "Sunflower", "Old"]
+        try await queue.enqueue(Scrobble(artist: "Low", track: "Caught", durationSec: 200, listenedAt: later - 500),
+                                source: .foreground, now: later - 300, resolvingMBID: false)
+        let seen = Scrobble(artist: "Low", track: "Seen", durationSec: 200, listenedAt: later - 260)
+        let playing = Scrobble(artist: "Low", track: "Playing", durationSec: 200, listenedAt: later - 30)
+        let outcome = try await sync.run(listenbrainzUser: "me", checkListenBrainz: true, skipping: [seen],
+                                         playingHere: playing, now: later)
+
+        XCTAssertEqual(outcome, .init(found: 4, stored: 1, listenbrainzFailed: true))
+        XCTAssertEqual(Set(stored(queue).map(\.track)), ["Caught", "Sunflower"])
+    }
+
+    // With 75% of the compared window new (here 23 of 30 tracks), older
+    // plays could soon be pushed out of it and lost: they're stored at once.
+    func testListenBrainzOutageWithTheWindowFillingStoresAtOnce() async throws {
+        let feed = Feed(["Old"])
+        let queue = makeQueue()
+        let sync = makeSync(feed, queue, listenbrainz: StubTransport(readFailure, readFailure))
+        _ = try await sync.run(listenbrainzUser: "me", checkListenBrainz: true, now: now)
+
+        let new = (1...23).map { "Track \($0)" }
+        feed.tracks = Array(new.suffix(22)) + ["Old"]
+        let few = try await sync.run(listenbrainzUser: "me", checkListenBrainz: true, now: now + 600)
+        XCTAssertEqual(few, .init(found: 22, stored: 0, listenbrainzFailed: true), "under 75% of 30: waits")
+
+        feed.tracks = new + ["Old"]
+        let many = try await sync.run(listenbrainzUser: "me", checkListenBrainz: true, now: now + 700)
+        XCTAssertEqual(many, .init(found: 23, stored: 23, listenbrainzFailed: true))
+    }
+
+    // A read that works ends the outage: the next failure starts a new
+    // 6 hours.
+    func testListenBrainzReadThatWorksClearsTheOutage() async throws {
+        let feed = Feed(["Old"])
+        let queue = makeQueue()
+        let sync = makeSync(feed, queue, listenbrainz: StubTransport(readFailure, noListens, readFailure))
+        _ = try await sync.run(listenbrainzUser: "me", checkListenBrainz: true, now: now)
+
+        feed.tracks = ["Sunflower", "Old"]
+        _ = try await sync.run(listenbrainzUser: "me", checkListenBrainz: true, now: now + 600)
+        XCTAssertEqual(sync.listenbrainzFailingSince, now + 600)
+
+        let worked = try await sync.run(listenbrainzUser: "me", checkListenBrainz: true, now: now + 3600)
+        XCTAssertEqual(worked, .init(found: 1, stored: 1))
+        XCTAssertNil(sync.listenbrainzFailingSince)
+
+        feed.tracks = ["Words", "Sunflower", "Old"]
+        let failed = try await sync.run(listenbrainzUser: "me", checkListenBrainz: true, now: now + 600 + 6 * 3600)
+        XCTAssertEqual(failed, .init(found: 1, stored: 0, listenbrainzFailed: true), "a new outage waits again")
+        XCTAssertEqual(sync.listenbrainzFailingSince, now + 600 + 6 * 3600)
+    }
+
+    // The time reads started failing is kept with the check's state, so an
+    // app relaunched in the background still knows how long it has been.
+    func testListenBrainzOutageIsRememberedAcrossLaunches() async throws {
+        let feed = Feed(["Old"])
+        let queue = makeQueue()
+        let sync = makeSync(feed, queue, listenbrainz: StubTransport(readFailure))
+        _ = try await sync.run(listenbrainzUser: "me", checkListenBrainz: true, now: now)
+        feed.tracks = ["Sunflower", "Old"]
+        _ = try await sync.run(listenbrainzUser: "me", checkListenBrainz: true, now: now + 600)
+
+        let relaunched = makeSync(feed, makeQueue(), listenbrainz: StubTransport(readFailure))
+        XCTAssertEqual(relaunched.listenbrainzFailingSince, now + 600)
+        let outcome = try await relaunched.run(listenbrainzUser: "me", checkListenBrainz: true, now: now + 600 + 6 * 3600)
+        XCTAssertEqual(outcome, .init(found: 1, stored: 1, listenbrainzFailed: true))
+    }
+
+    // Without a ListenBrainz check there's no outage to remember.
+    func testTurningTheCheckOffForgetsTheOutage() async throws {
+        let feed = Feed(["Old"])
+        let queue = makeQueue()
+        let sync = makeSync(feed, queue, listenbrainz: StubTransport(readFailure))
+        _ = try await sync.run(listenbrainzUser: "me", checkListenBrainz: true, now: now)
+        feed.tracks = ["Sunflower", "Old"]
+        _ = try await sync.run(listenbrainzUser: "me", checkListenBrainz: true, now: now + 600)
+        XCTAssertNotNil(sync.listenbrainzFailingSince)
+
+        _ = try await sync.run(listenbrainzUser: "me", checkListenBrainz: false, now: now + 700)
+        XCTAssertNil(sync.listenbrainzFailingSince)
+    }
+
     // Sunflower is playing on the iPhone: Recently Played lists it before
     // the iPhone has sent it to ListenBrainz. The next check finds it there.
     func testNewestNewPlayDeferredWhileItMayBePlaying() async throws {

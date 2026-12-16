@@ -30,6 +30,11 @@ struct SettingsView: View {
                         set: { model.ignoreOtherDevices = $0 }
                     ))
                     .disabled(!listenbrainzConnected)
+                    if model.listenbrainzUnreachable && model.ignoreOtherDevices && listenbrainzConnected {
+                        Text(RecentPlaysSync.listenbrainzUnreachableNote)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
                 } header: {
                     Text("Capture")
                 } footer: {
