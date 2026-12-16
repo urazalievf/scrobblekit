@@ -75,7 +75,11 @@ final class HistoryPerformanceTests: XCTestCase {
         let built = try await report.value
 
         XCTAssertEqual(built.plays, 20_000)
-        XCTAssertLessThan(longestGap, .milliseconds(400), "the main actor was blocked while the report was built")
+        // 750 ms leaves room for GitHub's shared macOS runners, which stall
+        // longer than a Mac does. Counting on the main actor blocks it for
+        // about 1.4 seconds here, longer on those runners, so that's still
+        // caught.
+        XCTAssertLessThan(longestGap, .milliseconds(750), "the main actor was blocked while the report was built")
     }
 
     func testNoLimitReturnsNoPlays() async throws {
