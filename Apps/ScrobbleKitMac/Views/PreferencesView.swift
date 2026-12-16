@@ -118,7 +118,7 @@ private struct OtherDevicesSection: View {
             ))
             Text(controller.listenbrainzUser != nil
                  ? "Checks every 3 minutes for plays from your iPhone, iPad and CarPlay."
-                 : "Without ListenBrainz, plays ScrobbleKit on iPhone sent may count twice.")
+                 : "Without ListenBrainz, plays your iPhone already sent may count twice.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
             if let error = controller.otherDevicesError {
