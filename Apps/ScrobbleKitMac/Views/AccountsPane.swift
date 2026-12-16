@@ -72,10 +72,10 @@ private struct ListenBrainzAccountPane: View {
     }
 
     private var header: some View {
+        // No line under the name: step 1 says what connecting needs.
         AccountHeader(
             kind: .listenbrainz,
             title: controller.listenbrainzUser ?? "ListenBrainz",
-            subtitle: controller.listenbrainzUser == nil ? ServiceKind.listenbrainz.tagline : nil,
             status: controller.listenbrainzStatus
         )
         .padding(.bottom, 6)

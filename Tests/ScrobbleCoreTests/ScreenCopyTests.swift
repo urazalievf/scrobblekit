@@ -52,6 +52,9 @@ final class ScreenCopyTests: XCTestCase {
         for kind in ServiceKind.allCases {
             assertShort(kind.tagline, "\(kind.name) tagline")
         }
+        // What connecting needs, not a slogan.
+        XCTAssertEqual(ServiceKind.listenbrainz.tagline, "Free, with a MusicBrainz account.")
+        XCTAssertEqual(ServiceKind.lastfm.tagline, "Needs a Last.fm account and an API key.")
 
         for code in [10, 13, 26, 33, 99] {
             assertShort(RejectedKeyCopy.title(code), "RejectedKeyCopy.title(\(code))")

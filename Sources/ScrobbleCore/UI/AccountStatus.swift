@@ -21,11 +21,12 @@ public enum ServiceKind: String, CaseIterable, Identifiable, Hashable, Sendable 
         }
     }
 
-    /// One line for a settings row or onboarding.
+    /// What connecting needs, in one line, for choosing a service during
+    /// onboarding.
     public var tagline: String {
         switch self {
-        case .listenbrainz: "Free and open, run by the nonprofit MetaBrainz."
-        case .lastfm: "The original scrobbling service."
+        case .listenbrainz: "Free, with a MusicBrainz account."
+        case .lastfm: "Needs a Last.fm account and an API key."
         }
     }
 

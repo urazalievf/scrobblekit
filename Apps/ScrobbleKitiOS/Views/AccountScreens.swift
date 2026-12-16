@@ -35,10 +35,10 @@ struct ListenBrainzAccountScreen: View {
     var body: some View {
         Form {
             Section {
+                // No line under the name: step 1 says what connecting needs.
                 AccountHeader(
                     kind: .listenbrainz,
                     title: model.listenbrainzUser ?? "ListenBrainz",
-                    subtitle: model.listenbrainzUser == nil ? ServiceKind.listenbrainz.tagline : nil,
                     status: model.listenbrainzStatus
                 )
             }
