@@ -28,6 +28,18 @@ final class ChartsLayoutTests: XCTestCase {
         }
     }
 
+    // A chart that can't load names the source that failed: the plays on
+    // this device (SwiftData) or ListenBrainz.
+    func testChartFailureNamesTheSource() {
+        struct StoreError: Error {}
+        XCTAssertEqual(ChartFailure.text(for: StoreError(), fromListenBrainz: false),
+                       "Couldn't read your plays on this device.")
+        XCTAssertEqual(ChartFailure.text(for: URLError(.notConnectedToInternet), fromListenBrainz: true),
+                       ConnectionMessage.text(for: URLError(.notConnectedToInternet), service: "ListenBrainz"))
+        XCTAssertEqual(ChartFailure.text(for: ListenBrainzError.httpStatus(503), fromListenBrainz: true),
+                       "ListenBrainz isn't answering. Try again later.")
+    }
+
     func testEveryPeriodHasATemplate() {
         XCTAssertEqual(Set(templates().keys), Set(ReportRange.allCases))
     }

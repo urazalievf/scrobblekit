@@ -30,6 +30,7 @@ public struct ChartsView: View {
 
     private let load: Load
     private let sourceLabel: String
+    private let fromListenBrainz: Bool
     private let refreshID: Int
 
     @AppStorage("chartsRange") private var range: ReportRange = .week
@@ -55,9 +56,12 @@ public struct ChartsView: View {
 
     /// `sourceLabel` says where counted plays come from; a new `refreshID`
     /// (for example after a sync) loads the period again.
-    public init(sourceLabel: String, refreshID: Int = 0, load: @escaping Load) {
+    /// `fromListenBrainz` says whether `load` asks ListenBrainz (rather than
+    /// the plays stored on this device), so a failure names the right source.
+    public init(sourceLabel: String, fromListenBrainz: Bool, refreshID: Int = 0, load: @escaping Load) {
         self.load = load
         self.sourceLabel = sourceLabel
+        self.fromListenBrainz = fromListenBrainz
         self.refreshID = refreshID
     }
 
@@ -292,7 +296,7 @@ public struct ChartsView: View {
         } catch is CancellationError {
         } catch {
             if (error as? URLError)?.code == .cancelled { return }
-            failures[slot] = ConnectionMessage.text(for: error, service: "ListenBrainz")
+            failures[slot] = ChartFailure.text(for: error, fromListenBrainz: fromListenBrainz)
         }
     }
 }
@@ -302,6 +306,15 @@ private extension View {
     /// chosen one loads.
     func dimmed(_ waiting: Bool) -> some View {
         opacity(waiting ? 0.35 : 1).accessibilityHidden(waiting)
+    }
+}
+
+/// What a chart says when its period can't load: the source that failed.
+enum ChartFailure {
+    static let local = "Couldn't read your plays on this device."
+
+    static func text(for error: Error, fromListenBrainz: Bool) -> String {
+        fromListenBrainz ? ConnectionMessage.text(for: error, service: "ListenBrainz") : local
     }
 }
 
