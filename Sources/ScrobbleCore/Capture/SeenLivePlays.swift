@@ -9,13 +9,22 @@ import SwiftData
 /// iPhone app left the screen) comes off the list, so a check catches it if
 /// it played on. If the app then picks the same play up again and it counts,
 /// a check may have stored it meanwhile: see `wasStoredWhileAway`.
+///
+/// iOS can kill the iPhone app while it's away, and a background check can
+/// run in a launch of its own: the app keeps this beside the tracker's play
+/// (`PlaybackStateStore.save(_:)`), so both see what was seen before.
 public struct SeenLivePlays: Sendable {
     /// How long a play is kept, from when it started.
     public static let period: TimeInterval = 6 * 60 * 60
 
     public private(set) var plays: [Scrobble] = []
     /// Plays the app stopped following before they counted, and when.
-    private var abandoned: [(play: Scrobble, at: Date)] = []
+    private var abandoned: [Left] = []
+
+    private struct Left: Sendable {
+        var play: Scrobble
+        var at: Date
+    }
 
     public init() {}
 
@@ -25,7 +34,7 @@ public struct SeenLivePlays: Sendable {
             plays.append(play)
         case .abandoned(let play):
             plays.removeAll { Self.isSamePlay($0, play) }
-            abandoned.append((play, now))
+            abandoned.append(Left(play: play, at: now))
         case .scrobble, .finished:
             break
         }
@@ -64,5 +73,52 @@ public struct SeenLivePlays: Sendable {
 
     private static func isSamePlay(_ a: Scrobble, _ b: Scrobble) -> Bool {
         a.artist == b.artist && a.track == b.track && a.listenedAt == b.listenedAt
+    }
+}
+
+/// Saved as JSON in defaults. A play keeps what the tracker's events carry.
+extension SeenLivePlays: Codable {
+    private enum CodingKeys: String, CodingKey {
+        case plays, abandoned
+    }
+
+    private struct SavedPlay: Codable {
+        var artist: String
+        var track: String
+        var album: String?
+        var albumArtist: String?
+        var durationSec: Int?
+        var listenedAt: Date
+
+        init(_ play: Scrobble) {
+            artist = play.artist
+            track = play.track
+            album = play.album
+            albumArtist = play.albumArtist
+            durationSec = play.durationSec
+            listenedAt = play.listenedAt
+        }
+
+        var play: Scrobble {
+            Scrobble(artist: artist, track: track, album: album, albumArtist: albumArtist,
+                     durationSec: durationSec, listenedAt: listenedAt)
+        }
+    }
+
+    private struct SavedLeft: Codable {
+        var play: SavedPlay
+        var at: Date
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        plays = try container.decode([SavedPlay].self, forKey: .plays).map(\.play)
+        abandoned = try container.decode([SavedLeft].self, forKey: .abandoned).map { Left(play: $0.play.play, at: $0.at) }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(plays.map(SavedPlay.init), forKey: .plays)
+        try container.encode(abandoned.map { SavedLeft(play: SavedPlay($0.play), at: $0.at) }, forKey: .abandoned)
     }
 }

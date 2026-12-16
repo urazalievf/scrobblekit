@@ -283,7 +283,8 @@ final class MenuBarController {
 
     /// One Recently Played check. Plays this Mac caught itself, and plays
     /// already in the user's ListenBrainz history, are skipped. Returns
-    /// false when the check failed; `otherDevicesError` says why.
+    /// false when the check failed, and then `otherDevicesError` says why;
+    /// an empty Recently Played list shows no line and isn't a failure.
     @discardableResult
     func checkOtherDevices() async -> Bool {
         guard catchOtherDevices, !isPreview else { return true }
@@ -319,9 +320,10 @@ final class MenuBarController {
         } catch {
             // Turning the check off cancels it; that's not a failure.
             guard catchOtherDevices, !Task.isCancelled, !(error is CancellationError) else { return true }
-            otherDevicesError = "Couldn't reach Apple Music. Trying again in 3 minutes."
             Log.capture.error("Other-devices check failed: \(error.localizedDescription, privacy: .public)")
-            return false
+            otherDevicesError = OtherDevicesErrorLine.text(for: error, retry: .mac)
+            // No line, no failure: the Sync shortcut would point at nothing.
+            return otherDevicesError == nil
         }
     }
 

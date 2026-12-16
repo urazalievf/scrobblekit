@@ -153,7 +153,7 @@ private struct ChartsPane: View {
     @Environment(MenuBarController.self) private var controller
 
     var body: some View {
-        ChartsView(sourceLabel: controller.historySourceLabel, refreshID: controller.chartsRefreshID) { range in
+        ChartsView(sourceLabel: controller.historySourceLabel, fromListenBrainz: controller.listenbrainzUser != nil, refreshID: controller.chartsRefreshID) { range in
             try await controller.history.report(range)
         }
     }

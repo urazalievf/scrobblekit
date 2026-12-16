@@ -39,6 +39,10 @@ final class AppModel {
     /// plays other devices sent. Plays still count: they wait for it for a
     /// while, then are stored without it (`RecentPlaysSync`).
     private(set) var listenbrainzUnreachable = false
+    /// Why the last Recently Played check failed, if it did
+    /// (`OtherDevicesErrorLine`). The check is how plays are caught while the
+    /// app is away, so this shows whatever "Ignore other devices" is set to.
+    private(set) var recentlyPlayedError: String?
 
     /// On by default. See SettingsView for what it does on iPhone.
     var ignoreOtherDevices: Bool {
@@ -51,8 +55,11 @@ final class AppModel {
     @ObservationIgnored private let poller = RecentPlaysPoller(pages: 4)
     @ObservationIgnored private let recentSync: RecentPlaysSync
     /// Plays the foreground monitor saw start in the last few hours, so a
-    /// Recently Played check doesn't store them a second time.
-    @ObservationIgnored private var seenLive = SeenLivePlays()
+    /// Recently Played check doesn't store them a second time. Saved after
+    /// every change and read back at launch: iOS may kill the app while it's
+    /// away, and a background check may run in a launch of its own.
+    @ObservationIgnored private var seenLive: SeenLivePlays
+    @ObservationIgnored private let seenLiveStore = PlaybackStateStore()
     /// The sync under way. Every caller joins it rather than starting another.
     @ObservationIgnored private var syncTask: Task<FlushReport, Never>?
     /// The user asked for this sync (Sync, pull to refresh, the Sync
@@ -94,6 +101,7 @@ final class AppModel {
         UserDefaults.standard.register(defaults: [Keys.ignoreOtherDevices: true])
         ignoreOtherDevices = UserDefaults.standard.bool(forKey: Keys.ignoreOtherDevices)
         lastSync = UserDefaults.standard.object(forKey: Keys.lastSync) as? Date
+        seenLive = seenLiveStore.seenLivePlays()
 
         // Filled into Info.plist at build time from .env by scripts/inject-lastfm-keys.sh.
         lastfm = LastFMAccount(builtIn: LastFMAPIKeys.builtIn(info: Bundle.main.infoDictionary))
@@ -218,6 +226,7 @@ final class AppModel {
 
     private func handle(_ event: PlaybackTracker.Event) {
         seenLive.note(event)
+        seenLiveStore.save(seenLive)
         switch event {
         case .nowPlaying(let scrobble):
             Task {
@@ -350,7 +359,12 @@ final class AppModel {
     }
 
     private func pollRecentlyPlayed(resolvingMBIDs: Bool) async {
-        guard musicAuthorized else { return }
+        // No check without access, so no failure to show: the access row
+        // says what to do.
+        guard musicAuthorized else {
+            recentlyPlayedError = nil
+            return
+        }
         do {
             // Plays another device already scrobbled show up in the user's
             // ListenBrainz history; with "Ignore other devices" on, skip those.
@@ -362,7 +376,13 @@ final class AppModel {
                 skipping: seenLive.plays + queue.recentlyDeleted(), playingHere: monitor.playInProgress,
                 resolvingMBIDs: resolvingMBIDs
             )
+            recentlyPlayedError = nil
         } catch {
+            // A run iOS stopped when its time ran out is cancelled, not a
+            // failure, though its request may end in `URLError.cancelled`.
+            if !Task.isCancelled && !(error is CancellationError) {
+                recentlyPlayedError = OtherDevicesErrorLine.text(for: error, retry: .iPhone)
+            }
             Log.capture.error("Recently Played poll failed: \(error.localizedDescription, privacy: .public)")
         }
         listenbrainzUnreachable = recentSync.listenbrainzFailingSince != nil

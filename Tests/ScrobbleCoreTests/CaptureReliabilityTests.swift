@@ -204,6 +204,80 @@ final class CaptureReliabilityTests: XCTestCase {
         XCTAssertTrue(seen.wasStoredWhileAway(play, context: container.mainContext, now: now + 200))
     }
 
+    // The app left 30 seconds into the song, the song was paused, and iOS
+    // killed the app. A background check, a launch of its own, stored the
+    // song. Then the app was opened and the song played on from there.
+    func testPlayStoredAfterTheAppWasKilledIsNotDoubled() async throws {
+        let feed = Feed(["Old"])
+        let queue = makeQueue()
+        let sync = makeSync(feed, queue)
+        _ = try await sync.run(listenbrainzUser: nil, checkListenBrainz: false, now: now)
+        let store = PlaybackStateStore(defaults: defaults)
+
+        // The app follows the song, then leaves; iOS kills it.
+        var seen = SeenLivePlays()
+        var tracker = PlaybackTracker()
+        let started = tracker.handle(track: words, state: .playing, position: 0, at: now + 100)
+        try await storeLive(started, seen: &seen, in: queue, at: now + 100)
+        let left = now + 130
+        var leaving = tracker.tick(position: 30, at: left)
+        leaving += tracker.endCurrent(at: left)
+        try await storeLive(leaving, seen: &seen, in: queue, at: left)
+        store.save(seen)
+        store.save(tracker, at: left)
+
+        // A background launch checks Recently Played.
+        let checked = now + 900
+        let background = store.seenLivePlays(at: checked)
+        feed.tracks = ["Words", "Old"]
+        _ = try await sync.run(listenbrainzUser: nil, checkListenBrainz: false, skipping: background.plays, now: checked)
+        _ = try await sync.run(listenbrainzUser: nil, checkListenBrainz: false, skipping: background.plays,
+                               now: checked + 600)
+        XCTAssertEqual(stored(queue).map(\.track), ["Words"])
+
+        // The app opens on the song, paused where it was, and it plays on.
+        let opened = now + 2000
+        var reopened = store.seenLivePlays(at: opened)
+        var resumed = PlaybackTracker()
+        store.restore(into: &resumed, at: opened)
+        var back = resumed.handle(track: words, state: .paused, position: 30, at: opened)
+        back += resumed.handle(track: words, state: .playing, position: 30, at: opened + 5)
+        try await storeLive(back, seen: &reopened, in: queue, at: opened + 5)
+        let counted = resumed.tick(position: 100, at: opened + 75)
+        XCTAssertEqual(scrobbles(counted).map(\.listenedAt), [now + 100], "the play picked up again")
+        let play = try XCTUnwrap(scrobbles(counted).first)
+        XCTAssertTrue(reopened.wasStoredWhileAway(play, context: container.mainContext, now: opened + 75))
+        try await storeLive(counted, seen: &reopened, in: queue, at: opened + 75)
+        XCTAssertEqual(stored(queue).count, 1, "one play, one record")
+    }
+
+    // What the app saw live is kept across a relaunch, and dropped 6 hours
+    // after a play started, as when the app stays open.
+    func testSeenLivePlaysKeptAcrossARelaunchForSixHours() async throws {
+        let queue = makeQueue()
+        let store = PlaybackStateStore(defaults: defaults)
+        var seen = SeenLivePlays()
+        let skipped = Scrobble(artist: "Low", track: "Words", album: "Songs", albumArtist: "Low",
+                               durationSec: 200, listenedAt: now)
+        seen.note(.nowPlaying(skipped), now: now)
+        let lullaby = Scrobble(artist: "Low", track: "Lullaby", durationSec: 300, listenedAt: now + 300)
+        seen.note(.nowPlaying(lullaby), now: now + 300)
+        seen.note(.abandoned(lullaby), now: now + 330)
+        store.save(seen)
+        try await queue.enqueue(Scrobble(artist: "Low", track: "Lullaby", durationSec: 300, listenedAt: now + 400),
+                                source: .inferred, now: now + 700, resolvingMBID: false)
+
+        let soon = now + 800
+        let relaunched = store.seenLivePlays(at: soon)
+        XCTAssertEqual(relaunched.plays, [skipped])
+        XCTAssertTrue(relaunched.wasStoredWhileAway(lullaby, context: container.mainContext, now: soon))
+
+        let late = now + 300 + SeenLivePlays.period + 1
+        let muchLater = store.seenLivePlays(at: late)
+        XCTAssertTrue(muchLater.plays.isEmpty)
+        XCTAssertFalse(muchLater.wasStoredWhileAway(lullaby, context: container.mainContext, now: late))
+    }
+
     // The HomePod played the song 10 minutes earlier, and a check stored that
     // before the app left: the resumed live play is a play of its own.
     func testPlayStoredBeforeTheAppLeftDoesNotHideTheResumedPlay() async throws {
@@ -560,9 +634,10 @@ final class CaptureReliabilityTests: XCTestCase {
         XCTAssertEqual(many, .init(found: 23, stored: 23, listenbrainzFailed: true))
     }
 
-    // A read that works ends the outage: the next failure starts a new
-    // 5 hours.
-    func testListenBrainzReadThatWorksClearsTheOutage() async throws {
+    // A read that works ends the outage (it clears the saved failing-since
+    // time): the next failure starts a new 5 hours, so it's held at once
+    // however long ago the first one was.
+    func testOutageStartResetsAfterASuccessfulRead() async throws {
         let feed = Feed(["Old"])
         let queue = makeQueue()
         let sync = makeSync(feed, queue, listenbrainz: StubTransport(readFailure, noListens, readFailure))
@@ -711,5 +786,27 @@ final class CaptureReliabilityTests: XCTestCase {
         let sixHours: TimeInterval = 6 * 3600
         seen.note(.nowPlaying(Scrobble(artist: "Low", track: "Lullaby", listenedAt: now + sixHours)), now: now + sixHours + 1)
         XCTAssertEqual(seen.plays.map(\.track), ["Lullaby"])
+    }
+
+    // MARK: The line under "other devices" when a check fails
+
+    func testOtherDevicesErrorLines() {
+        let saveError = RecentPlaysSync.SaveError(underlying: URLError(.cannotWriteToFile))
+        XCTAssertEqual(OtherDevicesErrorLine.text(for: saveError, retry: .mac),
+                       "Couldn't save plays from other devices. Trying again in 3 minutes.")
+        XCTAssertNil(OtherDevicesErrorLine.text(for: RecentPlaysPoller.CheckError.emptyList, retry: .mac),
+                     "an empty Recently Played is no error")
+        XCTAssertNil(OtherDevicesErrorLine.text(for: CancellationError(), retry: .mac))
+        XCTAssertEqual(OtherDevicesErrorLine.text(for: URLError(.notConnectedToInternet), retry: .mac),
+                       "Couldn't reach Apple Music. Trying again in 3 minutes.")
+        XCTAssertEqual(OtherDevicesErrorLine.text(for: URLError(.timedOut), retry: .iPhone),
+                       "Couldn't reach Apple Music. Trying again later.")
+        // On iPhone the check is the app's own capture while it's away, for
+        // everyone: the plays it couldn't save are mostly this iPhone's.
+        XCTAssertEqual(OtherDevicesErrorLine.text(for: saveError, retry: .iPhone),
+                       "Couldn't save some plays. Trying again later.")
+        // A background run iOS stopped can end its request this way.
+        XCTAssertNil(OtherDevicesErrorLine.text(for: URLError(.cancelled), retry: .iPhone))
+        XCTAssertNil(OtherDevicesErrorLine.text(for: URLError(.cancelled), retry: .mac))
     }
 }

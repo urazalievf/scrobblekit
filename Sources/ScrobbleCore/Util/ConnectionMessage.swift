@@ -23,6 +23,16 @@ public enum ConnectionMessage {
         }
     }
 
+    /// A service's own message, when it reads as one short plain line: up to
+    /// 90 characters and no digits. Nil otherwise, so a code, a timestamp or
+    /// a long explanation never reaches a person.
+    static func plainServerMessage(_ message: String) -> String? {
+        let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.count <= 90,
+              trimmed.range(of: #"\d"#, options: .regularExpression) == nil else { return nil }
+        return trimmed
+    }
+
     /// The line for a send the queue makes by itself (a play's row, a
     /// service's status). After an error that isn't the play's fault
     /// (`RetryPolicy.isTransient`) the queue sends again on its own, so the
@@ -55,12 +65,13 @@ public enum ConnectionMessage {
     private static func sendLastFM(_ error: LastFMError) -> String {
         switch error {
         case .serviceOffline: "Last.fm isn't answering. ScrobbleKit will try again."
-        case .temporaryError, .api(code: 8, _): "Last.fm had a temporary problem. ScrobbleKit will try again."
+        case .temporaryError, .api(code: 8, _), .unexpectedResponse:
+            "Last.fm had a temporary problem. ScrobbleKit will try again."
         case .rateLimitExceeded, .httpStatus(429): "Last.fm is busy. ScrobbleKit will try again."
         case .httpStatus(let status) where (500..<600).contains(status):
             "Last.fm isn't answering. ScrobbleKit will try again."
         case .invalidSession, .invalidAPIKey, .invalidSignature, .apiKeySuspended, .proRequired, .api, .httpStatus,
-             .unexpectedResponse, .invalidBatchSize:
+             .invalidBatchSize:
             lastfm(error)
         }
     }
@@ -70,7 +81,8 @@ public enum ConnectionMessage {
         case .rateLimited: "ListenBrainz is busy. ScrobbleKit will try again."
         case .httpStatus(let status) where (500..<600).contains(status):
             "ListenBrainz isn't answering. ScrobbleKit will try again."
-        case .invalidToken, .badRequest, .httpStatus, .unexpectedResponse, .invalidListenCount:
+        case .unexpectedResponse: "ListenBrainz had a temporary problem. ScrobbleKit will try again."
+        case .invalidToken, .badRequest, .httpStatus, .invalidListenCount:
             listenbrainz(error)
         }
     }
