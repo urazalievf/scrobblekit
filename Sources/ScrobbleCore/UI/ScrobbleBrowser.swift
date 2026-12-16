@@ -229,7 +229,12 @@ struct WeekStrip: View {
             }
             .buttonStyle(.borderless)
 
-            HStack(spacing: 0) {
+            // Seven equal columns, tops in line. A compact control: its
+            // text stops growing at xxxLarge, where seven days still fit
+            // across a small iPhone with whole numbers. Each day's date and
+            // count are in its VoiceOver label, and the chosen day's are in
+            // the list's header at full size.
+            HStack(alignment: .top, spacing: 0) {
                 ForEach(days, id: \.self) { date in
                     DayCell(date: date, plays: counts[date] ?? 0, most: most,
                             isSelected: date == shown, isToday: date == today, isFuture: date > today) {
@@ -238,6 +243,7 @@ struct WeekStrip: View {
                     .frame(maxWidth: .infinity)
                 }
             }
+            .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
         }
         .padding(.vertical, 6)
         #if os(iOS)
@@ -318,6 +324,7 @@ private struct DayCell: View {
                 Text(date.formatted(.dateTime.weekday(.narrow)))
                     .font(.caption2.weight(.semibold))
                     .foregroundStyle(.secondary)
+                    .lineLimit(1)
                 Text(date.formatted(.dateTime.day()))
                     .font(.callout.weight(isSelected || isToday ? .bold : .medium).monospacedDigit())
                     .foregroundStyle(isSelected ? Color.white : isToday ? Color.accentColor : Color.primary)
@@ -333,9 +340,12 @@ private struct DayCell: View {
                 Capsule()
                     .fill(plays > 0 ? Color.accentColor.opacity(0.75) : Color.secondary.opacity(0.2))
                     .frame(width: 4 + 18 * CGFloat(plays) / CGFloat(most), height: 4)
+                // One line: a count never splits a digit per line.
                 Text(plays > 0 ? plays.formatted() : " ")
                     .font(.caption2.monospacedDigit())
                     .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.5)
             }
             .contentShape(Rectangle())
         }
