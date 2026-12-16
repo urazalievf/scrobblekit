@@ -1072,6 +1072,60 @@ final class QueueReliabilityTests: XCTestCase {
         XCTAssertNil(first.playedSec)
         XCTAssertEqual(second.playedSec, 44)
     }
+
+    // MARK: A given-up play asks the user, a waiting one doesn't
+
+    // After the 10th try a play is given up and waits for the Retry button.
+    // Its row must not promise that ScrobbleKit will try again.
+    func testGivenUpPlayAsksForARetryWhileAWaitingOneSaysItWillTryAgain() async throws {
+        let lastfmError8 = StubTransport.Response.json(#"{"error":8,"message":"Operation failed"}"#)
+        let cases: [(service: ServiceKind, failure: StubTransport.Response, error: Error, name: String)] = [
+            (.lastfm, Self.serverError, LastFMError.httpStatus(500), "Last.fm server error"),
+            (.lastfm, lastfmError8, LastFMError.api(code: 8, message: "Operation failed"), "Last.fm error 8"),
+            (.listenbrainz, Self.serverError, ListenBrainzError.httpStatus(500), "ListenBrainz server error"),
+        ]
+        for (service, failure, error, name) in cases {
+            container = try ModelContainerFactory.inMemory()
+            let isLastFM = service == .lastfm
+            let bad = ClosureTransport { request in
+                if request.lastfmMethod == "auth.getToken" { return Self.token }
+                let tracks = isLastFM ? request.scrobbledTracks : request.listenedTracks
+                if tracks.contains("Track 1") { return failure }
+                return isLastFM ? Self.lastfmAnswer(tracks.count) : Self.lbOK
+            }
+            let fine = ClosureTransport { request in
+                isLastFM ? Self.lbOK : Self.lastfmAnswer(request.scrobbledTracks.count)
+            }
+            let queue = isLastFM ? queue(lastfm: bad, listenbrainz: fine) : queue(lastfm: fine, listenbrainz: bad)
+            let record = try store(1)[0]
+            // The other service has it already.
+            if isLastFM { record.listenbrainzSent = true } else { record.lastfmSent = true }
+            try container.mainContext.save()
+            let serviceName = isLastFM ? "Last.fm" : "ListenBrainz"
+            let waiting = ConnectionMessage.sendText(for: error, service: serviceName)
+            let givenUp = ConnectionMessage.text(for: error, service: serviceName)
+            XCTAssertNotEqual(waiting, givenUp, name)
+            XCTAssertTrue(givenUp.hasSuffix("Try again later."), "\(name): \(givenUp)")
+
+            // Other plays go out at each flush, so the server's failure is
+            // this play's and every flush counts a try.
+            var clock = now
+            var fresh = 0
+            while !record.permanentlyFailed, fresh < 20 {
+                let other = listen("Fresh \(fresh)", at: clock)
+                if isLastFM { other.listenbrainzSent = true } else { other.lastfmSent = true }
+                fresh += 1
+                _ = await queue.flush(now: clock)
+                if !record.permanentlyFailed {
+                    XCTAssertEqual(record.lastError, waiting, "\(name): still waiting, try \(record.attempts)")
+                }
+                clock = (record.nextAttemptAt ?? clock) + 1
+            }
+            XCTAssertTrue(record.permanentlyFailed, name)
+            XCTAssertEqual(record.attempts, RetryPolicy.maxAttempts, name)
+            XCTAssertEqual(record.lastError, givenUp, "\(name): given up")
+        }
+    }
 }
 
 // MARK: - Helpers

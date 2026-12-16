@@ -45,9 +45,11 @@ public enum RetryPolicy {
     /// Stores the error and sets the next attempt time. A failure counts as
     /// an attempt unless it's `transient`. `minimumDelay` (a server's
     /// Retry-After, Last.fm's daily limit) lengthens the wait but never
-    /// shortens it, and is kept in `retryAfter`.
+    /// shortens it, and is kept in `retryAfter`. A failure that gives the
+    /// record up leaves `givenUpError` as its error when there is one: the
+    /// queue won't send it again, so the line asks the user to.
     public static func recordFailure(
-        on record: ScrobbleRecord, error: String, transient: Bool = false, now: Date = Date(),
+        on record: ScrobbleRecord, error: String, givenUpError: String? = nil, transient: Bool = false, now: Date = Date(),
         minimumDelay: TimeInterval? = nil
     ) {
         record.lastError = error
@@ -61,6 +63,7 @@ public enum RetryPolicy {
         record.attempts += 1
         if record.attempts >= maxAttempts {
             record.permanentlyFailed = true
+            record.lastError = givenUpError ?? error
             record.nextAttemptAt = nil
         } else {
             let wait = max(delay(afterAttempt: record.attempts), minimumDelay ?? 0)

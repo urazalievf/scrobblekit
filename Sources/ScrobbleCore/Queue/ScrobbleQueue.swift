@@ -384,8 +384,8 @@ public final class ScrobbleQueue {
         for record in unsent where isStored(record) {
             let id = ObjectIdentifier(record)
             if let failure = failures[id] {
-                RetryPolicy.recordFailure(on: record, error: failure.message, transient: failure.transient, now: now,
-                                          minimumDelay: failure.minimumDelay)
+                RetryPolicy.recordFailure(on: record, error: failure.message, givenUpError: failure.givenUpMessage,
+                                          transient: failure.transient, now: now, minimumDelay: failure.minimumDelay)
             }
             if failures[id] != nil || refused.contains(id) { report.failed += 1 }
         }
@@ -475,7 +475,7 @@ public final class ScrobbleQueue {
                     if plays.count > 1 {
                         plan.split(plays)
                     } else {
-                        fail(plays, Failure(message: Self.describe(error, service: "Last.fm")))
+                        fail(plays, Failure(Self.describe(error, service: "Last.fm")))
                         // Last.fm answered and took the login: the problem
                         // is this play, which shows on it.
                         status.lastfm = .ok
@@ -491,9 +491,9 @@ public final class ScrobbleQueue {
                     }
                 }
                 if Self.isRetryOfBadPlays(waitingPlays, error) {
-                    fail(waitingPlays, Failure(message: Self.describe(error, service: "Last.fm"), transient: true))
+                    fail(waitingPlays, Failure(Self.describe(error, service: "Last.fm"), transient: true))
                 } else if case .failing(let message)? = handleLastFM(error, from: lastfm) {
-                    fail(waitingPlays, Failure(message: message, transient: RetryPolicy.isTransient(error)))
+                    fail(waitingPlays, Failure(Self.describe(error, service: "Last.fm", status: message), transient: RetryPolicy.isTransient(error)))
                 }
                 break sending
             }
@@ -557,7 +557,7 @@ public final class ScrobbleQueue {
                     plan.split(plays)
                 } else if isStored(plays[0]) {
                     Log.queue.error("ListenBrainz refused a listen: \(message, privacy: .public)")
-                    refuse(plays[0], Self.describe(ListenBrainzError.badRequest(message: message), service: "ListenBrainz"))
+                    refuse(plays[0], Self.describe(ListenBrainzError.badRequest(message: message), service: "ListenBrainz").waiting)
                     // ListenBrainz answered and took the token: the problem
                     // is this listen, which shows on the play.
                     status.listenbrainz = .ok
@@ -579,10 +579,11 @@ public final class ScrobbleQueue {
                     }
                 }
                 if Self.isRetryOfBadPlays(waitingPlays, error) {
-                    fail(waitingPlays, Failure(message: Self.describe(error, service: "ListenBrainz"), transient: true))
+                    fail(waitingPlays, Failure(Self.describe(error, service: "ListenBrainz"), transient: true))
                 } else if case .failing(let message) = handleListenBrainz(error) {
                     let delay: TimeInterval? = if case ListenBrainzError.rateLimited(let after) = error { after } else { nil }
-                    fail(waitingPlays, Failure(message: message, transient: RetryPolicy.isTransient(error), minimumDelay: delay))
+                    fail(waitingPlays, Failure(Self.describe(error, service: "ListenBrainz", status: message),
+                                               transient: RetryPolicy.isTransient(error), minimumDelay: delay))
                 }
                 break sending
             }
@@ -631,14 +632,14 @@ public final class ScrobbleQueue {
         private let size: Int
         /// A first half that got a server error, until its other half
         /// answers.
-        private var held: (plays: [ScrobbleRecord], message: String)?
+        private var held: (plays: [ScrobbleRecord], message: SendText)?
         /// The service took a play in this flush.
         private var tookAPlay = false
         /// Plays a server error was pinned on.
-        private var pinned: [(play: ScrobbleRecord, message: String)] = []
+        private var pinned: [(play: ScrobbleRecord, message: SendText)] = []
         /// Halves holding a play a server error is about, searched in a
         /// later flush.
-        private var setAside: [(plays: [ScrobbleRecord], message: String)] = []
+        private var setAside: [(plays: [ScrobbleRecord], message: SendText)] = []
 
         init(due: [ScrobbleRecord], waiting: [ScrobbleRecord], size: Int) {
             batches = due.chunked(into: size).map { Batch(plays: $0) }
@@ -676,7 +677,7 @@ public final class ScrobbleQueue {
             search(held.plays, held.message)
         }
 
-        mutating func serverError(on batch: Batch, message: String) -> ServerErrorStep {
+        mutating func serverError(on batch: Batch, message: SendText) -> ServerErrorStep {
             switch batch.role {
             case .firstHalf:
                 held = ((held?.plays ?? []) + batch.plays, message)
@@ -707,10 +708,10 @@ public final class ScrobbleQueue {
         /// service was down.
         mutating func finish(_ fail: ([ScrobbleRecord], Failure) -> Void) {
             for pin in pinned {
-                fail([pin.play], Failure(message: pin.message, transient: !tookAPlay))
+                fail([pin.play], Failure(pin.message, transient: !tookAPlay))
             }
             for half in setAside + (held.map { [$0] } ?? []) {
-                fail(half.plays, Failure(message: half.message, transient: true))
+                fail(half.plays, Failure(half.message, transient: true))
             }
             pinned = []
             setAside = []
@@ -723,7 +724,7 @@ public final class ScrobbleQueue {
         /// each flush pins at least one play and the search costs a few
         /// requests, not one a play.
         private mutating func bothHalvesFailed(
-            _ first: (plays: [ScrobbleRecord], message: String), _ second: (plays: [ScrobbleRecord], message: String)
+            _ first: (plays: [ScrobbleRecord], message: SendText), _ second: (plays: [ScrobbleRecord], message: SendText)
         ) {
             var searching = false
             for half in [first, second] {
@@ -740,7 +741,7 @@ public final class ScrobbleQueue {
 
         /// Splits `plays` to find the one a server error is about, or pins
         /// it once it's alone.
-        private mutating func search(_ plays: [ScrobbleRecord], _ message: String) {
+        private mutating func search(_ plays: [ScrobbleRecord], _ message: SendText) {
             if plays.count > 1 {
                 split(plays, findingServerError: true)
             } else if let play = plays.first {
@@ -766,19 +767,42 @@ public final class ScrobbleQueue {
         record.lastError = record.listenbrainzRefusal ?? record.lastfmIgnoredReason
     }
 
+    /// What a failed send says on a play: while the queue sends it again by
+    /// itself, and once it's given up and waits for the user's Retry.
+    private struct SendText {
+        var waiting: String
+        var givenUp: String
+    }
+
     /// Why sending a play to a service failed in this flush.
     private struct Failure {
         var message: String
+        /// What the play says once this failure gives it up, when that
+        /// differs: it waits for the user then, not for the queue.
+        var givenUpMessage: String?
         /// The error wasn't the play's fault (`RetryPolicy.isTransient`).
         var transient = false
         /// A server's Retry-After.
         var minimumDelay: TimeInterval?
 
+        init(message: String, givenUpMessage: String? = nil, transient: Bool = false, minimumDelay: TimeInterval? = nil) {
+            self.message = message
+            self.givenUpMessage = givenUpMessage
+            self.transient = transient
+            self.minimumDelay = minimumDelay
+        }
+
+        init(_ text: SendText, transient: Bool = false, minimumDelay: TimeInterval? = nil) {
+            self.init(message: text.waiting, givenUpMessage: text.givenUp, transient: transient, minimumDelay: minimumDelay)
+        }
+
         /// One failure for a play both services failed: transient only if
         /// both were, showing the error that counts toward giving up.
         func combined(with other: Failure) -> Failure {
-            Failure(
-                message: transient || !other.transient ? other.message : message,
+            let showsOther = transient || !other.transient
+            return Failure(
+                message: showsOther ? other.message : message,
+                givenUpMessage: showsOther ? other.givenUpMessage : givenUpMessage,
                 transient: transient && other.transient,
                 minimumDelay: max(minimumDelay ?? 0, other.minimumDelay ?? 0)
             )
@@ -820,7 +844,7 @@ public final class ScrobbleQueue {
             state = .keyRejected(code: code)
             Log.queue.fault("Last.fm rejected the API key (error \(code)); Last.fm scrobbling is off")
         default:
-            state = .failing(Self.describe(error, service: "Last.fm"))
+            state = .failing(Self.describe(error, service: "Last.fm").waiting)
         }
         status.lastfm = state
         return state
@@ -830,7 +854,7 @@ public final class ScrobbleQueue {
     private func handleListenBrainz(_ error: Error) -> ServiceState {
         let state: ServiceState = (error as? ListenBrainzError) == .invalidToken
             ? .needsLogin
-            : .failing(Self.describe(error, service: "ListenBrainz"))
+            : .failing(Self.describe(error, service: "ListenBrainz").waiting)
         status.listenbrainz = state
         return state
     }
@@ -838,8 +862,9 @@ public final class ScrobbleQueue {
     /// What a play and the account screens say about a failed send: one
     /// plain line, without status codes or system error text. The queue
     /// sends again by itself, so it doesn't ask the user to.
-    private static func describe(_ error: Error, service: String) -> String {
-        ConnectionMessage.sendText(for: error, service: service)
+    private static func describe(_ error: Error, service: String, status: String? = nil) -> SendText {
+        SendText(waiting: status ?? ConnectionMessage.sendText(for: error, service: service),
+                 givenUp: ConnectionMessage.text(for: error, service: service))
     }
 
     // MARK: Managing records
