@@ -40,7 +40,7 @@ public struct RecentPlaysSync {
     public static let windowShareLimit = 0.75
     static let failingSinceKey = "recentPlays.listenbrainzFailingSince"
     /// What both apps show under the setting while `listenbrainzFailingSince` is set.
-    public static let listenbrainzUnreachableNote = "Can't reach ListenBrainz to check other devices. Plays still count."
+    nonisolated public static let listenbrainzUnreachableNote = "Can't reach ListenBrainz to check other devices. Plays still count."
 
     private let poller: RecentPlaysPoller
     private let queue: ScrobbleQueue
