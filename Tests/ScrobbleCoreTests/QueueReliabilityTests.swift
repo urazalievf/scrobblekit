@@ -1257,6 +1257,26 @@ final class QueueReliabilityTests: XCTestCase {
         XCTAssertEqual(bad.attempts, 1, "the play the server fails on counts a try")
     }
 
+    // Which play goes alone next was kept in memory only. On an iPhone the
+    // app is usually relaunched between hourly sends, so every send probed
+    // the same bad play and the other plays never went.
+    func testProbeMovesOnAcrossRelaunches() async throws {
+        let (lastfm, lb) = choking(on: "Track 10")
+        let records = try storeAtLongestWait(10)
+        let bad = records[9]
+        var clock = now
+        for _ in 1...4 {
+            // A new queue each time, as after a relaunch.
+            _ = await queue(lastfm: lastfm, listenbrainz: lb).flush(now: clock)
+            clock = records.compactMap(\.nextAttemptAt).max()! + 1
+        }
+        let alone = lastfm.requests.map(\.scrobbledTracks).filter { $0.count == 1 }
+        XCTAssertEqual(alone.first, ["Track 10"])
+        XCTAssertEqual(alone.dropFirst().first, ["Track 9"], "the next send probes another play")
+        XCTAssertTrue(records.dropLast().allSatisfy { $0.lastfmSent && $0.listenbrainzSent }, "the other nine are sent")
+        XCTAssertGreaterThanOrEqual(bad.attempts, 1, "the play the server fails on counts")
+    }
+
     // MARK: An answer that can't be read
 
     // A maintenance page sent as a success can't be read as the service's

@@ -90,10 +90,6 @@ public final class ScrobbleQueue {
     @ObservationIgnored private var retryWaitsAgain = false
     /// Played times that arrived before their play was stored, by dedup key.
     @ObservationIgnored private var earlyPlayedTimes: [String: Int] = [:]
-    /// Flushes in a row in which a service failed the play sent alone to
-    /// tell a bad play from an outage (`SendPlan.probe`). In memory only: a
-    /// relaunch starts again from the newest play.
-    @ObservationIgnored private var failedProbes: [ServiceKind: Int] = [:]
 
     static let lastfmBatchSize = LastFMClient.maxBatchSize
     static let listenbrainzBatchSize = 100
@@ -433,7 +429,7 @@ public final class ScrobbleQueue {
         /// is about a play, not the key (`signatureErrorRejectsKey`).
         var keyWorks = false
         var plan = SendPlan(due: due, waiting: waiting, size: Self.lastfmBatchSize,
-                            tookRecently: tookRecently(.lastfm, now: now), probeTurn: failedProbes[.lastfm, default: 0])
+                            tookRecently: tookRecently(.lastfm, now: now), probeTurn: failedProbes(.lastfm))
         sending: while let next = plan.next() {
             if Task.isCancelled { return }
             // The key or the login changed mid-flush: the next flush sends
@@ -524,7 +520,7 @@ public final class ScrobbleQueue {
             }
         }
         plan.finish(fail)
-        if plan.probeFailed { failedProbes[.lastfm, default: 0] += 1 }
+        if plan.probeFailed { noteFailedProbe(.lastfm) }
     }
 
     /// Error 13 says Last.fm's signature didn't match: the shared secret
@@ -557,7 +553,7 @@ public final class ScrobbleQueue {
         guard !isHeld(.listenbrainz, now: now) else { return }
         var plan = SendPlan(due: due, waiting: waiting, size: Self.listenbrainzBatchSize,
                             tookRecently: tookRecently(.listenbrainz, now: now),
-                            probeTurn: failedProbes[.listenbrainz, default: 0])
+                            probeTurn: failedProbes(.listenbrainz))
         sending: while let next = plan.next() {
             if Task.isCancelled { return }
             // Disconnected or connected to another account mid-flush: the
@@ -626,7 +622,7 @@ public final class ScrobbleQueue {
             }
         }
         plan.finish(fail)
-        if plan.probeFailed { failedProbes[.listenbrainz, default: 0] += 1 }
+        if plan.probeFailed { noteFailedProbe(.listenbrainz) }
     }
 
     /// A server error, with nothing in this flush to show the service
@@ -981,7 +977,21 @@ public final class ScrobbleQueue {
 
     private func noteTookPlay(_ service: ServiceKind, now: Date) {
         defaults.set(now, forKey: Self.lastTookPlayKey(service))
-        failedProbes[service] = nil
+        defaults.removeObject(forKey: Self.failedProbesKey(service))
+    }
+
+    private static func failedProbesKey(_ service: ServiceKind) -> String { "queue.failedProbes.\(service.rawValue)" }
+
+    /// Flushes in a row in which the service failed the play sent alone to
+    /// tell a bad play from an outage (`SendPlan.probe`), until it takes a
+    /// play. Kept across launches, so each send probes another play even
+    /// when the app is relaunched between sends.
+    private func failedProbes(_ service: ServiceKind) -> Int {
+        defaults.integer(forKey: Self.failedProbesKey(service))
+    }
+
+    private func noteFailedProbe(_ service: ServiceKind) {
+        defaults.set(failedProbes(service) + 1, forKey: Self.failedProbesKey(service))
     }
 
     private static func notBeforeKey(_ service: ServiceKind) -> String { "queue.notBefore.\(service.rawValue)" }
