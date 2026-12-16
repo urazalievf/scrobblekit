@@ -128,4 +128,53 @@ final class PlaybackTrackerTests: XCTestCase {
         let events = tracker.handle(track: track(), state: .playing, at: t0 + 5)
         XCTAssertEqual(nowPlaying(events).count, 1)
     }
+
+    func testTrackerStateSurvivesRelaunch() {
+        let defaults = MemoryDefaults()
+        let store = PlaybackStateStore(defaults: defaults)
+        var first = PlaybackTracker()
+        var total = scrobbles(first.handle(track: track(duration: 200), state: .playing, position: 0, at: t0)).count
+        total += scrobbles(first.tick(position: 120, at: t0 + 120)).count
+        XCTAssertEqual(total, 1)
+        // The app leaves, then iOS kills it.
+        _ = first.endCurrent(at: t0 + 125)
+        store.save(first, at: t0 + 125)
+
+        var second = PlaybackTracker()
+        store.restore(into: &second, at: t0 + 126)
+        // Paused for 10 minutes, then resumed where it was.
+        total += scrobbles(second.handle(track: track(duration: 200), state: .paused, position: 125, at: t0 + 130)).count
+        total += scrobbles(second.handle(track: track(duration: 200), state: .playing, position: 125, at: t0 + 730)).count
+        total += scrobbles(second.tick(at: t0 + 840)).count
+        XCTAssertEqual(total, 1)
+    }
+
+    func testRestoredPlayKeepsProgressTowardScrobbling() {
+        let store = PlaybackStateStore(defaults: MemoryDefaults())
+        var first = PlaybackTracker()
+        _ = first.handle(track: track(duration: 200), state: .playing, position: 0, at: t0)
+        _ = first.endCurrent(at: t0 + 60)
+        store.save(first, at: t0 + 60)
+
+        var second = PlaybackTracker()
+        store.restore(into: &second, at: t0 + 61)
+        _ = second.handle(track: track(duration: 200), state: .playing, position: 60, at: t0 + 62)
+        XCTAssertTrue(scrobbles(second.tick(position: 99, at: t0 + 100)).isEmpty)
+        XCTAssertEqual(scrobbles(second.tick(position: 100, at: t0 + 102)).map(\.listenedAt), [t0])
+    }
+
+    func testSnapshotOlderThanSixHoursIsDropped() {
+        let store = PlaybackStateStore(defaults: MemoryDefaults())
+        var first = PlaybackTracker()
+        _ = first.handle(track: track(duration: 200), state: .playing, position: 0, at: t0)
+        _ = first.tick(position: 120, at: t0 + 120)
+        _ = first.endCurrent(at: t0 + 125)
+        store.save(first, at: t0 + 125)
+
+        var second = PlaybackTracker()
+        store.restore(into: &second, at: t0 + 125 + SeenLivePlays.period + 1)
+        let later = t0 + 125 + SeenLivePlays.period + 2
+        _ = second.handle(track: track(duration: 200), state: .playing, position: 125, at: later)
+        XCTAssertEqual(scrobbles(second.tick(position: 225, at: later + 100)).count, 1, "a new play")
+    }
 }

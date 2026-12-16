@@ -1,7 +1,7 @@
 import Foundation
 
 /// The track a player reports, reduced to what scrobbling needs.
-public struct PlayingTrack: Sendable, Equatable {
+public struct PlayingTrack: Sendable, Equatable, Codable {
     /// Stable per track: a persistent or store ID, or `fallbackID` when the
     /// player gives neither (Apple Music Radio).
     public var id: String
@@ -83,9 +83,11 @@ public struct PlaybackTracker: Sendable {
     /// (5 seconds) old.
     static let repeatAwayTolerance: TimeInterval = 10
 
-    /// What `begin` needs to pick up a play that ended (`endCurrent`) and
-    /// turns out to be still going.
-    private struct EndedPlay {
+    /// A play's progress, as `begin` needs it to pick up a play that ended
+    /// (`endCurrent`) and turns out to be still going. Saved across a
+    /// relaunch (`snapshot(at:)`, `restore(_:at:)`) so a play the system
+    /// killed the app during isn't counted again.
+    public struct Snapshot: Sendable, Equatable, Codable {
         var track: PlayingTrack
         var startedAt: Date
         var accumulated: TimeInterval
@@ -111,9 +113,29 @@ public struct PlaybackTracker: Sendable {
     private var playhead: TimeInterval?
     private var announced = false
     private var scrobbled = false
-    private var lastEnded: EndedPlay?
+    private var lastEnded: Snapshot?
 
     public init() {}
+
+    /// The play being followed, or the one that ended last, as of `now`; nil
+    /// when there's none. Save it when the app goes away.
+    public func snapshot(at now: Date) -> Snapshot? {
+        guard let track = current else { return lastEnded }
+        return Snapshot(
+            track: track, startedAt: startedAt, accumulated: wallClock(at: now), positionBase: positionBase,
+            playhead: playhead, furthestPosition: furthestPosition, scrobbled: scrobbled, endedAt: now,
+            wasPlaying: playingSince != nil
+        )
+    }
+
+    /// Takes up a saved play as one that just ended, so the same track
+    /// reported again (paused, or playing on) carries on from its progress
+    /// rather than starting over. One that ended `SeenLivePlays.period` ago
+    /// or more is dropped.
+    public mutating func restore(_ snapshot: Snapshot, at now: Date) {
+        guard current == nil, now.timeIntervalSince(snapshot.endedAt) < SeenLivePlays.period else { return }
+        lastEnded = snapshot
+    }
 
     public var currentTrack: PlayingTrack? { current }
     public var isPlaying: Bool { playingSince != nil }
@@ -299,7 +321,7 @@ public struct PlaybackTracker: Sendable {
     /// further. Back in the same loop, or paused (it may have been paused in
     /// the same loop), it's the same play.
     private func hasLooped(
-        _ ended: EndedPlay, from left: TimeInterval, to position: TimeInterval, playing: Bool, at now: Date
+        _ ended: Snapshot, from left: TimeInterval, to position: TimeInterval, playing: Bool, at now: Date
     ) -> Bool {
         guard repeatMode == .one, playing, ended.wasPlaying,
               let duration = ended.track.durationSec, duration > 0 else {
@@ -324,7 +346,7 @@ public struct PlaybackTracker: Sendable {
             played.playedSec = Int(accumulated.rounded())
             events.append(.finished(played))
         }
-        lastEnded = EndedPlay(
+        lastEnded = Snapshot(
             track: track, startedAt: startedAt, accumulated: accumulated, positionBase: positionBase,
             playhead: playhead, furthestPosition: furthestPosition, scrobbled: scrobbled, endedAt: now,
             wasPlaying: wasPlaying
