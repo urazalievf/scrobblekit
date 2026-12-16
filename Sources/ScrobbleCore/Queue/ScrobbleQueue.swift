@@ -278,7 +278,8 @@ public final class ScrobbleQueue {
     /// login is gone or replaced (log out, another account), the flush stops
     /// sending to that service: a batch already out stays sent, the rest
     /// waits for the next flush and the new login, and an error about the
-    /// old login is ignored.
+    /// old login is ignored. A login stored while the flush ran doesn't show
+    /// as not connected once it ends.
     ///
     /// Once a service takes a play, the plays waiting on it only because of
     /// transient errors go to it in the same flush, server-asked waits
@@ -396,9 +397,19 @@ public final class ScrobbleQueue {
             }
             if failures[id] != nil || refused.contains(id) { report.failed += 1 }
         }
+        clearStaleNotConnected()
         status.lastFlush = now
         save()
         return report
+    }
+
+    /// The flush read the logins when it started. One stored since (a login
+    /// or connect that finished while it sent) means the account is
+    /// connected, whatever the flush found.
+    private func clearStaleNotConnected() {
+        let current = credentials()
+        if status.lastfm == .notConnected, lastfm != nil, lastfmSession(current) != nil { status.lastfm = .unknown }
+        if status.listenbrainz == .notConnected, current.listenbrainzToken != nil { status.listenbrainz = .unknown }
     }
 
     private func flushLastFM(

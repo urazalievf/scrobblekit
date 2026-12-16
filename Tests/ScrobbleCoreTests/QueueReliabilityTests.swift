@@ -1277,6 +1277,41 @@ final class QueueReliabilityTests: XCTestCase {
         XCTAssertTrue(RetryPolicy.isTransient(LastFMError.unexpectedResponse))
         XCTAssertTrue(RetryPolicy.isTransient(ListenBrainzError.unexpectedResponse))
     }
+
+    // MARK: Logging in while a send runs
+
+    // A flush reads the logins once, when it starts. A Last.fm login stored
+    // while it sent to ListenBrainz, or a ListenBrainz connect while it sent
+    // to Last.fm, left that account saying "Not connected" until the next
+    // send.
+    func testLoginDuringFlushIsNotOverwrittenByStaleStatus() async throws {
+        let session = LockedBox<String?>(nil)
+        let lb = GatedTransport(StubTransport(Self.lbOK))
+        let lastfmLater = queue(lastfm: StubTransport(), listenbrainz: lb, sessionKey: session)
+        _ = try store(1)
+
+        let flushing = Task { await lastfmLater.flush(now: now) }
+        await lb.waitUntilHeld()
+        session.value = "SK"
+        lb.release()
+        _ = await flushing.value
+        XCTAssertNotEqual(lastfmLater.status.lastfm, .notConnected, "a Last.fm login is stored now")
+
+        container = try ModelContainerFactory.inMemory()
+        let token = LockedBox<String?>(nil)
+        let lastfm = GatedTransport(StubTransport(Self.lastfmAnswer(1)))
+        let listenbrainzLater = queue(lastfm: lastfm, listenbrainz: StubTransport(), token: token)
+        _ = try store(1)
+
+        let sending = Task { await listenbrainzLater.flush(now: now) }
+        await lastfm.waitUntilHeld()
+        token.value = "TOKEN"
+        listenbrainzLater.credentialsChanged()
+        lastfm.release()
+        _ = await sending.value
+        XCTAssertNotEqual(listenbrainzLater.status.listenbrainz, .notConnected, "a ListenBrainz token is stored now")
+        XCTAssertEqual(listenbrainzLater.status.lastfm, .ok)
+    }
 }
 
 // MARK: - Helpers
