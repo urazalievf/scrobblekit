@@ -35,12 +35,12 @@ extension ListenBrainzError: LocalizedError {
             "ListenBrainz is limiting requests right now. Try again in a minute."
         case .badRequest(let message):
             message.isEmpty ? "ListenBrainz refused the request." : "ListenBrainz refused the request: \(message)"
-        case .httpStatus(let status):
-            "ListenBrainz answered with HTTP \(status). Try again later."
+        case .httpStatus:
+            "ListenBrainz isn't answering right now. Try again later."
         case .unexpectedResponse:
             "ListenBrainz sent an answer ScrobbleKit couldn't read."
-        case .invalidListenCount(let type, let count):
-            "ListenBrainz can't take \(count) listens as \(type.rawValue)."
+        case .invalidListenCount:
+            "ScrobbleKit tried to send the wrong number of listens. Try again."
         }
     }
 }

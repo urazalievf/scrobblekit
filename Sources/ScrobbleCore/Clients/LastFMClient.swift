@@ -118,14 +118,14 @@ extension LastFMError: LocalizedError {
             "Last.fm has suspended this API key."
         case .proRequired:
             "This needs Last.fm Pro on the API key's account. Scrobbling still works."
-        case .api(let code, let message):
-            message.isEmpty ? "Last.fm returned error \(code)." : "Last.fm returned error \(code): \(message)"
-        case .httpStatus(let status):
-            "Last.fm answered with HTTP \(status). Try again later."
+        case .api(_, let message):
+            message.isEmpty ? "Last.fm couldn't do that. Try again later." : message
+        case .httpStatus:
+            "Last.fm isn't answering right now. Try again later."
         case .unexpectedResponse:
             "Last.fm sent an answer ScrobbleKit couldn't read."
-        case .invalidBatchSize(let count):
-            "Last.fm takes 1 to 50 scrobbles at a time, not \(count)."
+        case .invalidBatchSize:
+            "ScrobbleKit tried to send too many scrobbles at once. Try again."
         }
     }
 }
