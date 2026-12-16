@@ -96,6 +96,12 @@ public enum AccountCopy {
     public static let lastfmKeyPrivacy = "Kept in your Keychain and sent only to Last.fm."
     public static let lastfmNoKey = "Free, and it can import your Last.fm history."
     public static let listenbrainzTokenPrivacy = "Checked with ListenBrainz, then kept in your Keychain."
+    /// Step 1's links: the keys already made, and a new one.
+    public static let lastfmAPIAccountsLink = "Your API Accounts"
+    public static let lastfmCreateKeyLink = "Create API Account"
+    /// Under the key form when step 1 isn't on screen (replacing a key).
+    public static let lastfmFindKeyLink = "Find a key you already made"
+    public static let lastfmUseListenBrainz = "No key? Use ListenBrainz instead"
 }
 
 /// The notice both apps show when Last.fm stopped taking the API key.

@@ -281,8 +281,8 @@ private struct LastFMAccountPane: View {
         Section {
             SetupStep(1, "Get a Last.fm API key", detail: AccountCopy.lastfmKeyWhere) {
                 HStack(spacing: 14) {
-                    Link("Your API Accounts", destination: ServiceLinks.lastfmAPIAccounts)
-                    Link("Create API Account", destination: ServiceLinks.lastfmCreateAPIAccount)
+                    Link(AccountCopy.lastfmAPIAccountsLink, destination: ServiceLinks.lastfmAPIAccounts)
+                    Link(AccountCopy.lastfmCreateKeyLink, destination: ServiceLinks.lastfmCreateAPIAccount)
                 }
                 .font(.callout)
                 .padding(.top, 2)
@@ -313,8 +313,11 @@ private struct LastFMAccountPane: View {
                 InlineMessage(message, kind: messageKind)
             }
             HStack {
-                Link("Find a key you already made", destination: ServiceLinks.lastfmAPIAccounts)
-                    .font(.callout)
+                // Without a key, step 1 above already links to the same page.
+                if lastfm.keys != nil {
+                    Link(AccountCopy.lastfmFindKeyLink, destination: ServiceLinks.lastfmAPIAccounts)
+                        .font(.callout)
+                }
                 Spacer()
                 SpinnerSlot(busy: busy == .saving)
                 if showingKeyForm {
@@ -346,7 +349,7 @@ private struct LastFMAccountPane: View {
             HStack(spacing: 12) {
                 ServiceIcon(.listenbrainz, size: 28)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("No key? Use ListenBrainz instead").font(.callout.weight(.semibold))
+                    Text(AccountCopy.lastfmUseListenBrainz).font(.callout.weight(.semibold))
                     Text(AccountCopy.lastfmNoKey).font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()

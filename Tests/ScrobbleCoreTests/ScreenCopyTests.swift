@@ -46,7 +46,8 @@ final class ScreenCopyTests: XCTestCase {
 
     func testNoLongCopy() {
         for text in [AccountCopy.lastfmKeyWhere, AccountCopy.lastfmKeyPrivacy, AccountCopy.lastfmNoKey,
-                     AccountCopy.listenbrainzTokenPrivacy] {
+                     AccountCopy.listenbrainzTokenPrivacy, AccountCopy.lastfmAPIAccountsLink,
+                     AccountCopy.lastfmCreateKeyLink, AccountCopy.lastfmFindKeyLink, AccountCopy.lastfmUseListenBrainz] {
             assertShort(text, "AccountCopy")
         }
         for kind in ServiceKind.allCases {
