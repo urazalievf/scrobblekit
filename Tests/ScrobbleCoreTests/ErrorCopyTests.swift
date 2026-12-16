@@ -63,7 +63,8 @@ final class ErrorCopyTests: XCTestCase {
                        "Last.fm couldn't do that. Try again later.")
         XCTAssertEqual(ListenBrainzError.badRequest(message: "Invalid value 1700000000").localizedDescription,
                        "ListenBrainz refused the request.")
-        XCTAssertEqual(KeychainError.unexpectedStatus(-25300).localizedDescription, "Couldn't save this login. Try again.")
+        // A read or a delete can fail too, not only a save.
+        XCTAssertEqual(KeychainError.unexpectedStatus(-25300).localizedDescription, "Couldn't use the Keychain. Try again.")
     }
 
     // MARK: What a failing Shortcuts action shows

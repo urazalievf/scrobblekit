@@ -22,7 +22,7 @@ extension KeychainError: LocalizedError {
         case .unexpectedStatus(errSecInteractionNotAllowed):
             "The Keychain is locked. Unlock your device and try again."
         case .unexpectedStatus:
-            "Couldn't save this login. Try again."
+            "Couldn't use the Keychain. Try again."
         case .invalidData:
             "A saved login couldn't be read. Connect again."
         }
