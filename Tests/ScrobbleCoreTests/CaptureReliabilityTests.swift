@@ -466,6 +466,11 @@ final class CaptureReliabilityTests: XCTestCase {
 
     private var readFailure: StubTransport.Response { .failure(URLError(.cannotConnectToHost)) }
 
+    /// Five hours after the first failed read, which these tests make at `now + 600`.
+    /// Typed once here: a long chain of number literals added to a date is
+    /// slow for the Swift 6.1 compiler CI uses.
+    private let fiveHoursAfterFirstFailure: TimeInterval = 600 + 5 * 3600
+
     // A short outage: the plays wait for ListenBrainz, as above, until just
     // before 5 hours after the first failed read.
     func testListenBrainzOutageUnderFiveHoursWaits() async throws {
@@ -479,7 +484,7 @@ final class CaptureReliabilityTests: XCTestCase {
         XCTAssertEqual(first, .init(found: 2, stored: 0, listenbrainzFailed: true))
         XCTAssertEqual(sync.listenbrainzFailingSince, now + 600)
 
-        let later = try await sync.run(listenbrainzUser: "me", checkListenBrainz: true, now: now + 600 + 5 * 3600 - 1)
+        let later = try await sync.run(listenbrainzUser: "me", checkListenBrainz: true, now: now + fiveHoursAfterFirstFailure - 1)
         XCTAssertEqual(later, .init(found: 2, stored: 0, listenbrainzFailed: true))
         XCTAssertTrue(stored(queue).isEmpty)
         XCTAssertEqual(sync.listenbrainzFailingSince, now + 600, "kept from the first failed read")
@@ -497,7 +502,7 @@ final class CaptureReliabilityTests: XCTestCase {
         feed.tracks = ["Sunflower", "Old"]
         _ = try await sync.run(listenbrainzUser: "me", checkListenBrainz: true, now: now + 600)
 
-        let later = now + 600 + 5 * 3600
+        let later = now + fiveHoursAfterFirstFailure
         feed.tracks = ["Playing", "Seen", "Caught", "Sunflower", "Old"]
         try await queue.enqueue(Scrobble(artist: "Low", track: "Caught", durationSec: 200, listenedAt: later - 500),
                                 source: .foreground, now: later - 300, resolvingMBID: false)
@@ -572,9 +577,9 @@ final class CaptureReliabilityTests: XCTestCase {
         XCTAssertNil(sync.listenbrainzFailingSince)
 
         feed.tracks = ["Words", "Sunflower", "Old"]
-        let failed = try await sync.run(listenbrainzUser: "me", checkListenBrainz: true, now: now + 600 + 5 * 3600)
+        let failed = try await sync.run(listenbrainzUser: "me", checkListenBrainz: true, now: now + fiveHoursAfterFirstFailure)
         XCTAssertEqual(failed, .init(found: 1, stored: 0, listenbrainzFailed: true), "a new outage waits again")
-        XCTAssertEqual(sync.listenbrainzFailingSince, now + 600 + 5 * 3600)
+        XCTAssertEqual(sync.listenbrainzFailingSince, now + fiveHoursAfterFirstFailure)
     }
 
     // The time reads started failing is kept with the check's state, so an
@@ -589,7 +594,7 @@ final class CaptureReliabilityTests: XCTestCase {
 
         let relaunched = makeSync(feed, makeQueue(), listenbrainz: StubTransport(readFailure))
         XCTAssertEqual(relaunched.listenbrainzFailingSince, now + 600)
-        let outcome = try await relaunched.run(listenbrainzUser: "me", checkListenBrainz: true, now: now + 600 + 5 * 3600)
+        let outcome = try await relaunched.run(listenbrainzUser: "me", checkListenBrainz: true, now: now + fiveHoursAfterFirstFailure)
         XCTAssertEqual(outcome, .init(found: 1, stored: 1, listenbrainzFailed: true))
     }
 
@@ -703,7 +708,8 @@ final class CaptureReliabilityTests: XCTestCase {
     func testSeenLivePlaysAreKeptForSixHours() {
         var seen = SeenLivePlays()
         seen.note(.nowPlaying(Scrobble(artist: "Low", track: "Words", listenedAt: now)), now: now)
-        seen.note(.nowPlaying(Scrobble(artist: "Low", track: "Lullaby", listenedAt: now + 6 * 3600)), now: now + 6 * 3600 + 1)
+        let sixHours: TimeInterval = 6 * 3600
+        seen.note(.nowPlaying(Scrobble(artist: "Low", track: "Lullaby", listenedAt: now + sixHours)), now: now + sixHours + 1)
         XCTAssertEqual(seen.plays.map(\.track), ["Lullaby"])
     }
 }

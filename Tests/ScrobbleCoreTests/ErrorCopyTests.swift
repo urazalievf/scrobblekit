@@ -127,7 +127,13 @@ final class ErrorCopyTests: XCTestCase {
             .invalidToken, .rateLimited(retryAfter: 30), .rateLimited(retryAfter: nil), .badRequest(message: "x"),
             .httpStatus(404), .httpStatus(500), .httpStatus(503), .unexpectedResponse, .invalidListenCount(.single, 2),
         ]
-        return url.map { URLError($0) } + lastfm + listenbrainz + [KeychainError.invalidData]
+        // Appended one list at a time: a `+` chain of differently typed arrays
+        // can be more than the Swift 6.1 compiler will type-check.
+        var errors: [Error] = url.map { URLError($0) }
+        errors.append(contentsOf: lastfm as [Error])
+        errors.append(contentsOf: listenbrainz as [Error])
+        errors.append(KeychainError.invalidData)
+        return errors
     }
 
     // The queue sends again by itself after an error that isn't the play's

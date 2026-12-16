@@ -41,7 +41,15 @@ final class ScreenCopyTests: XCTestCase {
         let other = NSError(domain: "com.apple.AuthenticationServices.WebAuthenticationSession", code: 2, userInfo: [
             NSLocalizedDescriptionKey: String(repeating: "The operation couldn't be completed because of a long reason. ", count: 3),
         ])
-        return urlCodes.map { URLError($0) } + lastfm + listenbrainz + keychain + key + [other]
+        // Appended one list at a time: one long `+` chain of differently typed
+        // arrays is more than the Swift 6.1 compiler will type-check.
+        var errors: [Error] = urlCodes.map { URLError($0) }
+        errors.append(contentsOf: lastfm as [Error])
+        errors.append(contentsOf: listenbrainz as [Error])
+        errors.append(contentsOf: keychain as [Error])
+        errors.append(contentsOf: key as [Error])
+        errors.append(other)
+        return errors
     }
 
     func testNoLongCopy() {
