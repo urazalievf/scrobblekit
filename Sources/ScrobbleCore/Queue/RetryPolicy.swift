@@ -74,9 +74,9 @@ public enum RetryPolicy {
     }
 
     /// True for errors that say nothing about the play: no connection, a
-    /// timeout, the service down (Last.fm 8, 11 and 16, HTTP 5xx) or
-    /// limiting requests (Last.fm 29, HTTP 429). Sending the same play later
-    /// can work.
+    /// timeout, the service down (Last.fm 8, 11 and 16, HTTP 5xx, a success
+    /// the clients can't read, such as a maintenance page) or limiting
+    /// requests (Last.fm 29, HTTP 429). Sending the same play later can work.
     public static func isTransient(_ error: Error) -> Bool {
         switch error {
         case let error as URLError:
@@ -84,9 +84,10 @@ public enum RetryPolicy {
         case let error as LastFMError:
             if case .httpStatus(let status) = error { return status == 429 || (500..<600).contains(status) }
             return error == .serviceOffline || error == .temporaryError || error == .rateLimitExceeded || error.code == 8
+                || error == .unexpectedResponse
         case let error as ListenBrainzError:
             switch error {
-            case .rateLimited: return true
+            case .rateLimited, .unexpectedResponse: return true
             case .httpStatus(let status): return (500..<600).contains(status)
             default: return false
             }

@@ -55,12 +55,13 @@ public enum ConnectionMessage {
     private static func sendLastFM(_ error: LastFMError) -> String {
         switch error {
         case .serviceOffline: "Last.fm isn't answering. ScrobbleKit will try again."
-        case .temporaryError, .api(code: 8, _): "Last.fm had a temporary problem. ScrobbleKit will try again."
+        case .temporaryError, .api(code: 8, _), .unexpectedResponse:
+            "Last.fm had a temporary problem. ScrobbleKit will try again."
         case .rateLimitExceeded, .httpStatus(429): "Last.fm is busy. ScrobbleKit will try again."
         case .httpStatus(let status) where (500..<600).contains(status):
             "Last.fm isn't answering. ScrobbleKit will try again."
         case .invalidSession, .invalidAPIKey, .invalidSignature, .apiKeySuspended, .proRequired, .api, .httpStatus,
-             .unexpectedResponse, .invalidBatchSize:
+             .invalidBatchSize:
             lastfm(error)
         }
     }
@@ -70,7 +71,8 @@ public enum ConnectionMessage {
         case .rateLimited: "ListenBrainz is busy. ScrobbleKit will try again."
         case .httpStatus(let status) where (500..<600).contains(status):
             "ListenBrainz isn't answering. ScrobbleKit will try again."
-        case .invalidToken, .badRequest, .httpStatus, .unexpectedResponse, .invalidListenCount:
+        case .unexpectedResponse: "ListenBrainz had a temporary problem. ScrobbleKit will try again."
+        case .invalidToken, .badRequest, .httpStatus, .invalidListenCount:
             listenbrainz(error)
         }
     }

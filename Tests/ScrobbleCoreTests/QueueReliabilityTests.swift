@@ -167,14 +167,15 @@ final class QueueReliabilityTests: XCTestCase {
             LastFMError(code: 29, message: "Rate limit exceeded"), LastFMError(code: 8, message: "Operation failed"),
             URLError(.secureConnectionFailed),
             ListenBrainzError.rateLimited(retryAfter: nil), ListenBrainzError.httpStatus(500), ListenBrainzError.httpStatus(503),
+            // A success the app can't read: a maintenance page.
+            LastFMError.unexpectedResponse, ListenBrainzError.unexpectedResponse,
         ]
         for error in transient {
             XCTAssertTrue(RetryPolicy.isTransient(error), "\(error)")
         }
         let playErrors: [Error] = [
-            LastFMError(code: 6, message: "Invalid parameters"), LastFMError.httpStatus(404), LastFMError.unexpectedResponse,
-            ListenBrainzError.badRequest(message: "Value for track_name is too long."), ListenBrainzError.unexpectedResponse,
-            URLError(.badServerResponse),
+            LastFMError(code: 6, message: "Invalid parameters"), LastFMError.httpStatus(404),
+            ListenBrainzError.badRequest(message: "Value for track_name is too long."), URLError(.badServerResponse),
         ]
         for error in playErrors {
             XCTAssertFalse(RetryPolicy.isTransient(error), "\(error)")
@@ -1254,6 +1255,27 @@ final class QueueReliabilityTests: XCTestCase {
         XCTAssertEqual(lb.requests[3].listenedTracks, ["Track 9"])
         XCTAssertTrue(records.dropLast().allSatisfy { $0.lastfmSent && $0.listenbrainzSent }, "the other nine are sent")
         XCTAssertEqual(bad.attempts, 1, "the play the server fails on counts a try")
+    }
+
+    // MARK: An answer that can't be read
+
+    // A maintenance page sent as a success can't be read as the service's
+    // answer. It counted a try for every play in the batch, so a few hours
+    // of it gave plays up. It's the service having trouble, like an outage.
+    func testUnreadableSuccessBodyIsTransient() async throws {
+        let page = StubTransport.Response(status: 200, body: Data("<html>Down for maintenance</html>".utf8))
+        let lastfm = ClosureTransport { _ in page }
+        let lb = ClosureTransport { _ in page }
+        let queue = queue(lastfm: lastfm, listenbrainz: lb)
+        let records = try store(3)
+
+        _ = await queue.flush(now: now)
+        XCTAssertEqual(lastfm.requests.count, 1)
+        XCTAssertEqual(lb.requests.count, 1)
+        XCTAssertTrue(records.allSatisfy { $0.attempts == 0 && $0.transientFailures == 1 }, "no play counts a try")
+        XCTAssertTrue(records.allSatisfy { !$0.lastfmSent && !$0.listenbrainzSent && !$0.permanentlyFailed })
+        XCTAssertTrue(RetryPolicy.isTransient(LastFMError.unexpectedResponse))
+        XCTAssertTrue(RetryPolicy.isTransient(ListenBrainzError.unexpectedResponse))
     }
 }
 

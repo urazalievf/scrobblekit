@@ -646,7 +646,8 @@ final class ScrobbleQueueTests: XCTestCase {
     // Last.fm isn't given up on at ListenBrainz's next failure: Last.fm's
     // failures no longer count against it.
     func testAServiceTakingThePlayStartsTheFailureCountAgain() async throws {
-        let lb = StubTransport(.json(#"{"status":"unknown"}"#))
+        // An answer that counts a try: an unreadable success no longer does.
+        let lb = StubTransport(.json(#"{"code":404,"error":"Not found"}"#, status: 404))
         let queue = queue(lastfm: StubTransport(lastfmAccepted(1)), listenbrainz: lb)
         let record = try await enqueue(queue, ["One"])[0]
         record.attempts = 9
