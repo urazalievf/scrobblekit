@@ -5,6 +5,7 @@ import SwiftUI
 /// the Apple Music permission, and where plays go.
 struct OnboardingView: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var page = 0
     @State private var account: ServiceKind?
     let onFinish: () -> Void
@@ -19,7 +20,10 @@ struct OnboardingView: View {
                 permission.tag(2)
                 connect.tag(3)
             }
-            .tabViewStyle(.page(indexDisplayMode: .never))
+            // The system dots sit over the page's bottom, as in 0.5.0; at
+            // accessibility sizes they would cover text, so they go below it.
+            .tabViewStyle(.page(indexDisplayMode: dynamicTypeSize.isAccessibilitySize ? .never : .always))
+            .indexViewStyle(.page(backgroundDisplayMode: .always))
             .animation(.smooth, value: page)
             #if DEBUG
             .task {
@@ -28,10 +32,10 @@ struct OnboardingView: View {
             }
             #endif
 
-            // Below the page, not over it: a page that scrolls never runs
-            // under the dots or the button.
-            PageDots(page: page, count: pageCount)
-                .padding(.vertical, 12)
+            if dynamicTypeSize.isAccessibilitySize {
+                PageDots(page: page, count: pageCount)
+                    .padding(.vertical, 12)
+            }
 
             Button {
                 if page < pageCount - 1 {
@@ -159,6 +163,7 @@ private struct OnboardingPage<Content: View>: View {
     let symbol: String
     let title: String
     let content: Content
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     init(symbol: String, title: String, @ViewBuilder content: () -> Content) {
         self.symbol = symbol
@@ -173,7 +178,10 @@ private struct OnboardingPage<Content: View>: View {
             page
             ScrollView {
                 page
-                    .padding(.vertical, 24)
+                    .padding(.top, 24)
+                    // Clear of the system page dots, which sit over the
+                    // bottom; at accessibility sizes the dots are below the page.
+                    .padding(.bottom, dynamicTypeSize.isAccessibilitySize ? 24 : 48)
             }
         }
     }
