@@ -836,9 +836,10 @@ public final class ScrobbleQueue {
     }
 
     /// What a play and the account screens say about a failed send: one
-    /// plain line, without status codes or system error text.
+    /// plain line, without status codes or system error text. The queue
+    /// sends again by itself, so it doesn't ask the user to.
     private static func describe(_ error: Error, service: String) -> String {
-        ConnectionMessage.text(for: error, service: service)
+        ConnectionMessage.sendText(for: error, service: service)
     }
 
     // MARK: Managing records

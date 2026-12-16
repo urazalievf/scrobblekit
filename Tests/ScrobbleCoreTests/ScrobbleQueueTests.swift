@@ -533,7 +533,7 @@ final class ScrobbleQueueTests: XCTestCase {
         let record = try await enqueue(queue, ["One"])[0]
         _ = await queue.flush(now: now)
         XCTAssertTrue(record.lastfmSent)
-        XCTAssertEqual(record.lastError, "ListenBrainz isn't answering. Try again later.")
+        XCTAssertEqual(record.lastError, "ListenBrainz isn't answering. ScrobbleKit will try again.")
     }
 
     // MARK: Expired logins

@@ -72,7 +72,7 @@ final class QueueReliabilityTests: XCTestCase {
             #"{"code":400,"error":"Value for track_name is too long: 1,000 characters is over the 500 allowed."}"#, status: 400
         )
         let cases: [(lastfm: StubTransport.Response, listenbrainz: StubTransport.Response, said: String?)] = [
-            (Self.offline, Self.offline, "You're offline. Connect to the internet and try again."),
+            (Self.offline, Self.offline, "You're offline. Plays are saved and send when you're back online."),
             (Self.serverError, unavailable, nil),
             (Self.invalidParameters, refused, nil),
             (.failure(URLError(.timedOut)), .failure(URLError(.cannotFindHost)), nil),
@@ -128,7 +128,7 @@ final class QueueReliabilityTests: XCTestCase {
         XCTAssertEqual(record.attempts, 0, "being offline isn't the play's fault")
         XCTAssertGreaterThanOrEqual(flushes, 30)
         XCTAssertLessThanOrEqual(longestWait, 3600, "tried at least once an hour")
-        XCTAssertEqual(record.lastError, "You're offline. Connect to the internet and try again.")
+        XCTAssertEqual(record.lastError, "You're offline. Plays are saved and send when you're back online.")
 
         online.value = true
         _ = await queue.flush(now: clock.now())
@@ -354,8 +354,8 @@ final class QueueReliabilityTests: XCTestCase {
         XCTAssertTrue(records.allSatisfy { !$0.lastfmSent && !$0.listenbrainzSent })
         XCTAssertLessThanOrEqual(lastfm.requests.count, flushes * Self.searchCost(records.count))
         XCTAssertLessThanOrEqual(lb.requests.count, flushes * Self.searchCost(records.count))
-        XCTAssertEqual(queue.status.lastfm, .failing("Last.fm isn't answering. Try again later."))
-        XCTAssertEqual(queue.status.listenbrainz, .failing("ListenBrainz isn't answering. Try again later."))
+        XCTAssertEqual(queue.status.lastfm, .failing("Last.fm isn't answering. ScrobbleKit will try again."))
+        XCTAssertEqual(queue.status.listenbrainz, .failing("ListenBrainz isn't answering. ScrobbleKit will try again."))
     }
 
     // Two plays the server fails on in one batch used to look like an outage
@@ -443,7 +443,7 @@ final class QueueReliabilityTests: XCTestCase {
         XCTAssertTrue(records.allSatisfy { $0.attempts == 0 && !$0.permanentlyFailed })
         XCTAssertEqual(lastfm.requests.count, flushes, "one request a flush")
         XCTAssertEqual(lb.requests.count, flushes)
-        XCTAssertEqual(queue.status.lastfm, .failing("Last.fm isn't answering. Try again later."))
+        XCTAssertEqual(queue.status.lastfm, .failing("Last.fm isn't answering. ScrobbleKit will try again."))
     }
 
     // Once a server error is pinned on a play, the service works: the
@@ -464,8 +464,8 @@ final class QueueReliabilityTests: XCTestCase {
             _ = await queue.flush(now: clock)
             clock = record.nextAttemptAt! + 1
         }
-        XCTAssertEqual(queue.status.lastfm, .failing("Last.fm isn't answering. Try again later."))
-        XCTAssertEqual(queue.status.listenbrainz, .failing("ListenBrainz isn't answering. Try again later."))
+        XCTAssertEqual(queue.status.lastfm, .failing("Last.fm isn't answering. ScrobbleKit will try again."))
+        XCTAssertEqual(queue.status.listenbrainz, .failing("ListenBrainz isn't answering. ScrobbleKit will try again."))
 
         listen("Next", at: clock)
         _ = await queue.flush(now: clock)
