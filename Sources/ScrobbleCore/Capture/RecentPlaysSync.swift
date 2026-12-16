@@ -33,8 +33,10 @@ public struct RecentPlaysSync {
         public var listenbrainzFailed: Bool = false
     }
 
-    /// How long plays wait for ListenBrainz while it can't be read.
-    public static let listenbrainzWaitLimit: TimeInterval = 6 * 60 * 60
+    /// How long plays wait for ListenBrainz while it can't be read. Shorter
+    /// than `SeenLivePlays.period`, so plays seen here before the outage
+    /// are still remembered when the wait ends, and aren't stored.
+    public static let listenbrainzWaitLimit: TimeInterval = 5 * 60 * 60
     /// The share of the compared window (`RecentPlaysPoller.pages` × 30
     /// tracks) that may be new plays waiting for ListenBrainz.
     public static let windowShareLimit = 0.75

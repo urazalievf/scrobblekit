@@ -467,8 +467,8 @@ final class CaptureReliabilityTests: XCTestCase {
     private var readFailure: StubTransport.Response { .failure(URLError(.cannotConnectToHost)) }
 
     // A short outage: the plays wait for ListenBrainz, as above, until just
-    // before 6 hours after the first failed read.
-    func testListenBrainzOutageUnderSixHoursWaits() async throws {
+    // before 5 hours after the first failed read.
+    func testListenBrainzOutageUnderFiveHoursWaits() async throws {
         let feed = Feed(["Old"])
         let queue = makeQueue()
         let sync = makeSync(feed, queue, listenbrainz: StubTransport(readFailure, readFailure))
@@ -479,16 +479,16 @@ final class CaptureReliabilityTests: XCTestCase {
         XCTAssertEqual(first, .init(found: 2, stored: 0, listenbrainzFailed: true))
         XCTAssertEqual(sync.listenbrainzFailingSince, now + 600)
 
-        let later = try await sync.run(listenbrainzUser: "me", checkListenBrainz: true, now: now + 600 + 6 * 3600 - 1)
+        let later = try await sync.run(listenbrainzUser: "me", checkListenBrainz: true, now: now + 600 + 5 * 3600 - 1)
         XCTAssertEqual(later, .init(found: 2, stored: 0, listenbrainzFailed: true))
         XCTAssertTrue(stored(queue).isEmpty)
         XCTAssertEqual(sync.listenbrainzFailingSince, now + 600, "kept from the first failed read")
     }
 
-    // 6 hours after reads started failing, plays are stored as if the check
+    // 5 hours after reads started failing, plays are stored as if the check
     // were off: only plays seen here (live or deleted) and the one playing
     // here are skipped. Another device's play may then count twice.
-    func testListenBrainzOutageOfSixHoursStoresWithoutTheCheck() async throws {
+    func testListenBrainzOutageOfFiveHoursStoresWithoutTheCheck() async throws {
         let feed = Feed(["Old"])
         let queue = makeQueue()
         let sync = makeSync(feed, queue, listenbrainz: StubTransport(readFailure, readFailure))
@@ -497,7 +497,7 @@ final class CaptureReliabilityTests: XCTestCase {
         feed.tracks = ["Sunflower", "Old"]
         _ = try await sync.run(listenbrainzUser: "me", checkListenBrainz: true, now: now + 600)
 
-        let later = now + 600 + 6 * 3600
+        let later = now + 600 + 5 * 3600
         feed.tracks = ["Playing", "Seen", "Caught", "Sunflower", "Old"]
         try await queue.enqueue(Scrobble(artist: "Low", track: "Caught", durationSec: 200, listenedAt: later - 500),
                                 source: .foreground, now: later - 300, resolvingMBID: false)
@@ -508,6 +508,33 @@ final class CaptureReliabilityTests: XCTestCase {
 
         XCTAssertEqual(outcome, .init(found: 4, stored: 1, listenbrainzFailed: true))
         XCTAssertEqual(Set(stored(queue).map(\.track)), ["Caught", "Sunflower"])
+    }
+
+    // The wait must end before the seen-here memory (`SeenLivePlays.period`)
+    // forgets what the outage's first check found. Here this device saw
+    // Skipped live and left it before it counted, just before reads started
+    // failing. When the wait runs out, Skipped is still remembered, so it
+    // isn't stored: this device already followed it.
+    func testListenBrainzWaitEndsWhileASkippedTrackIsStillRemembered() async throws {
+        let feed = Feed(["Old"])
+        let queue = makeQueue()
+        let sync = makeSync(feed, queue, listenbrainz: StubTransport(readFailure, readFailure))
+        _ = try await sync.run(listenbrainzUser: "me", checkListenBrainz: true, now: now)
+
+        var seen = SeenLivePlays()
+        let skipped = Scrobble(artist: "Low", track: "Skipped", durationSec: 200, listenedAt: now + 300)
+        seen.note(.nowPlaying(skipped), now: now + 300)
+
+        feed.tracks = ["Skipped", "Sunflower", "Old"]
+        let first = try await sync.run(listenbrainzUser: "me", checkListenBrainz: true, skipping: seen.plays, now: now + 600)
+        XCTAssertEqual(first, .init(found: 2, stored: 0, listenbrainzFailed: true))
+
+        let later = now + 600 + RecentPlaysSync.listenbrainzWaitLimit
+        seen.trim(now: later)
+        let outcome = try await sync.run(listenbrainzUser: "me", checkListenBrainz: true, skipping: seen.plays, now: later)
+
+        XCTAssertEqual(outcome, .init(found: 2, stored: 1, listenbrainzFailed: true))
+        XCTAssertEqual(stored(queue).map(\.track), ["Sunflower"], "the skipped track isn't stored")
     }
 
     // With 75% of the compared window new (here 23 of 30 tracks), older
@@ -529,7 +556,7 @@ final class CaptureReliabilityTests: XCTestCase {
     }
 
     // A read that works ends the outage: the next failure starts a new
-    // 6 hours.
+    // 5 hours.
     func testListenBrainzReadThatWorksClearsTheOutage() async throws {
         let feed = Feed(["Old"])
         let queue = makeQueue()
@@ -545,9 +572,9 @@ final class CaptureReliabilityTests: XCTestCase {
         XCTAssertNil(sync.listenbrainzFailingSince)
 
         feed.tracks = ["Words", "Sunflower", "Old"]
-        let failed = try await sync.run(listenbrainzUser: "me", checkListenBrainz: true, now: now + 600 + 6 * 3600)
+        let failed = try await sync.run(listenbrainzUser: "me", checkListenBrainz: true, now: now + 600 + 5 * 3600)
         XCTAssertEqual(failed, .init(found: 1, stored: 0, listenbrainzFailed: true), "a new outage waits again")
-        XCTAssertEqual(sync.listenbrainzFailingSince, now + 600 + 6 * 3600)
+        XCTAssertEqual(sync.listenbrainzFailingSince, now + 600 + 5 * 3600)
     }
 
     // The time reads started failing is kept with the check's state, so an
@@ -562,7 +589,7 @@ final class CaptureReliabilityTests: XCTestCase {
 
         let relaunched = makeSync(feed, makeQueue(), listenbrainz: StubTransport(readFailure))
         XCTAssertEqual(relaunched.listenbrainzFailingSince, now + 600)
-        let outcome = try await relaunched.run(listenbrainzUser: "me", checkListenBrainz: true, now: now + 600 + 6 * 3600)
+        let outcome = try await relaunched.run(listenbrainzUser: "me", checkListenBrainz: true, now: now + 600 + 5 * 3600)
         XCTAssertEqual(outcome, .init(found: 1, stored: 1, listenbrainzFailed: true))
     }
 
