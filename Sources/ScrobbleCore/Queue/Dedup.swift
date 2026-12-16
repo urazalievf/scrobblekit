@@ -69,11 +69,19 @@ public enum Dedup {
     /// is long, less a second because lengths are rounded to whole seconds
     /// (30 s when the length is unknown): a Repeat One replay starts a track
     /// length after the play before.
+    ///
+    /// A stored play from Recently Played takes a live capture only when it
+    /// starts within that window after it: a live play starting once it
+    /// has ended is the next Repeat One loop. One that started before it is
+    /// still that play, as Recently Played's time can be when it ended.
     static func isSamePlay(_ record: ScrobbleRecord, _ scrobble: Scrobble, source: ScrobbleSource) -> Bool {
-        guard record.source.isLive, source.isLive else { return true }
         let length = max(record.durationSec, scrobble.durationSec ?? 0)
         let window = length > 0 ? TimeInterval(length) - 1 : unknownLengthWindow
-        return abs(record.listenedAt.timeIntervalSince(scrobble.listenedAt)) < window
+        switch (record.source.isLive, source.isLive) {
+        case (true, true): return abs(record.listenedAt.timeIntervalSince(scrobble.listenedAt)) < window
+        case (false, true): return scrobble.listenedAt.timeIntervalSince(record.listenedAt) < window
+        case (true, false), (false, false): return true
+        }
     }
 
     /// The record that started nearest `date`.

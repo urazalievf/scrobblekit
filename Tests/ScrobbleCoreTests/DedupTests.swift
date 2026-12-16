@@ -158,6 +158,29 @@ final class DedupTests: XCTestCase {
         XCTAssertEqual(unknownDuration.durationSec, 0, "stored as 0 when unknown")
         XCTAssertNil(unknownDuration.scrobble.durationSec, "and sent as unknown")
     }
+
+    // MARK: Repeat One after Recently Played
+
+    // Recently Played can store a short track's play before the live capture
+    // reports its Repeat One loops in the same minute. Each loop merged into
+    // that one play, so the repeats were never scrobbled.
+    func testLiveRepeatOnePlaysAfterStoredHistoryPlayAreKept() throws {
+        let start = bucketStart + 2
+        _ = try Dedup.insertOrMerge(play(at: start, duration: 20), source: .poll, into: context, now: now)
+        for loop in 1...2 {
+            let replay = play(at: start + Double(loop * 20), duration: 20)
+            guard case .inserted = try Dedup.insertOrMerge(replay, source: .foreground, into: context, now: now) else {
+                return XCTFail("loop \(loop) merged into an earlier play")
+            }
+        }
+        XCTAssertEqual(try recordCount(), 3)
+
+        // The live capture of the play Recently Played found is still that play.
+        let same = try Dedup.insertOrMerge(play(at: start + 1, duration: 20), source: .mac, into: context, now: now)
+        guard case .merged(let record) = same else { return XCTFail("expected merge, got \(same)") }
+        XCTAssertEqual(record.source, .poll)
+        XCTAssertEqual(try recordCount(), 3)
+    }
 }
 
 private extension DedupTests {
