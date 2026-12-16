@@ -462,12 +462,16 @@ public final class ScrobbleQueue {
                     }
                     if Task.isCancelled || !isCurrent() { return }
                 }
+                // Plays deleted while the request or the key check was out
+                // mustn't be read from here on: SwiftData can crash.
+                batch.plays = plays.filter(isStored)
                 let lastfmError = error as? LastFMError
                 if lastfmError?.code == 6 || (lastfmError == .invalidSignature && keyWorks) {
                     plan.noteAnswer(tookPlays: false)
                     // Last.fm won't take something in this batch. Halves are
                     // sent until the play it won't take is alone; the rest
-                    // go through.
+                    // go through. It's split as it was sent: deleted plays
+                    // drop out of the halves when those are sent.
                     if plays.count > 1 {
                         plan.split(plays)
                     } else {
@@ -478,11 +482,12 @@ public final class ScrobbleQueue {
                     }
                     continue
                 }
-                var waitingPlays = plays
+                var waitingPlays = batch.plays
                 if RetryPolicy.mayBeCausedByAPlay(error) {
                     switch plan.serverError(on: batch, message: Self.describe(error, service: "Last.fm")) {
                     case .keepGoing: continue sending
-                    case .outage(let stopped): waitingPlays = stopped
+                    // Plays held from earlier batches may be gone too.
+                    case .outage(let stopped): waitingPlays = stopped.filter(isStored)
                     }
                 }
                 if Self.isRetryOfBadPlays(waitingPlays, error) {
@@ -562,11 +567,15 @@ public final class ScrobbleQueue {
                 if Self.isCancellation(error) { return }
                 // An answer about a token no longer in use.
                 guard isCurrent() else { return }
-                var waitingPlays = plays
+                // Plays deleted while the request was out mustn't be read
+                // from here on: SwiftData can crash.
+                batch.plays = plays.filter(isStored)
+                var waitingPlays = batch.plays
                 if RetryPolicy.mayBeCausedByAPlay(error) {
                     switch plan.serverError(on: batch, message: Self.describe(error, service: "ListenBrainz")) {
                     case .keepGoing: continue sending
-                    case .outage(let stopped): waitingPlays = stopped
+                    // Plays held from earlier batches may be gone too.
+                    case .outage(let stopped): waitingPlays = stopped.filter(isStored)
                     }
                 }
                 if Self.isRetryOfBadPlays(waitingPlays, error) {

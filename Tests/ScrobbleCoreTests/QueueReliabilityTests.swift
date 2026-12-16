@@ -929,6 +929,70 @@ final class QueueReliabilityTests: XCTestCase {
         XCTAssertEqual(try container.mainContext.fetchCount(FetchDescriptor<ScrobbleRecord>()), 0)
     }
 
+    // MARK: A play deleted while its failing send is out
+
+    // On iPhone a play can be swiped away while its batch is out. When the
+    // send then fails, the deleted play mustn't be read (SwiftData can
+    // crash), and the play left is handled as it would be on its own.
+    // Here the two plays differ in what the queue reads about them after a
+    // failure: the deleted one had reached the longest wait (a server error
+    // would be searched, one play at a time) or hadn't counted a try (a
+    // server error would then be the service's, not a retry of bad plays).
+    func testPlayDeletedWhileItsFailingSendIsOut() async throws {
+        let lastfmError8 = StubTransport.Response.json(#"{"error":8,"message":"Operation failed"}"#)
+        let cases: [(service: ServiceKind, failure: StubTransport.Response, name: String)] = [
+            (.lastfm, Self.serverError, "Last.fm server error"),
+            (.lastfm, lastfmError8, "Last.fm error 8"),
+            (.lastfm, Self.offline, "Last.fm offline"),
+            (.listenbrainz, Self.serverError, "ListenBrainz server error"),
+            (.listenbrainz, Self.offline, "ListenBrainz offline"),
+        ]
+        for (service, failure, name) in cases {
+            let isServerError = failure.error == nil
+            for deletedAtLongestWait in [true, false] {
+                let what = "\(name), the deleted play \(deletedAtLongestWait ? "at the longest wait" : "not tried before")"
+                container = try ModelContainerFactory.inMemory()
+                let failing = GatedTransport(StubTransport(Array(repeating: failure, count: 8)))
+                let queue = service == .lastfm
+                    ? queue(lastfm: failing, listenbrainz: StubTransport())
+                    : queue(lastfm: StubTransport(), listenbrainz: failing)
+                let records = try store(2)
+                let (deleted, left) = (records[0], records[1])
+                for record in records {
+                    // The other service has them already.
+                    if service == .lastfm { record.listenbrainzSent = true } else { record.lastfmSent = true }
+                }
+                if deletedAtLongestWait {
+                    deleted.transientFailures = RetryPolicy.transientSchedule.count
+                } else {
+                    left.attempts = 1
+                }
+                try container.mainContext.save()
+                let (attempts, transientFailures) = (left.attempts, left.transientFailures)
+
+                let flush = Task { await queue.flush(now: now) }
+                await failing.waitUntilHeld()
+                queue.delete(deleted)
+                failing.release()
+                _ = await flush.value
+
+                XCTAssertEqual(try container.mainContext.fetch(FetchDescriptor<ScrobbleRecord>()).map(\.track),
+                               ["Track 2"], what)
+                XCTAssertEqual(left.attempts, attempts, "\(what): no try counted")
+                XCTAssertEqual(left.transientFailures, transientFailures + 1, "\(what): waits on the service")
+                XCTAssertFalse(service == .lastfm ? left.lastfmSent : left.listenbrainzSent, what)
+                XCTAssertEqual(failing.inner.requests.count, 1, "\(what): not searched; it hadn't waited that long")
+                let state = service == .lastfm ? queue.status.lastfm : queue.status.listenbrainz
+                if isServerError && !deletedAtLongestWait {
+                    XCTAssertEqual(state, .unknown, "\(what): most likely the play that failed before, not the service")
+                } else if case .failing = state {
+                } else {
+                    XCTFail("\(what): the service shows failing, not \(state)")
+                }
+            }
+        }
+    }
+
     // MARK: Q5: the failed headline, and short Repeat One plays
 
     // One play ListenBrainz refused kept "1 scrobble failed" in red for good,
