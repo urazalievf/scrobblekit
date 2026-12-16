@@ -295,8 +295,8 @@ final class QueueReliabilityTests: XCTestCase {
     }
 
     // A service that answers every request with a server error is down:
-    // nothing counts against the plays, however long it lasts, and the
-    // search for a bad play costs a request or two an hour, not one a play.
+    // nothing counts against the plays, however long it lasts, and looking
+    // for a bad play costs at most one request more a flush (`probeCost`).
     func testServiceDownNeverCountsAttempts() async throws {
         let lastfm = ClosureTransport { _ in Self.serverError }
         let lb = ClosureTransport { _ in Self.serverError }
@@ -319,16 +319,14 @@ final class QueueReliabilityTests: XCTestCase {
         }
         XCTAssertTrue(records.allSatisfy { $0.attempts == 0 && !$0.permanentlyFailed })
         XCTAssertTrue(records.allSatisfy { !$0.lastfmSent && !$0.listenbrainzSent })
-        XCTAssertLessThanOrEqual(lastfm.requests.count, flushes * Self.searchCost(records.count))
-        XCTAssertLessThanOrEqual(lb.requests.count, flushes * Self.searchCost(records.count))
+        XCTAssertLessThanOrEqual(lastfm.requests.count, flushes * Self.probeCost)
+        XCTAssertLessThanOrEqual(lb.requests.count, flushes * Self.probeCost)
     }
 
     /// The most requests one flush sends to a service whose every send
-    /// fails with HTTP 500: the batch, then two halves at each level of the
-    /// search for a play that goes through.
-    private static func searchCost(_ plays: Int) -> Int {
-        1 + 2 * Int(log2(Double(plays)).rounded(.up))
-    }
+    /// fails with HTTP 500, for plays that fit in one batch: the batch, then
+    /// one play alone.
+    private static let probeCost = 2
 
     // Some outages hit only the scrobble endpoint: ListenBrainz has answered
     // submit-listens with 500 while validate-token worked. A request without
@@ -354,8 +352,8 @@ final class QueueReliabilityTests: XCTestCase {
         }
         XCTAssertTrue(records.allSatisfy { $0.attempts == 0 && !$0.permanentlyFailed }, "nothing counts")
         XCTAssertTrue(records.allSatisfy { !$0.lastfmSent && !$0.listenbrainzSent })
-        XCTAssertLessThanOrEqual(lastfm.requests.count, flushes * Self.searchCost(records.count))
-        XCTAssertLessThanOrEqual(lb.requests.count, flushes * Self.searchCost(records.count))
+        XCTAssertLessThanOrEqual(lastfm.requests.count, flushes * Self.probeCost)
+        XCTAssertLessThanOrEqual(lb.requests.count, flushes * Self.probeCost)
         XCTAssertEqual(queue.status.lastfm, .failing("Last.fm isn't answering. ScrobbleKit will try again."))
         XCTAssertEqual(queue.status.listenbrainz, .failing("ListenBrainz isn't answering. ScrobbleKit will try again."))
     }
@@ -1204,6 +1202,58 @@ final class QueueReliabilityTests: XCTestCase {
         XCTAssertEqual(bad.attempts, 1, "an outage isn't the play's fault")
         XCTAssertEqual(bad.transientFailures, failures + 1)
         XCTAssertFalse(bad.permanentlyFailed)
+    }
+
+    // MARK: What an outage costs
+
+    /// Stores `count` plays that have all waited the longest wait, due now.
+    private func storeAtLongestWait(_ count: Int) throws -> [ScrobbleRecord] {
+        let records = try store(count)
+        for record in records { record.transientFailures = RetryPolicy.transientSchedule.count }
+        try container.mainContext.save()
+        return records
+    }
+
+    // During an outage the search for a bad play sent the batch, then halves
+    // all the way down: about 13 requests an hour for 50 plays at the longest
+    // wait, to each service. With nothing taken in the flush, one play goes
+    // alone first, and when that fails too the service is down.
+    func testOutageSearchSendsOneProbeWhenNothingWasTaken() async throws {
+        let lastfm = ClosureTransport { _ in Self.serverError }
+        let lb = ClosureTransport { _ in Self.serverError }
+        let queue = queue(lastfm: lastfm, listenbrainz: lb)
+        let records = try storeAtLongestWait(50)
+
+        _ = await queue.flush(now: now)
+        XCTAssertEqual(lastfm.requests.map(\.scrobbledTracks.count), [50, 1], "the batch, then one play alone")
+        XCTAssertEqual(lb.requests.map(\.listenedTracks.count), [50, 1])
+        XCTAssertTrue(records.allSatisfy { $0.attempts == 0 && !$0.permanentlyFailed }, "an outage isn't the plays' fault")
+        XCTAssertTrue(records.allSatisfy { !$0.lastfmSent && !$0.listenbrainzSent })
+        XCTAssertEqual(queue.status.lastfm, .failing("Last.fm isn't answering. ScrobbleKit will try again."))
+        XCTAssertEqual(queue.status.listenbrainz, .failing("ListenBrainz isn't answering. ScrobbleKit will try again."))
+    }
+
+    // The play sent alone is the newest that never counted a try. When it's
+    // the play the server fails on, the next flush sends another one alone,
+    // so a bad play can't pass for an outage and hold the rest back for good.
+    func testProbeMovesOnWhenItsPlayIsTheBadOne() async throws {
+        let (lastfm, lb) = choking(on: "Track 10")
+        let queue = queue(lastfm: lastfm, listenbrainz: lb)
+        let records = try storeAtLongestWait(10)
+        let bad = records[9]
+
+        _ = await queue.flush(now: now)
+        XCTAssertEqual(lastfm.requests.map(\.scrobbledTracks.count), [10, 1])
+        XCTAssertEqual(lastfm.requests.last?.scrobbledTracks, ["Track 10"])
+        XCTAssertEqual(lb.requests.last?.listenedTracks, ["Track 10"])
+        XCTAssertTrue(records.allSatisfy { $0.attempts == 0 && !$0.lastfmSent && !$0.listenbrainzSent },
+                      "alone, it looks like an outage")
+
+        _ = await queue.flush(now: records.compactMap(\.nextAttemptAt).max()! + 1)
+        XCTAssertEqual(lastfm.requests[3].scrobbledTracks, ["Track 9"], "another play alone")
+        XCTAssertEqual(lb.requests[3].listenedTracks, ["Track 9"])
+        XCTAssertTrue(records.dropLast().allSatisfy { $0.lastfmSent && $0.listenbrainzSent }, "the other nine are sent")
+        XCTAssertEqual(bad.attempts, 1, "the play the server fails on counts a try")
     }
 }
 

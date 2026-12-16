@@ -90,6 +90,10 @@ public final class ScrobbleQueue {
     @ObservationIgnored private var retryWaitsAgain = false
     /// Played times that arrived before their play was stored, by dedup key.
     @ObservationIgnored private var earlyPlayedTimes: [String: Int] = [:]
+    /// Flushes in a row in which a service failed the play sent alone to
+    /// tell a bad play from an outage (`SendPlan.probe`). In memory only: a
+    /// relaunch starts again from the newest play.
+    @ObservationIgnored private var failedProbes: [ServiceKind: Int] = [:]
 
     static let lastfmBatchSize = LastFMClient.maxBatchSize
     static let listenbrainzBatchSize = 100
@@ -414,7 +418,7 @@ public final class ScrobbleQueue {
         /// is about a play, not the key (`signatureErrorRejectsKey`).
         var keyWorks = false
         var plan = SendPlan(due: due, waiting: waiting, size: Self.lastfmBatchSize,
-                            tookRecently: tookRecently(.lastfm, now: now))
+                            tookRecently: tookRecently(.lastfm, now: now), probeTurn: failedProbes[.lastfm, default: 0])
         sending: while let next = plan.next() {
             if Task.isCancelled { return }
             // The key or the login changed mid-flush: the next flush sends
@@ -504,6 +508,7 @@ public final class ScrobbleQueue {
             }
         }
         plan.finish(fail)
+        if plan.probeFailed { failedProbes[.lastfm, default: 0] += 1 }
     }
 
     /// Error 13 says Last.fm's signature didn't match: the shared secret
@@ -532,7 +537,8 @@ public final class ScrobbleQueue {
         /// The token is still the one this flush started with.
         func isCurrent() -> Bool { credentials().listenbrainzToken == token }
         var plan = SendPlan(due: due, waiting: waiting, size: Self.listenbrainzBatchSize,
-                            tookRecently: tookRecently(.listenbrainz, now: now))
+                            tookRecently: tookRecently(.listenbrainz, now: now),
+                            probeTurn: failedProbes[.listenbrainz, default: 0])
         sending: while let next = plan.next() {
             if Task.isCancelled { return }
             // Disconnected or connected to another account mid-flush: the
@@ -596,6 +602,7 @@ public final class ScrobbleQueue {
             }
         }
         plan.finish(fail)
+        if plan.probeFailed { failedProbes[.listenbrainz, default: 0] += 1 }
     }
 
     /// A server error, with nothing in this flush to show the service
@@ -615,8 +622,11 @@ public final class ScrobbleQueue {
     /// waited the longest transient wait is searched the same way. A play
     /// it's pinned on counts a try only if the service took another play in
     /// this flush (`finish`): a request without plays being answered doesn't
-    /// show the scrobble endpoint works. A search that ends before any play
-    /// went through looks like an outage: its plays wait and sending stops.
+    /// show the scrobble endpoint works. With nothing taken in the flush yet,
+    /// one play of the batch goes alone first (`probe`): if it fails too,
+    /// the service looks down, and its plays wait and sending stops after
+    /// two requests. A search that ends before any play went through looks
+    /// like an outage the same way.
     ///
     /// The exception is a play that counted a try before, sent alone: once
     /// pinned, a bad play is mostly retried on its own, and if that never
@@ -624,10 +634,11 @@ public final class ScrobbleQueue {
     /// took a play in the 15 minutes before this flush (`tookRecently`).
     private struct SendPlan {
         struct Batch {
-            enum Role { case plain, firstHalf, secondHalf }
+            enum Role { case plain, probe, firstHalf, secondHalf }
             var plays: [ScrobbleRecord]
-            /// The halves of a batch split to find the play a server error
-            /// is about.
+            /// A play sent alone to tell a bad play from an outage, or the
+            /// halves of a batch split to find the play a server error is
+            /// about.
             var role = Role.plain
         }
 
@@ -647,6 +658,13 @@ public final class ScrobbleQueue {
         /// The plays that had counted a try when the flush started. Read
         /// once, here: a play deleted later in the flush mustn't be read.
         private let countedBefore: Set<ObjectIdentifier>
+        /// How many flushes in a row the play sent alone failed for this
+        /// service; `probe` picks another play each time.
+        private let probeTurn: Int
+        /// The play sent alone failed too, with nothing taken in this flush.
+        private(set) var probeFailed = false
+        /// The rest of a batch whose play is out alone, until it answers.
+        private var probing: (plays: [ScrobbleRecord], message: SendText)?
         /// A first half that got a server error, until its other half
         /// answers.
         private var held: (plays: [ScrobbleRecord], message: SendText)?
@@ -658,11 +676,12 @@ public final class ScrobbleQueue {
         /// later flush.
         private var setAside: [(plays: [ScrobbleRecord], message: SendText)] = []
 
-        init(due: [ScrobbleRecord], waiting: [ScrobbleRecord], size: Int, tookRecently: Bool) {
+        init(due: [ScrobbleRecord], waiting: [ScrobbleRecord], size: Int, tookRecently: Bool, probeTurn: Int) {
             batches = due.chunked(into: size).map { Batch(plays: $0) }
             self.waiting = waiting
             self.size = size
             self.tookRecently = tookRecently
+            self.probeTurn = probeTurn
             countedBefore = Set((due + waiting).filter { $0.attempts > 0 }.map(ObjectIdentifier.init))
         }
 
@@ -681,8 +700,9 @@ public final class ScrobbleQueue {
 
         /// The service answered a request that carried plays, and took some
         /// (`tookPlays`) or none. Taking plays shows it's back, so the plays
-        /// waiting on it go out too. Any answer means a held half is what a
-        /// server error is about.
+        /// waiting on it go out too. Any answer means the rest of a batch
+        /// whose play went alone, or a held half, is what a server error is
+        /// about.
         mutating func noteAnswer(tookPlays: Bool) {
             if tookPlays {
                 tookAPlay = true
@@ -691,13 +711,24 @@ public final class ScrobbleQueue {
                     waiting = []
                 }
             }
+            if let probing {
+                self.probing = nil
+                search(probing.plays, probing.message)
+            }
             guard let held else { return }
             self.held = nil
             search(held.plays, held.message)
         }
 
         mutating func serverError(on batch: Batch, message: SendText) -> ServerErrorStep {
+            /// Plays of the batch whose play went alone and failed.
+            var resting: [ScrobbleRecord] = []
             switch batch.role {
+            case .probe:
+                probeFailed = true
+                resting = probing?.plays ?? []
+                probing = nil
+                search(batch.plays, message)
             case .firstHalf:
                 held = ((held?.plays ?? []) + batch.plays, message)
                 return .keepGoing
@@ -710,15 +741,33 @@ public final class ScrobbleQueue {
                 }
             case .plain:
                 guard batch.plays.contains(where: RetryPolicy.reachedTransientCap) else { return .outage(batch.plays) }
-                search(batch.plays, message)
+                if tookAPlay || batch.plays.count == 1 {
+                    search(batch.plays, message)
+                } else {
+                    probe(batch.plays, message)
+                }
             }
             guard !tookAPlay, !isSearching else { return .keepGoing }
             // The search is over and nothing went through. A pinned play
             // that still counts stays pinned for `finish`; the rest wait.
-            let waits = pinned.filter { !counts($0.play) }.map(\.play) + setAside.flatMap(\.plays)
+            let waits = pinned.filter { !counts($0.play) }.map(\.play) + resting + setAside.flatMap(\.plays)
             pinned = pinned.filter { counts($0.play) }
             setAside = []
             return waits.isEmpty ? .keepGoing : .outage(waits)
+        }
+
+        /// Sends one play of `plays` alone before anything else, to tell a
+        /// play the server fails on from the service being down without a
+        /// whole search: the newest play that never counted a try, the least
+        /// likely to be the bad one. Each flush in a row whose play alone
+        /// failed picks the next one (`probeTurn`), so a bad play can't pass
+        /// for an outage for good.
+        private mutating func probe(_ plays: [ScrobbleRecord], _ message: SendText) {
+            let fresh = plays.filter { !countedBefore.contains(ObjectIdentifier($0)) }
+            let candidates = Array((fresh.isEmpty ? plays : fresh).reversed())
+            let play = candidates[probeTurn % candidates.count]
+            probing = (plays.filter { $0 !== play }, message)
+            batches.insert(Batch(plays: [play], role: .probe), at: 0)
         }
 
         /// A play a server error was pinned on counts a try if the service
@@ -729,18 +778,22 @@ public final class ScrobbleQueue {
         }
 
         /// Ends the flush for this service. A pinned play counts a try
-        /// (`counts`) or waits. Halves set aside, and a held half nothing
-        /// resolved, wait like the service was down.
+        /// (`counts`) or waits. Halves set aside, and a held half or the
+        /// rest of a batch nothing resolved, wait like the service was down.
         mutating func finish(_ fail: ([ScrobbleRecord], Failure) -> Void) {
             for pin in pinned {
                 fail([pin.play], Failure(pin.message, transient: !counts(pin.play)))
             }
-            for half in setAside + (held.map { [$0] } ?? []) {
+            var unresolved = setAside
+            if let held { unresolved.append(held) }
+            if let probing { unresolved.append(probing) }
+            for half in unresolved {
                 fail(half.plays, Failure(half.message, transient: true))
             }
             pinned = []
             setAside = []
             held = nil
+            probing = nil
         }
 
         /// Each half holds a play the server fails on, or the service is
@@ -774,9 +827,9 @@ public final class ScrobbleQueue {
             }
         }
 
-        /// A search still has halves to send.
+        /// A search still has a play alone or halves to send.
         private var isSearching: Bool {
-            held != nil || batches.contains { $0.role != .plain }
+            held != nil || probing != nil || batches.contains { $0.role != .plain }
         }
     }
 
@@ -904,6 +957,7 @@ public final class ScrobbleQueue {
 
     private func noteTookPlay(_ service: ServiceKind, now: Date) {
         defaults.set(now, forKey: Self.lastTookPlayKey(service))
+        failedProbes[service] = nil
     }
 
     // MARK: Managing records
