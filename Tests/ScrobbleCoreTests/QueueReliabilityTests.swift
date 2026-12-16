@@ -1312,6 +1312,59 @@ final class QueueReliabilityTests: XCTestCase {
         XCTAssertNotEqual(listenbrainzLater.status.listenbrainz, .notConnected, "a ListenBrainz token is stored now")
         XCTAssertEqual(listenbrainzLater.status.lastfm, .ok)
     }
+
+    // MARK: Plays deleted during the search
+
+    /// Sends `count` plays at the longest wait, "Track 1" to "Track <count>",
+    /// to `service` alone. It fails on "Track 1" and takes every other play.
+    /// The newest play, which goes alone first, is deleted while it's out.
+    /// Returns "Track 1".
+    private func deleteThePlaySentAlone(of count: Int, to service: ServiceKind) async throws -> ScrobbleRecord {
+        container = try ModelContainerFactory.inMemory()
+        defaults = MemoryDefaults()
+        let container = self.container!
+        let newest = "Track \(count)"
+        let isLastFM = service == .lastfm
+        let owner = LockedBox<ScrobbleQueue?>(nil)
+        let transport = ClosureTransport({ request in
+            let tracks = isLastFM ? request.scrobbledTracks : request.listenedTracks
+            if tracks.contains("Track 1") { return Self.serverError }
+            return isLastFM ? Self.lastfmAnswer(tracks.count) : Self.lbOK
+        }, whileOut: { request in
+            guard (isLastFM ? request.scrobbledTracks : request.listenedTracks) == [newest] else { return }
+            await MainActor.run {
+                let records = (try? container.mainContext.fetch(FetchDescriptor<ScrobbleRecord>())) ?? []
+                for record in records where record.track == newest { owner.value?.delete(record) }
+            }
+        })
+        let queue = isLastFM
+            ? queue(lastfm: transport, listenbrainz: StubTransport(), token: LockedBox(nil))
+            : queue(lastfm: StubTransport(), listenbrainz: transport, sessionKey: LockedBox(nil))
+        owner.value = queue
+        let records = try storeAtLongestWait(count)
+
+        _ = await queue.flush(now: now)
+        XCTAssertEqual(try container.mainContext.fetchCount(FetchDescriptor<ScrobbleRecord>()), count - 1)
+        let sent = transport.requests.map { isLastFM ? $0.scrobbledTracks : $0.listenedTracks }
+        XCTAssertEqual(sent.dropFirst().first, [newest], "\(service): the newest play goes alone first")
+        return records[0]
+    }
+
+    // The play sent alone was deleted while the service answered. A deleted
+    // play's answer was taken as ListenBrainz taking a play, so the rest of
+    // its batch, failing, counted a try. Only a play still stored counts as
+    // taken.
+    func testDeletedHalfIsNotTakenAsProofTheServiceWorks() async throws {
+        for service in [ServiceKind.lastfm, .listenbrainz] {
+            let bad = try await deleteThePlaySentAlone(of: 2, to: service)
+            XCTAssertEqual(bad.attempts, 0, "\(service): nothing taken in this flush")
+            XCTAssertEqual(bad.transientFailures, RetryPolicy.transientSchedule.count + 1, "\(service): it waits")
+
+            // With another play taken in the flush, the failure is the play's.
+            let found = try await deleteThePlaySentAlone(of: 3, to: service)
+            XCTAssertEqual(found.attempts, 1, "\(service): Track 2 was taken")
+        }
+    }
 }
 
 // MARK: - Helpers
@@ -1329,20 +1382,25 @@ extension QueueReliabilityTests {
 
 /// Answers each request with what `respond` returns for it, for tests whose
 /// answer depends on the request (which plays it carries, whether the
-/// network is up).
+/// network is up). `whileOut` runs before the answer, as the user would act
+/// while the request is out.
 private final class ClosureTransport: HTTPTransport, @unchecked Sendable {
     private let lock = NSLock()
     private var recorded: [URLRequest] = []
     private let respond: @Sendable (URLRequest) -> StubTransport.Response
+    private let whileOut: (@Sendable (URLRequest) async -> Void)?
 
     var requests: [URLRequest] { lock.withLock { recorded } }
 
-    init(_ respond: @escaping @Sendable (URLRequest) -> StubTransport.Response) {
+    init(_ respond: @escaping @Sendable (URLRequest) -> StubTransport.Response,
+         whileOut: (@Sendable (URLRequest) async -> Void)? = nil) {
         self.respond = respond
+        self.whileOut = whileOut
     }
 
     func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         lock.withLock { recorded.append(request) }
+        await whileOut?(request)
         let response = respond(request)
         if let error = response.error { throw error }
         let http = HTTPURLResponse(

@@ -563,15 +563,19 @@ public final class ScrobbleQueue {
             do {
                 let type: ListenType = plays.count == 1 ? .single : .import
                 try await listenbrainz.submit(plays.map(\.scrobble), as: type, token: token)
+                // Plays deleted while the request was out don't show the
+                // service takes plays, as on Last.fm.
+                var tookSome = false
                 for record in plays where isStored(record) {
                     record.listenbrainzSent = true
                     accepted(record)
                     report.listenbrainzSent += 1
+                    tookSome = true
                 }
                 if isCurrent() { status.listenbrainz = .ok }
-                noteTookPlay(.listenbrainz, now: now)
+                if tookSome { noteTookPlay(.listenbrainz, now: now) }
                 save()
-                plan.noteAnswer(tookPlays: true)
+                plan.noteAnswer(tookPlays: tookSome)
             } catch ListenBrainzError.badRequest(let message) where isCurrent() {
                 plan.noteAnswer(tookPlays: false)
                 if plays.count > 1 {
@@ -710,10 +714,10 @@ public final class ScrobbleQueue {
         }
 
         /// The service answered a request that carried plays, and took some
-        /// (`tookPlays`) or none. Taking plays shows it's back, so the plays
-        /// waiting on it go out too. Any answer means the rest of a batch
-        /// whose play went alone, or a held half, is what a server error is
-        /// about.
+        /// that are still stored (`tookPlays`) or none. Taking plays shows
+        /// it's back, so the plays waiting on it go out too. Any answer means
+        /// the rest of a batch whose play went alone, or a held half, is what
+        /// a server error is about.
         mutating func noteAnswer(tookPlays: Bool) {
             if tookPlays {
                 tookAPlay = true
