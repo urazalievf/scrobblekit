@@ -1,0 +1,68 @@
+import XCTest
+@testable import ScrobbleCore
+
+/// The charts keep their layout whichever period shows: the facts row is
+/// sized for the widest any period can say.
+final class ChartsLayoutTests: XCTestCase {
+    private var calendar: Calendar = {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "America/Chicago")!
+        calendar.firstWeekday = 1
+        calendar.locale = Locale(identifier: "en_US")
+        return calendar
+    }()
+
+    /// Tuesday, December 15, 2026, 3:22 PM in Chicago.
+    private let now = ISO8601DateFormatter().date(from: "2026-12-15T15:22:00-06:00")!
+
+    /// Characters stand in for points.
+    private func templates() -> [ReportRange: ChartFacts.Row] {
+        Dictionary(uniqueKeysWithValues: ChartFacts.widest(now: now, calendar: calendar) { CGFloat($0.count) }.map { ($0.range, $0) })
+    }
+
+    private func days(of component: Calendar.Component) -> [DateInterval] {
+        let year = calendar.dateInterval(of: .year, for: now)!
+        return ListeningReport.slices(of: year, by: .day, calendar: calendar).compactMap {
+            calendar.dateInterval(of: component, for: $0)
+        }
+    }
+
+    func testEveryPeriodHasATemplate() {
+        XCTAssertEqual(Set(templates().keys), Set(ReportRange.allCases))
+    }
+
+    func testPeriodTemplatesAreTheWidestEachPeriodCanSay() {
+        let rows = templates()
+        let locale = Locale(identifier: "en_US")
+        for (range, component) in [(ReportRange.day, Calendar.Component.day), (.week, .weekOfYear), (.month, .month)] {
+            let widest = days(of: component).map { DayLabel.period(range, $0, calendar: calendar, locale: locale).count }.max()!
+            XCTAssertEqual(rows[range]!.period.count, widest, "\(range)")
+        }
+        XCTAssertEqual(rows[.day]!.period.count, "Wednesday, September 30".count)
+        XCTAssertEqual(rows[.month]!.period, "September 2026")
+        XCTAssertEqual(rows[.year]!.period, "2026")
+        XCTAssertEqual(rows[.allTime]!.period, "Since 2026")
+    }
+
+    func testFactTemplatesAreTheWidestEachPeriodCanSay() {
+        let rows = templates()
+        // A day has no daily average.
+        XCTAssertEqual(rows[.day]!.facts.count, 1)
+        XCTAssertTrue(rows[.day]!.facts[0].hasPrefix("Busiest: "))
+        XCTAssertEqual(rows[.week]!.facts, [ChartFacts.perDay(999), "Busiest: Wednesday"])
+        XCTAssertEqual(rows[.year]!.facts, [ChartFacts.perDay(999), "Busiest: September"])
+        XCTAssertEqual(rows[.allTime]!.facts, [ChartFacts.perDay(999), "Busiest: 2026"])
+
+        let hours = ListeningReport.slices(of: calendar.dateInterval(of: .day, for: now)!, by: .hour, calendar: calendar)
+        XCTAssertEqual(rows[.day]!.facts[0].count, hours.map { ChartFacts.busiest($0, .day, calendar: calendar).count }.max())
+        let monthDays = days(of: .day).map { ChartFacts.busiest($0.start, .month, calendar: calendar).count }.max()
+        XCTAssertEqual(rows[.month]!.facts.last!.count, monthDays)
+    }
+
+    func testDailyAveragesAreWholeFromTen() {
+        XCTAssertEqual(ChartFacts.perDay(999), "999 a day")
+        XCTAssertEqual(ChartFacts.perDay(12.4), "12 a day")
+        XCTAssertEqual(ChartFacts.perDay(4.24), "4.2 a day")
+        XCTAssertEqual(ChartFacts.perDay(3), "3 a day")
+    }
+}

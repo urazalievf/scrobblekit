@@ -1,5 +1,10 @@
 import Charts
 import SwiftUI
+#if canImport(UIKit)
+import UIKit
+#elseif canImport(AppKit)
+import AppKit
+#endif
 
 /// Which list the charts show under the activity chart.
 public enum TopKind: String, CaseIterable, Identifiable, Sendable {
@@ -183,36 +188,10 @@ public struct ChartsView: View {
                     ProgressView().controlSize(.small)
                 }
             }
-            FactsRow(period: DayLabel.period(report, calendar: .reports), facts: facts(report))
+            FactsRow(period: DayLabel.period(report, calendar: .reports), facts: ChartFacts.facts(report, now: Date()))
                 .foregroundStyle(.secondary)
         }
         .accessibilityElement(children: .combine)
-    }
-
-    /// "23 a day" and "Busiest: Saturday": what Last.fm's reports lead with.
-    private func facts(_ report: ListeningReport) -> [String] {
-        guard report.plays > 0 else { return [] }
-        var facts: [String] = []
-        if let perDay = report.averagePerDay(now: Date(), calendar: .reports) {
-            facts.append(perDay >= 10 ? "\(Int(perDay.rounded()).formatted()) a day" : "\(perDay.formatted(.number.precision(.fractionLength(0...1)))) a day")
-        }
-        // The busiest slice of a sample says little about the whole period.
-        if report.sampleSize == nil, let busiest = report.activity.max(by: { $0.plays < $1.plays }),
-           busiest.plays > 0, report.activity.count > 1 {
-            facts.append("Busiest: \(busiestName(busiest.start, report.range))")
-        }
-        return facts
-    }
-
-    private func busiestName(_ date: Date, _ range: ReportRange) -> String {
-        let style = Self.reportStyle
-        return switch range {
-        case .day: date.formatted(style.hour())
-        case .week: date.formatted(style.weekday(.wide))
-        case .month: date.formatted(style.month(.abbreviated).day())
-        case .year: date.formatted(style.month(.wide))
-        case .allTime: date.formatted(style.year())
-        }
     }
 
     /// Dates in the reports' calendar, so a month or year reads as the one
@@ -299,37 +278,190 @@ public struct ChartsView: View {
     }
 }
 
-/// The period and its facts ("Dec 6 – 12", "23 a day", "Busiest: Saturday")
-/// on one line whatever they say, so the chart under them never moves: a
-/// pill that doesn't fit is cut short. Stacked only at accessibility text
-/// sizes, which is decided by the text size, not by what the pills say.
+/// The words of the facts row, apart from the view: "23 a day",
+/// "Busiest: Saturday", and the widest each period can say.
+enum ChartFacts {
+    /// A period's widest label and facts.
+    struct Row: Equatable, Sendable {
+        let range: ReportRange
+        let period: String
+        let facts: [String]
+    }
+
+    /// "23 a day", "4.5 a day".
+    static func perDay(_ perDay: Double) -> String {
+        perDay >= 10
+            ? "\(Int(perDay.rounded()).formatted()) a day"
+            : "\(perDay.formatted(.number.precision(.fractionLength(0...1)))) a day"
+    }
+
+    /// "Busiest: 10 PM", "Busiest: Saturday", "Busiest: Dec 6",
+    /// "Busiest: September", "Busiest: 2025".
+    static func busiest(_ date: Date, _ range: ReportRange, calendar: Calendar = .reports) -> String {
+        let style = Date.FormatStyle(locale: calendar.locale ?? .current, calendar: calendar, timeZone: calendar.timeZone)
+        let name = switch range {
+        case .day: date.formatted(style.hour())
+        case .week: date.formatted(style.weekday(.wide))
+        case .month: date.formatted(style.month(.abbreviated).day())
+        case .year: date.formatted(style.month(.wide))
+        case .allTime: date.formatted(style.year())
+        }
+        return "Busiest: \(name)"
+    }
+
+    /// "23 a day" and "Busiest: Saturday": what Last.fm's reports lead with.
+    static func facts(_ report: ListeningReport, now: Date, calendar: Calendar = .reports) -> [String] {
+        guard report.plays > 0 else { return [] }
+        var facts: [String] = []
+        if let perDay = report.averagePerDay(now: now, calendar: calendar) {
+            facts.append(self.perDay(perDay))
+        }
+        // The busiest slice of a sample says little about the whole period.
+        if report.sampleSize == nil, let busiest = report.activity.max(by: { $0.plays < $1.plays }),
+           busiest.plays > 0, report.activity.count > 1 {
+            facts.append(self.busiest(busiest.start, report.range, calendar: calendar))
+        }
+        return facts
+    }
+
+    /// For each period, the widest label and facts it can show in the year
+    /// of `now`, by `width`. A daily average is given three digits.
+    static func widest(now: Date, calendar: Calendar = .reports, width: (String) -> CGFloat) -> [Row] {
+        let locale = calendar.locale ?? .current
+        guard let year = calendar.dateInterval(of: .year, for: now),
+              let today = calendar.dateInterval(of: .day, for: now) else { return [] }
+        let days = ListeningReport.slices(of: year, by: .day, calendar: calendar)
+        let months = ListeningReport.slices(of: year, by: .month, calendar: calendar)
+        let hours = ListeningReport.slices(of: today, by: .hour, calendar: calendar)
+        let weekdays = DayLabel.week(containing: now, calendar: calendar)
+
+        func widest(_ texts: [String]) -> String {
+            texts.max { width($0) < width($1) } ?? ""
+        }
+        func period(_ range: ReportRange, of component: Calendar.Component, at dates: [Date]) -> String {
+            widest(dates.compactMap { calendar.dateInterval(of: component, for: $0) }
+                .map { DayLabel.period(range, $0, calendar: calendar, locale: locale) })
+        }
+        func busiest(_ range: ReportRange, at dates: [Date]) -> String {
+            widest(dates.map { self.busiest($0, range, calendar: calendar) })
+        }
+        let perDay = self.perDay(999)
+        return [
+            Row(range: .day, period: period(.day, of: .day, at: days), facts: [busiest(.day, at: hours)]),
+            Row(range: .week, period: period(.week, of: .weekOfYear, at: days),
+                facts: [perDay, busiest(.week, at: weekdays)]),
+            Row(range: .month, period: period(.month, of: .month, at: months),
+                facts: [perDay, busiest(.month, at: days)]),
+            Row(range: .year, period: DayLabel.period(.year, year, calendar: calendar, locale: locale),
+                facts: [perDay, busiest(.year, at: months)]),
+            Row(range: .allTime, period: DayLabel.period(.allTime, year, calendar: calendar, locale: locale),
+                facts: [perDay, busiest(.allTime, at: [year.start])]),
+        ]
+    }
+
+    /// `widest`, measured once in the system font with even digits, as the
+    /// row draws them. Only which text is widest matters, not its size.
+    static let templates: [Row] = {
+        #if canImport(UIKit)
+        let font = UIFont.monospacedDigitSystemFont(ofSize: 15, weight: .medium)
+        #else
+        let font = NSFont.monospacedDigitSystemFont(ofSize: 15, weight: .medium)
+        #endif
+        return widest(now: Date()) { ($0 as NSString).size(withAttributes: [.font: font]).width }
+    }()
+}
+
+/// The period and its facts ("Dec 6 – 12", "23 a day", "Busiest: Saturday").
+/// Laid out for the widest any period can say (`ChartFacts.templates`), so
+/// switching periods never moves the chart under it and no pill is ever cut
+/// short: on one line when every period's widest fits; otherwise the pills
+/// go under the period, for every period; at accessibility sizes each fact
+/// gets a line. Decided by the text size and the width, never by what this
+/// period says. Hidden templates keep the room of facts a period lacks
+/// (a day has no daily average, an empty period no facts at all).
 struct FactsRow: View {
     let period: String
     let facts: [String]
+    var templates: [ChartFacts.Row] = ChartFacts.templates
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
-        if dynamicTypeSize.isAccessibilitySize {
-            stacked
-        } else {
-            HStack(spacing: 8) {
-                periodText
-                    .lineLimit(1)
-                    .layoutPriority(1)
-                ForEach(facts, id: \.self) { pill($0, stacked: false) }
+        Group {
+            if dynamicTypeSize.isAccessibilitySize {
+                stacked
+            } else {
+                ViewThatFits(in: .horizontal) {
+                    oneLine
+                    twoLines
+                    stacked
+                }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func periodText(_ text: String) -> some View {
+        Text(text).font(.subheadline.weight(.medium)).monospacedDigit()
+    }
+
+    private var oneLine: some View {
+        ZStack(alignment: .leading) {
+            ForEach(templates, id: \.range) { line($0.period, $0.facts).hidden() }
+                .accessibilityHidden(true)
+            line(period, facts)
         }
     }
 
-    private var periodText: some View {
-        Text(period).font(.subheadline.weight(.medium)).monospacedDigit()
+    private func line(_ period: String, _ facts: [String]) -> some View {
+        HStack(spacing: 8) {
+            periodText(period).lineLimit(1)
+            pills(facts)
+        }
+        .fixedSize()
+    }
+
+    private func pills(_ facts: [String]) -> some View {
+        HStack(spacing: 8) {
+            ForEach(facts, id: \.self) { pill($0, stacked: false) }
+        }
+    }
+
+    private var twoLines: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ZStack(alignment: .leading) {
+                ForEach(templates, id: \.range) { periodText($0.period).lineLimit(1).fixedSize().hidden() }
+                    .accessibilityHidden(true)
+                periodText(period).lineLimit(1)
+            }
+            ZStack(alignment: .leading) {
+                ForEach(templates, id: \.range) { pills($0.facts).fixedSize().hidden() }
+                    .accessibilityHidden(true)
+                pills(facts).fixedSize()
+            }
+        }
     }
 
     private var stacked: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            periodText.fixedSize(horizontal: false, vertical: true)
-            ForEach(facts, id: \.self) { pill($0, stacked: true) }
+        let slots = templates.map(\.facts.count).max() ?? 0
+        return VStack(alignment: .leading, spacing: 6) {
+            ZStack(alignment: .topLeading) {
+                ForEach(templates, id: \.range) {
+                    periodText($0.period).fixedSize(horizontal: false, vertical: true).hidden()
+                }
+                .accessibilityHidden(true)
+                periodText(period).fixedSize(horizontal: false, vertical: true)
+            }
+            ForEach(0..<slots, id: \.self) { slot in
+                ZStack(alignment: .topLeading) {
+                    ForEach(templates.filter { $0.facts.count > slot }, id: \.range) {
+                        pill($0.facts[slot], stacked: true).hidden()
+                    }
+                    .accessibilityHidden(true)
+                    if slot < facts.count {
+                        pill(facts[slot], stacked: true)
+                    }
+                }
+            }
         }
     }
 

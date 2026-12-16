@@ -327,13 +327,19 @@ public enum DayLabel {
     /// "Dec 1 – 7" for a week, "December 2026", "2026", "Since 2024".
     public static func period(_ report: ListeningReport, calendar: Calendar = .current,
                               locale: Locale = .current) -> String {
+        period(report.range, report.period, calendar: calendar, locale: locale)
+    }
+
+    /// `period` for a range and its interval, without a report.
+    static func period(_ range: ReportRange, _ period: DateInterval, calendar: Calendar = .current,
+                       locale: Locale = .current) -> String {
         let style = Date.FormatStyle(locale: locale, calendar: calendar, timeZone: calendar.timeZone)
-        let start = report.period.start
-        switch report.range {
+        let start = period.start
+        switch range {
         case .day:
             return start.formatted(style.weekday(.wide).month(.wide).day())
         case .week:
-            return days(report.period, calendar: calendar, locale: locale)
+            return days(period, calendar: calendar, locale: locale)
         case .month:
             return start.formatted(style.month(.wide).year())
         case .year:
