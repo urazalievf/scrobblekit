@@ -13,7 +13,7 @@ import Foundation
 /// transient wait, the queue splits the batch to find the play, which counts
 /// a try in a flush where the service took another play. Sent alone after
 /// that, it also counts while the service took a play in the last 15
-/// minutes.
+/// minutes, unless a new play has failed the same way since.
 public enum RetryPolicy {
     public static let schedule: [TimeInterval] = [30, 2 * 60, 10 * 60, 60 * 60, 6 * 60 * 60, 24 * 60 * 60]
     public static let transientSchedule: [TimeInterval] = [30, 2 * 60, 10 * 60, 60 * 60]

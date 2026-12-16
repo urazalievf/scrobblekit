@@ -1205,6 +1205,37 @@ final class QueueReliabilityTests: XCTestCase {
         XCTAssertFalse(bad.permanentlyFailed)
     }
 
+    // An outage can start within 15 minutes of the service taking a play.
+    // The pinned play, retried alone at 30 s, 2 and 10 minutes, counted a
+    // try each time though new plays were failing the same way. Once a play
+    // that never counted fails like that, the lone play doesn't count until
+    // the service takes a play again.
+    func testOutageSoonAfterATakeDoesNotCountTheLonePlay() async throws {
+        let down = LockedBox(false)
+        let (lastfm, lb) = choking(on: "Track 1", down: down)
+        let queue = queue(lastfm: lastfm, listenbrainz: lb)
+        let bad = try await pinTrackOne(queue)
+
+        down.value = true
+        let fresh = listen("Fresh", at: now + 5)
+        _ = await queue.flush(now: now + 5)
+        XCTAssertEqual(lastfm.requests.last?.scrobbledTracks, ["Fresh"])
+        XCTAssertEqual(fresh.attempts, 0)
+
+        let window: TimeInterval = 15 * 60
+        var clock = now + 5
+        var alone = 0
+        while clock < now + window {
+            clock = [bad, fresh].compactMap(\.nextAttemptAt).min()! + 1
+            _ = await queue.flush(now: clock)
+            if lastfm.requests.last?.scrobbledTracks == ["Track 1"] { alone += 1 }
+        }
+        XCTAssertGreaterThanOrEqual(alone, 1, "the play went alone")
+        XCTAssertEqual(bad.attempts, 1, "an outage isn't the play's fault")
+        XCTAssertEqual(fresh.attempts, 0)
+        XCTAssertFalse(bad.permanentlyFailed)
+    }
+
     // MARK: What an outage costs
 
     /// Stores `count` plays that have all waited the longest wait, due now.

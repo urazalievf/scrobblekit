@@ -521,6 +521,7 @@ public final class ScrobbleQueue {
         }
         plan.finish(fail)
         if plan.probeFailed { noteFailedProbe(.lastfm) }
+        if plan.newPlayFailedUnanswered { noteNewPlayFailed(.lastfm, now: now) }
     }
 
     /// Error 13 says Last.fm's signature didn't match: the shared secret
@@ -623,6 +624,7 @@ public final class ScrobbleQueue {
         }
         plan.finish(fail)
         if plan.probeFailed { noteFailedProbe(.listenbrainz) }
+        if plan.newPlayFailedUnanswered { noteNewPlayFailed(.listenbrainz, now: now) }
     }
 
     /// A server error, with nothing in this flush to show the service
@@ -651,7 +653,10 @@ public final class ScrobbleQueue {
     /// The exception is a play that counted a try before, sent alone: once
     /// pinned, a bad play is mostly retried on its own, and if that never
     /// counted it would take weeks to give up. It counts when the service
-    /// took a play in the 15 minutes before this flush (`tookRecently`).
+    /// took a play in the 15 minutes before this flush (`tookRecently`) and
+    /// no play that never counted a try has had a server error since, in a
+    /// flush where nothing was taken: that's an outage that began after the
+    /// take, and an outage never counts a try.
     private struct SendPlan {
         struct Batch {
             enum Role { case plain, probe, firstHalf, secondHalf }
@@ -673,7 +678,8 @@ public final class ScrobbleQueue {
         private var batches: [Batch]
         private var waiting: [ScrobbleRecord]
         private let size: Int
-        /// The service took a play in the 15 minutes before this flush.
+        /// The service took a play in the 15 minutes before this flush, and
+        /// no outage was seen since (`ScrobbleQueue.tookRecently`).
         private let tookRecently: Bool
         /// The plays that had counted a try when the flush started. Read
         /// once, here: a play deleted later in the flush mustn't be read.
@@ -683,6 +689,8 @@ public final class ScrobbleQueue {
         private let probeTurn: Int
         /// The play sent alone failed too, with nothing taken in this flush.
         private(set) var probeFailed = false
+        /// A batch with a play that never counted a try got a server error.
+        private var newPlayFailed = false
         /// The rest of a batch whose play is out alone, until it answers.
         private var probing: (plays: [ScrobbleRecord], message: SendText)?
         /// A first half that got a server error, until its other half
@@ -741,6 +749,7 @@ public final class ScrobbleQueue {
         }
 
         mutating func serverError(on batch: Batch, message: SendText) -> ServerErrorStep {
+            if batch.plays.contains(where: { !countedBefore.contains(ObjectIdentifier($0)) }) { newPlayFailed = true }
             /// Plays of the batch whose play went alone and failed.
             var resting: [ScrobbleRecord] = []
             switch batch.role {
@@ -792,10 +801,15 @@ public final class ScrobbleQueue {
 
         /// A play a server error was pinned on counts a try if the service
         /// took a play in this flush, or if it took one in the 15 minutes
-        /// before and this play had counted a try already.
+        /// before, this play had counted a try already and no play that
+        /// never counted got a server error since.
         private func counts(_ play: ScrobbleRecord) -> Bool {
-            tookAPlay || (tookRecently && countedBefore.contains(ObjectIdentifier(play)))
+            tookAPlay || (tookRecently && !newPlayFailed && countedBefore.contains(ObjectIdentifier(play)))
         }
+
+        /// A play that never counted a try got a server error and the
+        /// service took nothing in this flush: it looks down.
+        var newPlayFailedUnanswered: Bool { newPlayFailed && !tookAPlay }
 
         /// Ends the flush for this service. A pinned play counts a try
         /// (`counts`) or waits. Halves set aside, and a held half or the
@@ -967,12 +981,22 @@ public final class ScrobbleQueue {
 
     private static func lastTookPlayKey(_ service: ServiceKind) -> String { "queue.lastTookPlay.\(service.rawValue)" }
 
-    /// The service took a play in the 15 minutes before `now`. Kept across
+    private static func newPlayFailedKey(_ service: ServiceKind) -> String { "queue.newPlayFailed.\(service.rawValue)" }
+
+    /// The service took a play in the 15 minutes before `now`, and no play
+    /// that never counted a try got a server error since in a flush where
+    /// it took nothing (an outage that began after the take). Kept across
     /// launches; a time after `now` (the clock was set back) doesn't count.
     private func tookRecently(_ service: ServiceKind, now: Date) -> Bool {
         guard let last = defaults.object(forKey: Self.lastTookPlayKey(service)) as? Date else { return false }
         let age = now.timeIntervalSince(last)
-        return age >= 0 && age < Self.recentlyTookWindow
+        guard age >= 0 && age < Self.recentlyTookWindow else { return false }
+        guard let failed = defaults.object(forKey: Self.newPlayFailedKey(service)) as? Date else { return true }
+        return last > failed
+    }
+
+    private func noteNewPlayFailed(_ service: ServiceKind, now: Date) {
+        defaults.set(now, forKey: Self.newPlayFailedKey(service))
     }
 
     private func noteTookPlay(_ service: ServiceKind, now: Date) {
