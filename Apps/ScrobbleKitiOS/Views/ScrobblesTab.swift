@@ -199,9 +199,10 @@ struct StatusCard: View {
     }
 
     /// Sync, or Retry when failed plays are the headline: they can be on any
-    /// day, so the list's swipe actions are no way to find them all. As wide
-    /// as the wider of the two whatever it shows, with the spinner in the
-    /// icon's place, so the headline beside it never re-wraps.
+    /// day, so the list's swipe actions are no way to find them all. The
+    /// icon and the word each keep the room of the wider of their two forms,
+    /// with the spinner in the icon's place, so the button is one width
+    /// whatever it shows and the headline beside it never re-wraps.
     private var syncButton: some View {
         let retries = shown.failuresLead
         let syncing = shown.isSyncing
@@ -210,19 +211,24 @@ struct StatusCard: View {
                 if retries { await model.retryFailed() } else { await model.sync() }
             }
         } label: {
-            ZStack {
-                syncLabel(symbol: "arrow.clockwise", title: "Retry").hidden()
-                syncLabel(symbol: "arrow.triangle.2.circlepath", title: "Sync").hidden()
-                HStack(spacing: 5) {
-                    Image(systemName: "arrow.triangle.2.circlepath")
-                        .hidden()
-                        .overlay {
-                            if syncing {
-                                ProgressView().controlSize(.mini).tint(.white)
-                            } else {
-                                Image(systemName: retries ? "arrow.clockwise" : "arrow.triangle.2.circlepath")
-                            }
-                        }
+            HStack(spacing: 5) {
+                ZStack {
+                    Image(systemName: "arrow.triangle.2.circlepath").hidden()
+                    Image(systemName: "arrow.clockwise").hidden()
+                }
+                .overlay {
+                    if syncing {
+                        // Shown only while the button is disabled: grey, so
+                        // it reads on the pale disabled capsule in light mode
+                        // and the dark one in dark mode.
+                        ProgressView().controlSize(.mini).tint(Color(.secondaryLabel))
+                    } else {
+                        Image(systemName: retries ? "arrow.clockwise" : "arrow.triangle.2.circlepath")
+                    }
+                }
+                ZStack {
+                    Text("Retry").hidden()
+                    Text("Sync").hidden()
                     Text(retries ? "Retry" : "Sync")
                 }
             }
@@ -233,13 +239,6 @@ struct StatusCard: View {
         .controlSize(.small)
         .disabled(syncing)
         .accessibilityHint(retries ? Text("Sends the failed scrobbles again") : Text(""))
-    }
-
-    private func syncLabel(symbol: String, title: String) -> some View {
-        HStack(spacing: 5) {
-            Image(systemName: symbol)
-            Text(title)
-        }
     }
 
     @ViewBuilder
