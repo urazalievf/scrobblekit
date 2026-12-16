@@ -57,6 +57,12 @@ final class ScreenCopyTests: XCTestCase {
         XCTAssertEqual(ServiceKind.listenbrainz.tagline, "Free, with a MusicBrainz account.")
         XCTAssertEqual(ServiceKind.lastfm.tagline, "Needs a Last.fm account and an API key.")
 
+        for text in [MusicAccessCopy.notAllowedYet, MusicAccessCopy.off, MusicAccessCopy.restricted] {
+            assertShort(text, "MusicAccessCopy")
+            // The state, not the button's words.
+            XCTAssertFalse(text.hasPrefix("Allow"), text)
+        }
+
         for code in [10, 13, 26, 33, 99] {
             assertShort(RejectedKeyCopy.title(code), "RejectedKeyCopy.title(\(code))")
             for listenbrainz in [true, false] {

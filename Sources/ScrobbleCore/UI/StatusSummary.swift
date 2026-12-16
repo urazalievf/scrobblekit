@@ -60,6 +60,14 @@ public struct StatusSummary: Sendable, Equatable {
     }
 }
 
+/// The iPhone status card's headline while Apple Music access is missing.
+/// It says the state; the button under it says what to do.
+public enum MusicAccessCopy {
+    public static let notAllowedYet = "ScrobbleKit can't see your plays yet"
+    public static let off = "Apple Music access is off"
+    public static let restricted = "Apple Music access is restricted"
+}
+
 public enum CoverArt {
     /// Cover Art Archive's 250 px front image for a MusicBrainz release.
     public static func url(releaseMBID: String) -> URL? {

@@ -1,17 +1,19 @@
 import MusicKit
+import ScrobbleCore
 import SwiftUI
 import UIKit
 
 /// What Apple Music access means for capture, in the words the status card,
 /// Settings and onboarding use.
 extension MusicAuthorization.Status {
-    /// The status card's headline, or nil when access is allowed.
+    /// The status card's headline, or nil when access is allowed. The
+    /// state only: the button under it asks.
     var headline: String? {
         switch self {
         case .authorized: nil
-        case .denied: "Apple Music access is off"
-        case .restricted: "Apple Music access is restricted"
-        default: "Allow Apple Music access"
+        case .denied: MusicAccessCopy.off
+        case .restricted: MusicAccessCopy.restricted
+        default: MusicAccessCopy.notAllowedYet
         }
     }
 
