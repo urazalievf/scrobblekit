@@ -39,6 +39,10 @@ public struct ChartsView: View {
     @State private var reports: [Key: ListeningReport] = [:]
     @State private var failures: [Key: String] = [:]
     @State private var loading: Set<Key> = []
+    /// The period shown before this one. While a period loads for the first
+    /// time, that one stays on screen, dimmed, so nothing collapses to a
+    /// spinner and back.
+    @State private var shownBefore: Key?
 
     private struct Key: Hashable {
         let range: ReportRange
@@ -83,12 +87,14 @@ public struct ChartsView: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
 
-                if let report = reports[key(range)] {
+                let current = reports[key(range)]
+                let previous = current == nil && failures[key(range)] == nil ? shownBefore.flatMap { reports[$0] } : nil
+                if let report = current ?? previous {
                     // The last good report stays, with what went wrong loading it again.
-                    if let failure = failures[key(range)] {
+                    if current != nil, let failure = failures[key(range)] {
                         failureNote(failure)
                     }
-                    content(report)
+                    content(report, waiting: current == nil)
                         .transition(.opacity)
                 } else if let failure = failures[key(range)] {
                     ContentUnavailableView {
@@ -112,6 +118,11 @@ public struct ChartsView: View {
         .animation(.smooth, value: range)
         .animation(.smooth, value: reports[key(range)])
         .task(id: TaskKey(range: range, refreshID: refreshID, source: sourceLabel)) { await refresh(range) }
+        .onChange(of: range) { old, _ in
+            // Only a period that was on screen; one left before it loaded
+            // leaves the one before it.
+            if reports[key(old)] != nil { shownBefore = key(old) }
+        }
         .onChange(of: sourceLabel) {
             reports = reports.filter { $0.key.source == sourceLabel }
             failures = failures.filter { $0.key.source == sourceLabel }
@@ -143,53 +154,61 @@ public struct ChartsView: View {
         .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
     }
 
+    /// `waiting`: `report` is the period shown before, dimmed while the
+    /// chosen one loads; the spinner says so.
     @ViewBuilder
-    private func content(_ report: ListeningReport) -> some View {
+    private func content(_ report: ListeningReport, waiting: Bool) -> some View {
         #if os(macOS)
         HStack(alignment: .top, spacing: 28) {
             VStack(alignment: .leading, spacing: 16) {
-                headline(report)
-                ActivityChart(report: report).frame(height: 170)
-                note(report)
+                headline(report, waiting: waiting)
+                ActivityChart(report: report).frame(height: 170).dimmed(waiting)
+                note(report).dimmed(waiting)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             top(report)
+                .dimmed(waiting)
                 .frame(width: 290)
         }
         #else
-        headline(report)
-        ActivityChart(report: report).frame(height: 150)
-        note(report)
-        top(report)
+        headline(report, waiting: waiting)
+        ActivityChart(report: report).frame(height: 150).dimmed(waiting)
+        note(report).dimmed(waiting)
+        top(report).dimmed(waiting)
         #endif
         Text(report.fromStatistics ? "From ListenBrainz's statistics, which update about once a day." : sourceLabel)
             .font(.caption2)
             .foregroundStyle(.tertiary)
+            .dimmed(waiting)
     }
 
-    private func headline(_ report: ListeningReport) -> some View {
+    private func headline(_ report: ListeningReport, waiting: Bool) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                HStack(alignment: .firstTextBaseline, spacing: 0) {
-                    Text(report.plays, format: .number)
-                        .contentTransition(.numericText(value: Double(report.plays)))
-                    // Only the newest plays could be counted; there are more.
-                    if report.playsAreLowerBound {
-                        Text("+")
+                Group {
+                    HStack(alignment: .firstTextBaseline, spacing: 0) {
+                        Text(report.plays, format: .number)
+                            .contentTransition(.numericText(value: Double(report.plays)))
+                        // Only the newest plays could be counted; there are more.
+                        if report.playsAreLowerBound {
+                            Text("+")
+                        }
                     }
+                    .font(.system(size: 42, weight: .bold, design: .rounded))
+                    .monospacedDigit()
+                    Text(report.plays == 1 ? "scrobble" : "scrobbles")
+                        .font(.title3.weight(.semibold))
+                        .foregroundStyle(.secondary)
                 }
-                .font(.system(size: 42, weight: .bold, design: .rounded))
-                .monospacedDigit()
-                Text(report.plays == 1 ? "scrobble" : "scrobbles")
-                    .font(.title3.weight(.semibold))
-                    .foregroundStyle(.secondary)
+                .dimmed(waiting)
                 Spacer()
-                if loading.contains(key(report.range)) {
+                if waiting || loading.contains(key(range)) {
                     ProgressView().controlSize(.small)
                 }
             }
             FactsRow(period: DayLabel.period(report, calendar: .reports), facts: ChartFacts.facts(report, now: Date()))
                 .foregroundStyle(.secondary)
+                .dimmed(waiting)
         }
         .accessibilityElement(children: .combine)
     }
@@ -275,6 +294,14 @@ public struct ChartsView: View {
             if (error as? URLError)?.code == .cancelled { return }
             failures[slot] = ConnectionMessage.text(for: error, service: "ListenBrainz")
         }
+    }
+}
+
+private extension View {
+    /// The period shown before, faded and out of VoiceOver's way while the
+    /// chosen one loads.
+    func dimmed(_ waiting: Bool) -> some View {
+        opacity(waiting ? 0.35 : 1).accessibilityHidden(waiting)
     }
 }
 
