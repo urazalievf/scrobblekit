@@ -18,7 +18,7 @@ extension KeychainError: LocalizedError {
     public var errorDescription: String? {
         switch self {
         case .unexpectedStatus(errSecMissingEntitlement):
-            "This copy of ScrobbleKit can't use the Keychain (error -34018), so it can't keep your login. Install the signed release, or build with your team selected in Signing & Capabilities."
+            "This build can't use the Keychain. Install the signed app, or sign it with your team."
         case .unexpectedStatus(errSecInteractionNotAllowed):
             "The Keychain is locked. Unlock your device and try again."
         case .unexpectedStatus(let status):

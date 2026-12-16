@@ -1,3 +1,4 @@
+import Security
 import XCTest
 @testable import ScrobbleCore
 
@@ -17,6 +18,20 @@ final class ErrorCopyTests: XCTestCase {
 
     func testListenBrainzUnreachableNote() {
         assertPlain(RecentPlaysSync.listenbrainzUnreachableNote, "the note while ListenBrainz can't be read")
+    }
+
+    // MARK: What a failing Shortcuts action shows
+
+    // Shortcuts shows an error's own description when an action fails.
+    // These said what to do in up to 180 characters, one with a code.
+    func testLongErrorDescriptionsAreShortAndPlain() {
+        let errors: [Error] = [
+            LastFMError.invalidAPIKey, LastFMError.invalidSignature, LastFMError.proRequired,
+            ListenBrainzError.invalidToken, KeychainError.unexpectedStatus(errSecMissingEntitlement),
+        ]
+        for error in errors {
+            assertPlain(error.localizedDescription, "\(error)'s description")
+        }
     }
 
     // MARK: Why Last.fm didn't count a play
