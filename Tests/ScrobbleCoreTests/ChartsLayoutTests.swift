@@ -2,7 +2,8 @@ import XCTest
 @testable import ScrobbleCore
 
 /// The charts keep their layout whichever period shows: the facts row is
-/// sized for the widest any period can say.
+/// sized for the widest any period can say, and a period without plays keeps
+/// its y-axis.
 final class ChartsLayoutTests: XCTestCase {
     private var calendar: Calendar = {
         var calendar = Calendar(identifier: .gregorian)
@@ -64,5 +65,22 @@ final class ChartsLayoutTests: XCTestCase {
         XCTAssertEqual(ChartFacts.perDay(12.4), "12 a day")
         XCTAssertEqual(ChartFacts.perDay(4.24), "4.2 a day")
         XCTAssertEqual(ChartFacts.perDay(3), "3 a day")
+    }
+
+    // MARK: Y-axis
+
+    private func buckets(_ plays: [Int]) -> [ActivityBucket] {
+        plays.enumerated().map { ActivityBucket(start: now.addingTimeInterval(Double($0.offset) * 3600), plays: $0.element) }
+    }
+
+    func testAPeriodWithoutPlaysKeepsItsYAxis() {
+        let empty = ChartAxis.emptyY(for: buckets([0, 0, 0, 0]))
+        XCTAssertEqual(empty, ChartAxis.EmptyY(top: 4, marks: [0, 2, 4]))
+        XCTAssertEqual(ChartAxis.emptyY(for: []), empty, "no slices at all")
+    }
+
+    func testAPeriodWithPlaysLetsTheChartPickItsAxis() {
+        XCTAssertNil(ChartAxis.emptyY(for: buckets([0, 1, 0])))
+        XCTAssertNil(ChartAxis.emptyY(for: buckets([26, 12, 6, 0, 0, 0, 0])))
     }
 }

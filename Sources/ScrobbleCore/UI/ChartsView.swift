@@ -478,11 +478,29 @@ struct FactsRow: View {
     }
 }
 
+/// The activity chart's y-axis, apart from the view.
+enum ChartAxis {
+    /// A y-axis set by hand: from 0 to `top`, marked at `marks`.
+    struct EmptyY: Equatable {
+        let top: Int
+        let marks: [Int]
+    }
+
+    /// A period without plays still gets an axis, 0 to 4 marked at 0, 2
+    /// and 4, so its labels and gridlines sit where a period with plays has
+    /// them and the plot keeps its width. Nil once there are plays: the
+    /// chart picks the axis.
+    static func emptyY(for activity: [ActivityBucket]) -> EmptyY? {
+        activity.contains { $0.plays > 0 } ? nil : EmptyY(top: 4, marks: [0, 2, 4])
+    }
+}
+
 /// Scrobbles per hour, day, month or year of the period.
 struct ActivityChart: View {
     let report: ListeningReport
 
     var body: some View {
+        let emptyY = ChartAxis.emptyY(for: report.activity)
         Chart(report.activity, id: \.start) { bucket in
             BarMark(
                 x: .value("When", bucket.start, unit: report.range.slice, calendar: .reports),
@@ -492,22 +510,33 @@ struct ActivityChart: View {
             .foregroundStyle(Color.accentColor.gradient)
             .cornerRadius(3)
         }
+        // Chosen by the chart once there are plays; reaching `top` without.
+        .chartYScale(domain: .automatic(includesZero: true, dataType: Int.self) { values in
+            if let emptyY { values.append(emptyY.top) }
+        })
         .chartXAxis {
             AxisMarks(values: axisValues) { _ in
                 AxisValueLabel(format: axisFormat, centered: report.range != .day && report.range != .month)
             }
         }
         .chartYAxis {
-            AxisMarks(position: .trailing, values: .automatic(desiredCount: 3)) { value in
-                AxisGridLine()
-                AxisValueLabel {
-                    if let plays = value.as(Double.self), plays == plays.rounded() {
-                        AxisCount(plays: Int(plays))
-                    }
-                }
+            if let emptyY {
+                AxisMarks(position: .trailing, values: emptyY.marks) { yMark($0) }
+            } else {
+                AxisMarks(position: .trailing, values: .automatic(desiredCount: 3)) { yMark($0) }
             }
         }
         .accessibilityLabel("Scrobbles over \(report.range == .day ? "the day" : "the period")")
+    }
+
+    @AxisMarkBuilder
+    private func yMark(_ value: AxisValue) -> some AxisMark {
+        AxisGridLine()
+        AxisValueLabel {
+            if let plays = value.as(Double.self), plays == plays.rounded() {
+                AxisCount(plays: Int(plays))
+            }
+        }
     }
 
     private var axisValues: AxisMarkValues {
