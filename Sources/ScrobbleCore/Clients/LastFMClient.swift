@@ -119,7 +119,7 @@ extension LastFMError: LocalizedError {
         case .proRequired:
             "This needs Last.fm Pro on the API key's account. Scrobbling still works."
         case .api(_, let message):
-            message.isEmpty ? "Last.fm couldn't do that. Try again later." : message
+            ConnectionMessage.plainServerMessage(message) ?? "Last.fm couldn't do that. Try again later."
         case .httpStatus:
             "Last.fm isn't answering right now. Try again later."
         case .unexpectedResponse:
