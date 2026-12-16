@@ -1265,6 +1265,28 @@ final class QueueReliabilityTests: XCTestCase {
         XCTAssertEqual(queue.status.listenbrainz, .failing("ListenBrainz isn't answering. ScrobbleKit will try again."))
     }
 
+    // A backlog of several batches went out a batch a flush during an
+    // outage, each with its own play sent alone: two requests a batch an
+    // hour, about 40 an hour for 1,000 plays. Once a play sent alone failed,
+    // the service counts as down for an hour without sending another, so an
+    // hour costs one request a batch of due plays plus one.
+    func testOutageCostsOnePlayAloneAnHour() async throws {
+        let lastfm = ClosureTransport { _ in Self.serverError }
+        let lb = ClosureTransport { _ in Self.serverError }
+        let records = try storeAtLongestWait(150)
+        var clock = now
+        for _ in 0..<120 {
+            // Every minute, as on a Mac, each time as after a relaunch.
+            _ = await queue(lastfm: lastfm, listenbrainz: lb).flush(now: clock)
+            clock = clock + 60
+        }
+        // Each hour: Last.fm's first batch and one play alone, then the
+        // plays ListenBrainz's larger batch didn't already cover.
+        XCTAssertEqual(lastfm.requests.map(\.scrobbledTracks.count), [50, 1, 50, 50, 1, 50])
+        XCTAssertEqual(lb.requests.map(\.listenedTracks.count), [100, 1, 50, 100, 1, 50])
+        XCTAssertTrue(records.allSatisfy { $0.attempts == 0 && !$0.lastfmSent && !$0.listenbrainzSent })
+    }
+
     // The play sent alone is the newest that never counted a try. When it's
     // the play the server fails on, the next flush sends another one alone,
     // so a bad play can't pass for an outage and hold the rest back for good.

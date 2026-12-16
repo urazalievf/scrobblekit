@@ -113,6 +113,9 @@ public final class ScrobbleQueue {
     /// How long after a service took a play a server error on a play sent
     /// alone is still that play's, not an outage (`SendPlan`).
     static let recentlyTookWindow: TimeInterval = 15 * 60
+    /// How long after a play sent alone failed, with nothing taken, a
+    /// service counts as down without sending another (`SendPlan.probe`).
+    private static let probeRest: TimeInterval = 60 * 60
     /// The longest a server's Retry-After holds all of a service's plays.
     private static let longestServiceHold: TimeInterval = 24 * 60 * 60
 
@@ -429,7 +432,8 @@ public final class ScrobbleQueue {
         /// is about a play, not the key (`signatureErrorRejectsKey`).
         var keyWorks = false
         var plan = SendPlan(due: due, waiting: waiting, size: Self.lastfmBatchSize,
-                            tookRecently: tookRecently(.lastfm, now: now), probeTurn: failedProbes(.lastfm))
+                            tookRecently: tookRecently(.lastfm, now: now), probeTurn: failedProbes(.lastfm),
+                            probeFailedRecently: probeFailedRecently(.lastfm, now: now))
         sending: while let next = plan.next() {
             if Task.isCancelled { return }
             // The key or the login changed mid-flush: the next flush sends
@@ -520,7 +524,7 @@ public final class ScrobbleQueue {
             }
         }
         plan.finish(fail)
-        if plan.probeFailed { noteFailedProbe(.lastfm) }
+        if plan.probeFailed { noteFailedProbe(.lastfm, now: now) }
         if plan.newPlayFailedUnanswered { noteNewPlayFailed(.lastfm, now: now) }
     }
 
@@ -554,7 +558,8 @@ public final class ScrobbleQueue {
         guard !isHeld(.listenbrainz, now: now) else { return }
         var plan = SendPlan(due: due, waiting: waiting, size: Self.listenbrainzBatchSize,
                             tookRecently: tookRecently(.listenbrainz, now: now),
-                            probeTurn: failedProbes(.listenbrainz))
+                            probeTurn: failedProbes(.listenbrainz),
+                            probeFailedRecently: probeFailedRecently(.listenbrainz, now: now))
         sending: while let next = plan.next() {
             if Task.isCancelled { return }
             // Disconnected or connected to another account mid-flush: the
@@ -623,7 +628,7 @@ public final class ScrobbleQueue {
             }
         }
         plan.finish(fail)
-        if plan.probeFailed { noteFailedProbe(.listenbrainz) }
+        if plan.probeFailed { noteFailedProbe(.listenbrainz, now: now) }
         if plan.newPlayFailedUnanswered { noteNewPlayFailed(.listenbrainz, now: now) }
     }
 
@@ -647,8 +652,10 @@ public final class ScrobbleQueue {
     /// show the scrobble endpoint works. With nothing taken in the flush yet,
     /// one play of the batch goes alone first (`probe`): if it fails too,
     /// the service looks down, and its plays wait and sending stops after
-    /// two requests. A search that ends before any play went through looks
-    /// like an outage the same way.
+    /// two requests. For an hour after that, until the service takes a play,
+    /// a batch's server error is taken for the outage without another play
+    /// alone. A search that ends before any play went through looks like an
+    /// outage the same way.
     ///
     /// The exception is a play that counted a try before, sent alone: once
     /// pinned, a bad play is mostly retried on its own, and if that never
@@ -687,6 +694,9 @@ public final class ScrobbleQueue {
         /// How many flushes in a row the play sent alone failed for this
         /// service; `probe` picks another play each time.
         private let probeTurn: Int
+        /// A play sent alone failed in the hour before this flush, and the
+        /// service took nothing since.
+        private let probeFailedRecently: Bool
         /// The play sent alone failed too, with nothing taken in this flush.
         private(set) var probeFailed = false
         /// A batch with a play that never counted a try got a server error.
@@ -704,12 +714,16 @@ public final class ScrobbleQueue {
         /// later flush.
         private var setAside: [(plays: [ScrobbleRecord], message: SendText)] = []
 
-        init(due: [ScrobbleRecord], waiting: [ScrobbleRecord], size: Int, tookRecently: Bool, probeTurn: Int) {
+        init(
+            due: [ScrobbleRecord], waiting: [ScrobbleRecord], size: Int, tookRecently: Bool, probeTurn: Int,
+            probeFailedRecently: Bool
+        ) {
             batches = due.chunked(into: size).map { Batch(plays: $0) }
             self.waiting = waiting
             self.size = size
             self.tookRecently = tookRecently
             self.probeTurn = probeTurn
+            self.probeFailedRecently = probeFailedRecently
             countedBefore = Set((due + waiting).filter { $0.attempts > 0 }.map(ObjectIdentifier.init))
         }
 
@@ -772,6 +786,8 @@ public final class ScrobbleQueue {
                 guard batch.plays.contains(where: RetryPolicy.reachedTransientCap) else { return .outage(batch.plays) }
                 if tookAPlay || batch.plays.count == 1 {
                     search(batch.plays, message)
+                } else if probeFailedRecently {
+                    return .outage(batch.plays)
                 } else {
                     probe(batch.plays, message)
                 }
@@ -1002,6 +1018,7 @@ public final class ScrobbleQueue {
     private func noteTookPlay(_ service: ServiceKind, now: Date) {
         defaults.set(now, forKey: Self.lastTookPlayKey(service))
         defaults.removeObject(forKey: Self.failedProbesKey(service))
+        defaults.removeObject(forKey: Self.probeFailedKey(service))
     }
 
     private static func failedProbesKey(_ service: ServiceKind) -> String { "queue.failedProbes.\(service.rawValue)" }
@@ -1014,8 +1031,20 @@ public final class ScrobbleQueue {
         defaults.integer(forKey: Self.failedProbesKey(service))
     }
 
-    private func noteFailedProbe(_ service: ServiceKind) {
+    private static func probeFailedKey(_ service: ServiceKind) -> String { "queue.probeFailed.\(service.rawValue)" }
+
+    /// A play sent alone failed in the `probeRest` before `now`, and the
+    /// service took nothing since. Kept across launches; a time after `now`
+    /// (the clock was set back) doesn't count.
+    private func probeFailedRecently(_ service: ServiceKind, now: Date) -> Bool {
+        guard let failed = defaults.object(forKey: Self.probeFailedKey(service)) as? Date else { return false }
+        let age = now.timeIntervalSince(failed)
+        return age >= 0 && age < Self.probeRest
+    }
+
+    private func noteFailedProbe(_ service: ServiceKind, now: Date) {
         defaults.set(failedProbes(service) + 1, forKey: Self.failedProbesKey(service))
+        defaults.set(now, forKey: Self.probeFailedKey(service))
     }
 
     private static func notBeforeKey(_ service: ServiceKind) -> String { "queue.notBefore.\(service.rawValue)" }
