@@ -116,6 +116,7 @@ enum BrowserDays {
 
 /// The week strip and the chosen day's plays, for one week's records.
 private struct WeekSections<Actions: View>: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Query private var records: [ScrobbleRecord]
     @Binding var day: Date
     let week: DateInterval
@@ -157,21 +158,43 @@ private struct WeekSections<Actions: View>: View {
                 }
             }
         } header: {
-            HStack(alignment: .firstTextBaseline) {
-                Text(DayLabel.title(for: shown, now: today))
-                    .font(.headline)
-                    .foregroundStyle(.primary)
-                Spacer()
-                if !plays.isEmpty {
-                    Text("\(plays.count.formatted()) \(plays.count == 1 ? "scrobble" : "scrobbles")")
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                        .contentTransition(.numericText(value: Double(plays.count)))
+            Group {
+                if dynamicTypeSize.isAccessibilitySize {
+                    // The count gets a line of its own rather than breaking
+                    // "scrobbles" beside the day. The line stays on a day
+                    // without plays, so the header keeps its height.
+                    VStack(alignment: .leading, spacing: 2) {
+                        dayTitle(shown)
+                        playCount(plays.count)
+                            .opacity(plays.isEmpty ? 0 : 1)
+                            .accessibilityHidden(plays.isEmpty)
+                    }
+                } else {
+                    HStack(alignment: .firstTextBaseline) {
+                        dayTitle(shown)
+                        Spacer()
+                        if !plays.isEmpty {
+                            playCount(plays.count)
+                        }
+                    }
                 }
             }
             .textCase(nil)
         }
         .animation(.smooth, value: plays.map(\.id))
+    }
+
+    private func dayTitle(_ day: Date) -> some View {
+        Text(DayLabel.title(for: day, now: today))
+            .font(.headline)
+            .foregroundStyle(.primary)
+    }
+
+    private func playCount(_ count: Int) -> some View {
+        Text("\(count.formatted()) \(count == 1 ? "scrobble" : "scrobbles")")
+            .font(.caption.monospacedDigit())
+            .foregroundStyle(.secondary)
+            .contentTransition(.numericText(value: Double(count)))
     }
 }
 
