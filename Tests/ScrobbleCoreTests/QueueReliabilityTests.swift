@@ -1389,6 +1389,40 @@ final class QueueReliabilityTests: XCTestCase {
         XCTAssertEqual(old.lastfmIgnored, 3)
         XCTAssertTrue(limited.allSatisfy { !$0.lastfmSent && $0.retryAfter == limitEnds && $0.attempts == 0 })
     }
+
+    // MARK: A server's Retry-After
+
+    // A Retry-After held only the plays of the batch it answered: the next
+    // flush sent ListenBrainz the other batches at once, before the wait it
+    // asked for was over.
+    func testRetryAfterHoldsEveryPlayForThatService() async throws {
+        let answers = LockedBox(0)
+        let listenbrainz = ClosureTransport { _ in
+            answers.value += 1
+            if answers.value > 1 { return Self.lbOK }
+            return .json(#"{"code":429}"#, status: 429, headers: ["Retry-After": "120"])
+        }
+        let lastfm = ClosureTransport { Self.lastfmAnswer($0.scrobbledTracks.count) }
+        let queue = queue(lastfm: lastfm, listenbrainz: listenbrainz)
+        let plays = try store(250)
+        _ = await queue.flush(now: now)
+        XCTAssertEqual(listenbrainz.requests.map(\.listenedTracks.count), [100], "sending stops at the 429")
+        XCTAssertEqual(lastfm.requests.count, 5)
+
+        // A minute later, even on Sync Now, ListenBrainz isn't asked yet;
+        // Last.fm still gets the new play.
+        let fresh = listen("Fresh", at: now + 60)
+        _ = await queue.flush(now: now + 60, retryingWaits: true)
+        XCTAssertEqual(listenbrainz.requests.count, 1, "the wait ListenBrainz asked for holds every play")
+        XCTAssertEqual(lastfm.requests.last?.scrobbledTracks, ["Fresh"])
+        XCTAssertTrue(fresh.lastfmSent)
+        XCTAssertTrue(plays.allSatisfy { $0.attempts == 0 && !$0.listenbrainzSent })
+
+        _ = await queue.flush(now: now + 121)
+        XCTAssertEqual(listenbrainz.requests.map(\.listenedTracks.count), [100, 100, 100, 51])
+        XCTAssertTrue(plays.allSatisfy(\.listenbrainzSent))
+        XCTAssertTrue(fresh.listenbrainzSent)
+    }
 }
 
 // MARK: - Helpers

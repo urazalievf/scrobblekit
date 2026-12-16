@@ -117,6 +117,8 @@ public final class ScrobbleQueue {
     /// How long after a service took a play a server error on a play sent
     /// alone is still that play's, not an outage (`SendPlan`).
     static let recentlyTookWindow: TimeInterval = 15 * 60
+    /// The longest a server's Retry-After holds all of a service's plays.
+    private static let longestServiceHold: TimeInterval = 24 * 60 * 60
 
     /// `lastfm` is nil when no API key is configured; Last.fm is then skipped.
     public init(
@@ -284,7 +286,9 @@ public final class ScrobbleQueue {
     /// Once a service takes a play, the plays waiting on it only because of
     /// transient errors go to it in the same flush, server-asked waits
     /// (Retry-After, Last.fm's daily limit) included: the service just showed
-    /// it's back. A wait after a counted try is kept.
+    /// it's back. A wait after a counted try is kept. ListenBrainz's
+    /// Retry-After holds all its plays, not only the batch it answered: it
+    /// isn't sent anything until the wait ends.
     ///
     /// With `retryingWaits` (Sync Now, pull to refresh, the Sync intent),
     /// plays waiting only on transient errors are due now instead of when
@@ -548,6 +552,9 @@ public final class ScrobbleQueue {
         }
         /// The token is still the one this flush started with.
         func isCurrent() -> Bool { credentials().listenbrainzToken == token }
+        // ListenBrainz asked to wait: none of its plays go until then, not
+        // only the batch it answered, and Sync Now doesn't change that.
+        guard !isHeld(.listenbrainz, now: now) else { return }
         var plan = SendPlan(due: due, waiting: waiting, size: Self.listenbrainzBatchSize,
                             tookRecently: tookRecently(.listenbrainz, now: now),
                             probeTurn: failedProbes[.listenbrainz, default: 0])
@@ -611,6 +618,7 @@ public final class ScrobbleQueue {
                     fail(waitingPlays, Failure(Self.describe(error, service: "ListenBrainz"), transient: true))
                 } else if case .failing(let message) = handleListenBrainz(error) {
                     let delay: TimeInterval? = if case ListenBrainzError.rateLimited(let after) = error { after } else { nil }
+                    if let delay, delay > 0 { hold(.listenbrainz, for: delay, now: now) }
                     fail(waitingPlays, Failure(Self.describe(error, service: "ListenBrainz", status: message),
                                                transient: RetryPolicy.isTransient(error), minimumDelay: delay))
                 }
@@ -974,6 +982,22 @@ public final class ScrobbleQueue {
     private func noteTookPlay(_ service: ServiceKind, now: Date) {
         defaults.set(now, forKey: Self.lastTookPlayKey(service))
         failedProbes[service] = nil
+    }
+
+    private static func notBeforeKey(_ service: ServiceKind) -> String { "queue.notBefore.\(service.rawValue)" }
+
+    /// The service asked (Retry-After) not to be sent plays before a time
+    /// after `now`. Kept across launches; a time more than a day away (the
+    /// clock was set back) doesn't hold.
+    private func isHeld(_ service: ServiceKind, now: Date) -> Bool {
+        guard let notBefore = defaults.object(forKey: Self.notBeforeKey(service)) as? Date else { return false }
+        let left = notBefore.timeIntervalSince(now)
+        return left > 0 && left <= Self.longestServiceHold
+    }
+
+    private func hold(_ service: ServiceKind, for delay: TimeInterval, now: Date) {
+        let notBefore = now.addingTimeInterval(min(delay, Self.longestServiceHold))
+        defaults.set(notBefore, forKey: Self.notBeforeKey(service))
     }
 
     // MARK: Managing records
