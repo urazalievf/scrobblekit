@@ -53,8 +53,11 @@ final class AppModel {
     @ObservationIgnored private let poller = RecentPlaysPoller(pages: 4)
     @ObservationIgnored private let recentSync: RecentPlaysSync
     /// Plays the foreground monitor saw start in the last few hours, so a
-    /// Recently Played check doesn't store them a second time.
-    @ObservationIgnored private var seenLive = SeenLivePlays()
+    /// Recently Played check doesn't store them a second time. Saved after
+    /// every change and read back at launch: iOS may kill the app while it's
+    /// away, and a background check may run in a launch of its own.
+    @ObservationIgnored private var seenLive: SeenLivePlays
+    @ObservationIgnored private let seenLiveStore = PlaybackStateStore()
     /// The sync under way. Every caller joins it rather than starting another.
     @ObservationIgnored private var syncTask: Task<FlushReport, Never>?
     /// The user asked for this sync (Sync, pull to refresh, the Sync
@@ -96,6 +99,7 @@ final class AppModel {
         UserDefaults.standard.register(defaults: [Keys.ignoreOtherDevices: true])
         ignoreOtherDevices = UserDefaults.standard.bool(forKey: Keys.ignoreOtherDevices)
         lastSync = UserDefaults.standard.object(forKey: Keys.lastSync) as? Date
+        seenLive = seenLiveStore.seenLivePlays()
 
         // Filled into Info.plist at build time from .env by scripts/inject-lastfm-keys.sh.
         lastfm = LastFMAccount(builtIn: LastFMAPIKeys.builtIn(info: Bundle.main.infoDictionary))
@@ -220,6 +224,7 @@ final class AppModel {
 
     private func handle(_ event: PlaybackTracker.Event) {
         seenLive.note(event)
+        seenLiveStore.save(seenLive)
         switch event {
         case .nowPlaying(let scrobble):
             Task {
