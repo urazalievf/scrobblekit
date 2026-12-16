@@ -21,11 +21,12 @@ public enum ServiceKind: String, CaseIterable, Identifiable, Hashable, Sendable 
         }
     }
 
-    /// One line for a settings row or onboarding.
+    /// What connecting needs, in one line, for choosing a service during
+    /// onboarding.
     public var tagline: String {
         switch self {
-        case .listenbrainz: "Free and open, run by the nonprofit MetaBrainz."
-        case .lastfm: "The original scrobbling service."
+        case .listenbrainz: "Free, with a MusicBrainz account."
+        case .lastfm: "Needs a Last.fm account and an API key."
         }
     }
 
@@ -95,6 +96,12 @@ public enum AccountCopy {
     public static let lastfmKeyPrivacy = "Kept in your Keychain and sent only to Last.fm."
     public static let lastfmNoKey = "Free, and it can import your Last.fm history."
     public static let listenbrainzTokenPrivacy = "Checked with ListenBrainz, then kept in your Keychain."
+    /// Step 1's links: the keys already made, and a new one.
+    public static let lastfmAPIAccountsLink = "Your API Accounts"
+    public static let lastfmCreateKeyLink = "Create API Account"
+    /// Under the key form when step 1 isn't on screen (replacing a key).
+    public static let lastfmFindKeyLink = "Find a key you already made"
+    public static let lastfmUseListenBrainz = "No key? Use ListenBrainz instead"
 }
 
 /// The notice both apps show when Last.fm stopped taking the API key.

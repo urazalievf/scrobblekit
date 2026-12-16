@@ -35,10 +35,10 @@ struct ListenBrainzAccountScreen: View {
     var body: some View {
         Form {
             Section {
+                // No line under the name: step 1 says what connecting needs.
                 AccountHeader(
                     kind: .listenbrainz,
                     title: model.listenbrainzUser ?? "ListenBrainz",
-                    subtitle: model.listenbrainzUser == nil ? ServiceKind.listenbrainz.tagline : nil,
                     status: model.listenbrainzStatus
                 )
             }
@@ -250,9 +250,11 @@ struct LastFMAccountScreen: View {
     private var keyNeeded: some View {
         Section("How to connect") {
             SetupStep(1, "Get a Last.fm API key", detail: AccountCopy.lastfmKeyWhere) {
-                HStack(spacing: 16) {
-                    Link("Your API Accounts", destination: ServiceLinks.lastfmAPIAccounts)
-                    Link("Create One", destination: ServiceLinks.lastfmCreateAPIAccount)
+                // Side by side when they fit, one above the other when they
+                // don't (large text, a small iPhone), so no word breaks.
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 16) { keyLinks }
+                    VStack(alignment: .leading, spacing: 8) { keyLinks }
                 }
                 .font(.callout.weight(.semibold))
                 .padding(.top, 2)
@@ -260,6 +262,12 @@ struct LastFMAccountScreen: View {
             SetupStep(2, "Paste the API key and shared secret")
             SetupStep(3, "Log in with Last.fm")
         }
+    }
+
+    @ViewBuilder
+    private var keyLinks: some View {
+        Link(AccountCopy.lastfmAPIAccountsLink, destination: ServiceLinks.lastfmAPIAccounts)
+        Link(AccountCopy.lastfmCreateKeyLink, destination: ServiceLinks.lastfmCreateAPIAccount)
     }
 
     @ViewBuilder
@@ -291,7 +299,10 @@ struct LastFMAccountScreen: View {
         } footer: {
             VStack(alignment: .leading, spacing: 6) {
                 Text(AccountCopy.lastfmKeyPrivacy)
-                Link("Find a key you already made", destination: ServiceLinks.lastfmAPIAccounts)
+                // Without a key, step 1 above already links to the same page.
+                if lastfm.keys != nil {
+                    Link(AccountCopy.lastfmFindKeyLink, destination: ServiceLinks.lastfmAPIAccounts)
+                }
             }
         }
     }
@@ -302,7 +313,7 @@ struct LastFMAccountScreen: View {
             NavigationLink(value: ServiceKind.listenbrainz) {
                 Label {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Use ListenBrainz instead").fontWeight(.semibold)
+                        Text(AccountCopy.lastfmUseListenBrainz).fontWeight(.semibold)
                         Text(AccountCopy.lastfmNoKey).font(.caption).foregroundStyle(.secondary)
                     }
                 } icon: {

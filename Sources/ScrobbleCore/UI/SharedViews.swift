@@ -240,6 +240,7 @@ public struct ScrobbleRowView: View {
     let artworkSize: CGFloat
     let time: TimeStyle
     @Environment(\.connectedServices) private var connected
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     public init(record: ScrobbleRecord, artworkSize: CGFloat = 36, time: TimeStyle = .dayAware) {
         self.record = record
@@ -253,30 +254,90 @@ public struct ScrobbleRowView: View {
     }
 
     public var body: some View {
-        HStack(spacing: 10) {
-            ArtworkView(releaseMBID: record.releaseMBID, size: artworkSize)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(record.track).font(.callout.weight(.medium)).lineLimit(1)
-                Text(record.artist).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                // An old error stops mattering once every connected service has the play.
-                if let error = record.lastError, record.needsRetry(for: connected) {
-                    Text(error).font(.caption2)
-                        .foregroundStyle(record.sendingStopped ? .red : .orange).lineLimit(1)
-                }
-            }
-            Spacer(minLength: 8)
-            VStack(alignment: .trailing, spacing: 4) {
-                Text(time == .clock ? DayLabel.time(record.listenedAt) : DayLabel.short(for: record.listenedAt))
-                    .font(.caption2.monospacedDigit()).foregroundStyle(.secondary).lineLimit(1)
-                // Each badge already keeps room for its mark on the right.
-                HStack(spacing: 3) {
-                    ForEach(Self.badges(for: connected)) { service in
-                        ServiceBadge(service, sent: record.isSent(to: service), failed: record.hasFailed(on: service))
+        Group {
+            if dynamicTypeSize.isAccessibilitySize {
+                stacked
+            } else {
+                HStack(spacing: 10) {
+                    ArtworkView(releaseMBID: record.releaseMBID, size: artworkSize)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(record.track).font(.callout.weight(.medium)).lineLimit(1)
+                        Text(record.artist).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        error(lines: 1)
+                    }
+                    Spacer(minLength: 8)
+                    VStack(alignment: .trailing, spacing: 4) {
+                        timeText
+                        badges
                     }
                 }
             }
         }
         .padding(.vertical, 2)
         .contentShape(Rectangle())
+    }
+
+    /// At accessibility sizes: the title and artist take the width beside
+    /// the artwork and wrap, and the time and send state get a line of their
+    /// own under them, so neither is cut short.
+    private var stacked: some View {
+        HStack(alignment: .top, spacing: 10) {
+            ArtworkView(releaseMBID: record.releaseMBID, size: artworkSize)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(record.track).font(.callout.weight(.medium)).lineLimit(3)
+                Text(record.artist).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                error(lines: 3)
+                // Side by side when the longest time fits beside the
+                // badges, else one above the other: the same for every row.
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) { timeSlot; badges }
+                    VStack(alignment: .leading, spacing: 4) { timeSlot; badges }
+                }
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+        }
+    }
+
+    /// The time, never cut short, in room for the longest it can say.
+    private var timeSlot: some View {
+        ZStack(alignment: .leading) {
+            ForEach(time == .clock ? Self.clockTemplates : [], id: \.self) { Text(verbatim: $0).hidden() }
+                .accessibilityHidden(true)
+            timeText
+        }
+        .font(.caption2.monospacedDigit())
+        .fixedSize()
+    }
+
+    /// The widest times of day, morning and evening, in the user's format.
+    private static let clockTemplates: [String] = {
+        let calendar = Calendar.current
+        let today = calendar.startOfDay(for: Date())
+        return [10, 22].compactMap { calendar.date(bySettingHour: $0, minute: 58, second: 0, of: today) }
+            .map { DayLabel.time($0) }
+    }()
+
+    /// An old error stops mattering once every connected service has the play.
+    @ViewBuilder
+    private func error(lines: Int) -> some View {
+        if let error = record.lastError, record.needsRetry(for: connected) {
+            Text(error).font(.caption2)
+                .foregroundStyle(record.sendingStopped ? .red : .orange).lineLimit(lines)
+        }
+    }
+
+    private var timeText: some View {
+        Text(time == .clock ? DayLabel.time(record.listenedAt) : DayLabel.short(for: record.listenedAt))
+            .font(.caption2.monospacedDigit()).foregroundStyle(.secondary).lineLimit(1)
+    }
+
+    /// Each badge already keeps room for its mark on the right.
+    private var badges: some View {
+        HStack(spacing: 3) {
+            ForEach(Self.badges(for: connected)) { service in
+                ServiceBadge(service, sent: record.isSent(to: service), failed: record.hasFailed(on: service))
+            }
+        }
     }
 }

@@ -46,11 +46,21 @@ final class ScreenCopyTests: XCTestCase {
 
     func testNoLongCopy() {
         for text in [AccountCopy.lastfmKeyWhere, AccountCopy.lastfmKeyPrivacy, AccountCopy.lastfmNoKey,
-                     AccountCopy.listenbrainzTokenPrivacy] {
+                     AccountCopy.listenbrainzTokenPrivacy, AccountCopy.lastfmAPIAccountsLink,
+                     AccountCopy.lastfmCreateKeyLink, AccountCopy.lastfmFindKeyLink, AccountCopy.lastfmUseListenBrainz] {
             assertShort(text, "AccountCopy")
         }
         for kind in ServiceKind.allCases {
             assertShort(kind.tagline, "\(kind.name) tagline")
+        }
+        // What connecting needs, not a slogan.
+        XCTAssertEqual(ServiceKind.listenbrainz.tagline, "Free, with a MusicBrainz account.")
+        XCTAssertEqual(ServiceKind.lastfm.tagline, "Needs a Last.fm account and an API key.")
+
+        for text in [MusicAccessCopy.notAllowedYet, MusicAccessCopy.off, MusicAccessCopy.restricted] {
+            assertShort(text, "MusicAccessCopy")
+            // The state, not the button's words.
+            XCTAssertFalse(text.hasPrefix("Allow"), text)
         }
 
         for code in [10, 13, 26, 33, 99] {
