@@ -35,6 +35,11 @@ struct SettingsView: View {
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                     }
+                    if model.ignoreOtherDevices && listenbrainzConnected, let error = model.otherDevicesError {
+                        Text(error)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
                 } header: {
                     Text("Capture")
                 } footer: {
