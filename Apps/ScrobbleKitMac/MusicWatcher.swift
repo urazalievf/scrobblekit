@@ -7,7 +7,8 @@ import ScrobbleCore
 /// while a track plays.
 ///
 /// At launch, if Music is already playing, the current track is read once
-/// with AppleScript (no notification arrives until something changes).
+/// with AppleScript (no notification arrives until something changes). The
+/// same read runs after the Mac wakes.
 @MainActor
 final class MusicWatcher {
     static let notification = Notification.Name("com.apple.Music.playerInfo")
@@ -18,6 +19,7 @@ final class MusicWatcher {
     private var tracker = PlaybackTracker()
     private var observer: NSObjectProtocol?
     private var sleepObserver: NSObjectProtocol?
+    private var wakeObserver: NSObjectProtocol?
     private var quitObserver: NSObjectProtocol?
     private var timer: Timer?
     private let onEvent: (PlaybackTracker.Event) -> Void
@@ -49,6 +51,14 @@ final class MusicWatcher {
         ) { [weak self] _ in
             MainActor.assumeIsolated { self?.pauseForSleep() }
         }
+        // Music can play on after wake without a notice, and the clock
+        // stopped for the sleep would stay stopped: the play would never
+        // count. Read what Music is doing, as at launch.
+        wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.readAfterWake() }
+        }
         // Music can crash or be force-quit mid-track without a "Stopped"
         // notice. End the play then, or the clock keeps running with Music
         // gone: the track would scrobble, then restart every track length.
@@ -57,7 +67,7 @@ final class MusicWatcher {
         ) { [weak self] notification in
             let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
             guard app?.bundleIdentifier == Self.bundleID else { return }
-            MainActor.assumeIsolated { self?.musicQuit() }
+            MainActor.assumeIsolated { self?.endPlay() }
         }
         timer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.tick() }
@@ -68,7 +78,7 @@ final class MusicWatcher {
     deinit {
         timer?.invalidate()
         if let observer { DistributedNotificationCenter.default().removeObserver(observer) }
-        for observer in [sleepObserver, quitObserver].compactMap({ $0 }) {
+        for observer in [sleepObserver, wakeObserver, quitObserver].compactMap({ $0 }) {
             NSWorkspace.shared.notificationCenter.removeObserver(observer)
         }
     }
@@ -77,12 +87,20 @@ final class MusicWatcher {
         !NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).isEmpty
     }
 
+    /// Only when a play was followed at sleep: otherwise Music's next
+    /// notice says all there is to know.
+    private func readAfterWake() {
+        guard let followed = tracker.currentTrack else { return }
+        read(afterWakeFollowing: followed)
+    }
+
     private func pauseForSleep() {
         apply(tracker.pauseClock(at: Date()))
         onChange(tracker.currentTrack, tracker.isPlaying)
     }
 
-    private func musicQuit() {
+    /// Music quit, or stopped while the Mac slept, without a "Stopped" notice.
+    private func endPlay() {
         apply(tracker.handle(track: nil, state: .stopped, at: Date()))
         onChange(tracker.currentTrack, tracker.isPlaying)
     }
@@ -152,14 +170,20 @@ final class MusicWatcher {
     /// Runs at launch, and again when Automation access was off and may
     /// have been turned on since. Does nothing while a track is followed.
     func readCurrentTrack() {
+        read(afterWakeFollowing: nil)
+    }
+
+    /// - Parameter followed: after wake, the track followed when the read
+    ///   began; nil for the launch-time read.
+    private func read(afterWakeFollowing followed: PlayingTrack?) {
         guard Self.isMusicRunning else { return }
         Task.detached(priority: .utility) {
             let (snapshot, errorNumber) = Self.currentTrackViaAppleScript()
-            await MainActor.run { self.applyRead(snapshot, errorNumber: errorNumber) }
+            await MainActor.run { self.applyRead(snapshot, errorNumber: errorNumber, afterWakeFollowing: followed) }
         }
     }
 
-    private func applyRead(_ snapshot: Snapshot?, errorNumber: Int?) {
+    private func applyRead(_ snapshot: Snapshot?, errorNumber: Int?, afterWakeFollowing followed: PlayingTrack?) {
         if let errorNumber {
             Log.capture.error("Couldn't read Music's current track (AppleScript error \(errorNumber, privacy: .public))")
             // Without Automation access the track playing at launch goes
@@ -168,7 +192,11 @@ final class MusicWatcher {
             return
         }
         onAutomationAllowed(true)
-        if let snapshot { applySnapshot(snapshot) }
+        if let followed {
+            applyAfterWake(snapshot, followed: followed)
+        } else if let snapshot {
+            applySnapshot(snapshot)
+        }
     }
 
     private struct Snapshot: Sendable {
@@ -177,13 +205,10 @@ final class MusicWatcher {
         let playing: Bool
     }
 
-    private func applySnapshot(_ snapshot: Snapshot) {
-        guard tracker.currentTrack == nil else { return } // a notification got there first
-        // Music quit while the script ran: nothing would end this play.
-        guard Self.isMusicRunning else { return }
-        // AppleScript gives the persistent ID as hex; the notifications that
-        // follow give it as a number. Both must name the same track.
-        let track = PlayingTrack(
+    /// AppleScript gives the persistent ID as hex; the notifications that
+    /// follow give it as a number. Both must name the same track.
+    private static func track(from snapshot: Snapshot) -> PlayingTrack {
+        PlayingTrack(
             id: MusicPersistentID.key(hex: snapshot.persistentID)
                 ?? PlayingTrack.fallbackID(artist: snapshot.artist, title: snapshot.title),
             artist: snapshot.artist, title: snapshot.title,
@@ -191,6 +216,13 @@ final class MusicWatcher {
             albumArtist: snapshot.albumArtist.isEmpty ? nil : snapshot.albumArtist,
             durationSec: snapshot.duration > 0 ? Int(snapshot.duration.rounded()) : nil
         )
+    }
+
+    private func applySnapshot(_ snapshot: Snapshot) {
+        guard tracker.currentTrack == nil else { return } // a notification got there first
+        // Music quit while the script ran: nothing would end this play.
+        guard Self.isMusicRunning else { return }
+        let track = Self.track(from: snapshot)
         // Started `position` seconds ago, as far as we can tell.
         let started = Date().addingTimeInterval(-snapshot.position)
         apply(tracker.handle(track: track, state: snapshot.playing ? .playing : .paused, at: started))
@@ -198,6 +230,26 @@ final class MusicWatcher {
         // past its threshold: that scrobble must find it as now playing.
         onChange(tracker.currentTrack, tracker.isPlaying)
         apply(tracker.tick(position: snapshot.position, at: Date()))
+    }
+
+    /// After wake: the same track goes on from where the clock stopped for
+    /// the sleep (playing or paused, as Music says). A different track, or
+    /// Music stopped, ends that play; a different track then starts as at
+    /// launch. Nothing changes if a notice since wake has said what Music
+    /// is doing (the track is playing again, or another track or none is
+    /// followed now): the read may have run before that notice.
+    private func applyAfterWake(_ snapshot: Snapshot?, followed: PlayingTrack) {
+        guard !tracker.isPlaying, tracker.currentTrack == followed else { return }
+        if let snapshot, let current = tracker.currentTrack {
+            let track = Self.track(from: snapshot)
+            if track.id == current.id && track.artist == current.artist && track.title == current.title {
+                apply(tracker.handle(track: current, state: snapshot.playing ? .playing : .paused, at: Date()))
+                onChange(tracker.currentTrack, tracker.isPlaying)
+                return
+            }
+        }
+        if tracker.currentTrack != nil { endPlay() }
+        if let snapshot { applySnapshot(snapshot) }
     }
 
     /// Runs off the main thread: the first call can wait on the Automation

@@ -32,6 +32,16 @@ public struct DetectedPlay: Sendable, Equatable {
     public var source: ScrobbleSource
     /// The Recently Played entry it came from.
     var itemID: String?
+    /// When the play ended, or ends if it may still be going on, at the
+    /// latest.
+    var latestEnd: Date?
+
+    /// Whether the device playing it may not have sent it anywhere yet: it
+    /// may still be playing, or ended less than `OtherDeviceFilter.sendingLag`
+    /// ago.
+    func mayBeUnsent(now: Date) -> Bool {
+        latestEnd.map { now < $0.addingTimeInterval(OtherDeviceFilter.sendingLag) } ?? false
+    }
 }
 
 /// Finds plays in Recently Played that appeared since the previous poll.
@@ -42,7 +52,9 @@ public struct DetectedPlay: Sendable, Equatable {
 /// - A dated item is a play when it's new or its date moved forward (`poll`).
 /// - An undated item is a play only when it's new. Its time is estimated by
 ///   stepping back from now through the durations of the newer items
-///   (`inferred`). A repeat play of an undated track can't be seen.
+///   (`inferred`), or is the one estimated when a check first found it and
+///   didn't store it (`estimated`). A repeat play of an undated track can't
+///   be seen.
 /// - A track listed twice (a page boundary moved between requests) counts
 ///   once.
 public enum RecentPlaysDiff {
@@ -63,8 +75,10 @@ public enum RecentPlaysDiff {
     ///   A new item dated before it, less Apple's listing lag, is treated as
     ///   undated: the date belongs to another version of the song, which
     ///   MusicKit matched by name only.
+    /// - Parameter estimated: `Memory.estimated` from the previous check.
     public static func newPlays(
-        in items: [RecentPlay], lastSeen: [String: Double]?, previousCheck: Date? = nil, now: Date
+        in items: [RecentPlay], lastSeen: [String: Double]?, previousCheck: Date? = nil,
+        estimated: [String: Double] = [:], now: Date
     ) -> Result {
         var listed: Set<String> = []
         let items = items.filter { listed.insert($0.id).inserted }
@@ -80,11 +94,16 @@ public enum RecentPlaysDiff {
         let earliestNew = previousCheck?.addingTimeInterval(-OtherDeviceFilter.appleListingLag)
         var plays: [DetectedPlay] = []
         var cursor = now
-        for item in items {
+        // When the play listed above the current item started, at the
+        // latest: the current item's play had ended by then. Nil above the
+        // first item, which may still be playing.
+        var newerStart: Date?
+        for (index, item) in items.enumerated() {
             var date = item.lastPlayedDate
             if lastSeen[item.id] == nil, let earliestNew, let stale = date, stale < earliestNew {
                 date = nil
             }
+            let length = Double(item.durationSec ?? assumedDurationSec)
             if let date {
                 let isNew: Bool = switch lastSeen[item.id] {
                 case nil: true
@@ -92,13 +111,27 @@ public enum RecentPlaysDiff {
                 case let previous?: date.timeIntervalSince1970 > previous
                 }
                 if isNew {
-                    plays.append(DetectedPlay(scrobble: scrobble(item, at: date), source: .poll, itemID: item.id))
+                    plays.append(DetectedPlay(scrobble: scrobble(item, at: date), source: .poll, itemID: item.id,
+                                              latestEnd: date.addingTimeInterval(length)))
                 }
                 cursor = min(cursor, date)
+                newerStart = min(newerStart ?? date, date)
             } else if lastSeen[item.id] == nil {
-                let start = cursor.addingTimeInterval(-Double(item.durationSec ?? assumedDurationSec))
-                plays.append(DetectedPlay(scrobble: scrobble(item, at: start), source: .inferred, itemID: item.id))
-                cursor = start
+                let start = estimated[item.id].map(Date.init(timeIntervalSince1970:)) ?? cursor.addingTimeInterval(-length)
+                // Listed first, it may still be playing. It started by the
+                // time a check first found it (`start + length`, as that
+                // check estimated) at the latest.
+                let latestStart = index == 0 ? start.addingTimeInterval(length) : newerStart ?? now
+                plays.append(DetectedPlay(scrobble: scrobble(item, at: start), source: .inferred, itemID: item.id,
+                                          latestEnd: index == 0 ? latestStart.addingTimeInterval(length) : latestStart))
+                cursor = min(cursor, start)
+                newerStart = min(newerStart ?? latestStart, latestStart)
+            } else {
+                // Seen before, undated this time: it started by the date it
+                // had, or by the previous check, which listed it. (A replay
+                // since can't be seen.)
+                let seen = lastSeen[item.id].flatMap { $0 > 0 ? Date(timeIntervalSince1970: $0) : nil } ?? previousCheck ?? now
+                newerStart = min(newerStart ?? seen, seen)
             }
         }
         return Result(plays: plays, lastSeen: updated)
@@ -109,12 +142,18 @@ public enum RecentPlaysDiff {
         var order: [String]
         /// Track ID → last played date in Unix seconds, 0 when undated.
         var lastSeen: [String: Double]
+        /// Undated plays a check found and didn't store: track ID → the start
+        /// time it estimated, in Unix seconds. The next check that finds them
+        /// keeps that time rather than estimating from its own.
+        var estimated: [String: Double] = [:]
 
-        /// Takes back plays that couldn't be stored, so the next check finds
+        /// Takes back plays that weren't stored, so the next check finds
         /// them again: a replay found by its date goes back to the date
-        /// before, anything else is forgotten.
+        /// before, anything else is forgotten. Undated ones keep their time.
         mutating func unsee(_ plays: [DetectedPlay], previous: Memory?) {
-            for id in plays.compactMap(\.itemID) {
+            for play in plays {
+                guard let id = play.itemID else { continue }
+                if play.source == .inferred { estimated[id] = play.scrobble.listenedAt.timeIntervalSince1970 }
                 if let date = previous?.lastSeen[id], date > 0 {
                     lastSeen[id] = date
                 } else {
@@ -180,6 +219,9 @@ public enum OtherDeviceFilter {
     public static let window: TimeInterval = 15 * 60
     /// How late Apple can list a play in Recently Played.
     public static let appleListingLag: TimeInterval = 2 * 60 * 60
+    /// How long after a play ends the device that played it may take to
+    /// send it (ScrobbleKit waits up to this for the played time).
+    public static let sendingLag: TimeInterval = 2 * 60
 
     /// The earliest listen time worth fetching to filter `plays`.
     public static func historyStart(for plays: [DetectedPlay], previousCheck: Date?) -> Date? {

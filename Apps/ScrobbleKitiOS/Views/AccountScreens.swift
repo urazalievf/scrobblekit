@@ -35,10 +35,10 @@ struct ListenBrainzAccountScreen: View {
     var body: some View {
         Form {
             Section {
+                // No line under the name: step 1 says what connecting needs.
                 AccountHeader(
                     kind: .listenbrainz,
                     title: model.listenbrainzUser ?? "ListenBrainz",
-                    subtitle: model.listenbrainzUser == nil ? AccountCopy.listenbrainzAbout : "Every play goes to your ListenBrainz history.",
                     status: model.listenbrainzStatus
                 )
             }
@@ -58,11 +58,11 @@ struct ListenBrainzAccountScreen: View {
 
     @ViewBuilder
     private func connected(_ user: String) -> some View {
+        // The header already shows the account and its status.
         Section {
-            LabeledContent("Account", value: user)
-            LabeledContent("Status") { AccountStatusBadge(model.listenbrainzStatus) }
-            if case .failing(let message) = model.queue.status.listenbrainz {
-                Text(message).font(.footnote).foregroundStyle(.orange)
+            // The header says it's retrying; this says why, in plain words.
+            if case .failing(let reason) = model.queue.status.listenbrainz {
+                Text(reason).font(.footnote).foregroundStyle(.orange)
             }
             if let profile = ServiceKind.listenbrainz.profileURL(user: user) {
                 Link(destination: profile) { Label("Open Your Profile", systemImage: "safari") }
@@ -74,7 +74,7 @@ struct ListenBrainzAccountScreen: View {
         if model.queue.status.listenbrainz == .needsLogin {
             Section {
                 NoticeCard(symbol: "key.slash", tint: .red, title: "ListenBrainz stopped accepting the token",
-                           message: "It may have been reset on listenbrainz.org. Disconnect, then paste the new token. Plays wait here until then.")
+                           message: "Disconnect, then paste your new token. Plays wait here until then.")
             }
             .listRowInsets(EdgeInsets())
             .listRowBackground(Color.clear)
@@ -91,7 +91,7 @@ struct ListenBrainzAccountScreen: View {
                         }
                     }
                 } message: {
-                    Text("Plays already sent stay on ListenBrainz. New plays wait in ScrobbleKit until you connect again.")
+                    Text("New plays wait here until you connect again.")
                 }
         }
     }
@@ -99,7 +99,7 @@ struct ListenBrainzAccountScreen: View {
     @ViewBuilder
     private var setup: some View {
         Section("How to connect") {
-            SetupStep(1, "Sign in to ListenBrainz", detail: "It's free. You sign in with a MusicBrainz account, or make one there.")
+            SetupStep(1, "Sign in to ListenBrainz", detail: "Free, with a MusicBrainz account.")
             SetupStep(2, "Copy your user token", detail: "On the Settings page, under User token, tap Copy.") {
                 Button {
                     openURL(ServiceLinks.listenbrainzSettings)
@@ -110,7 +110,7 @@ struct ListenBrainzAccountScreen: View {
                 .buttonStyle(.borderless)
                 .padding(.top, 4)
             }
-            SetupStep(3, "Paste it below", detail: "ScrobbleKit checks it with ListenBrainz before keeping it.")
+            SetupStep(3, "Paste it below")
         }
 
         Section {
@@ -131,16 +131,12 @@ struct ListenBrainzAccountScreen: View {
                 .buttonBorderShape(.capsule)
             }
             Button(action: connect) {
-                HStack {
-                    Spacer()
-                    if isConnecting {
-                        ProgressView()
-                        Text("Checking…")
-                    } else {
-                        Text("Connect").fontWeight(.semibold)
-                    }
-                    Spacer()
+                SteadyLabel(busy: isConnecting) {
+                    Text("Connect").fontWeight(.semibold)
+                } working: {
+                    HStack { ProgressView(); Text("Checking…") }
                 }
+                .frame(maxWidth: .infinity)
             }
             .disabled(token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isConnecting)
             if let error {
@@ -198,7 +194,7 @@ struct LastFMAccountScreen: View {
     var body: some View {
         Form {
             Section {
-                AccountHeader(kind: .lastfm, title: lastfm.username ?? "Last.fm", subtitle: subtitle, status: model.lastfmStatus)
+                AccountHeader(kind: .lastfm, title: lastfm.username ?? "Last.fm", status: model.lastfmStatus)
             }
             .listRowBackground(Color.clear)
 
@@ -226,12 +222,6 @@ struct LastFMAccountScreen: View {
         .animation(.smooth, value: message)
     }
 
-    private var subtitle: String {
-        if lastfm.username != nil { return "Every play goes to your Last.fm profile." }
-        if lastfm.keys == nil { return AccountCopy.lastfmKeyNeeded }
-        return "Log in to send your plays to Last.fm."
-    }
-
     // MARK: Sections
 
     @ViewBuilder
@@ -244,7 +234,7 @@ struct LastFMAccountScreen: View {
             ) {
                 HStack(spacing: 16) {
                     Button(action: recheck) {
-                        if busy == .checking { ProgressView() } else { Text("Check Again").fontWeight(.semibold) }
+                        SteadyLabel(busy: busy == .checking) { Text("Check Again").fontWeight(.semibold) } working: { ProgressView() }
                     }
                     Button("Use Another Key") { showKeyForm(true) }
                 }
@@ -260,16 +250,24 @@ struct LastFMAccountScreen: View {
     private var keyNeeded: some View {
         Section("How to connect") {
             SetupStep(1, "Get a Last.fm API key", detail: AccountCopy.lastfmKeyWhere) {
-                HStack(spacing: 16) {
-                    Link("Your API Accounts", destination: ServiceLinks.lastfmAPIAccounts)
-                    Link("Create One", destination: ServiceLinks.lastfmCreateAPIAccount)
+                // Side by side when they fit, one above the other when they
+                // don't (large text, a small iPhone), so no word breaks.
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 16) { keyLinks }
+                    VStack(alignment: .leading, spacing: 8) { keyLinks }
                 }
                 .font(.callout.weight(.semibold))
                 .padding(.top, 2)
             }
-            SetupStep(2, "Paste the API key and shared secret", detail: "ScrobbleKit checks them with Last.fm before keeping them.")
-            SetupStep(3, "Log in with Last.fm", detail: "Allow ScrobbleKit on Last.fm and you come straight back.")
+            SetupStep(2, "Paste the API key and shared secret")
+            SetupStep(3, "Log in with Last.fm")
         }
+    }
+
+    @ViewBuilder
+    private var keyLinks: some View {
+        Link(AccountCopy.lastfmAPIAccountsLink, destination: ServiceLinks.lastfmAPIAccounts)
+        Link(AccountCopy.lastfmCreateKeyLink, destination: ServiceLinks.lastfmCreateAPIAccount)
     }
 
     @ViewBuilder
@@ -285,16 +283,12 @@ struct LastFMAccountScreen: View {
                 .autocorrectionDisabled()
                 .onSubmit(saveKey)
             Button(action: saveKey) {
-                HStack {
-                    Spacer()
-                    if busy == .saving {
-                        ProgressView()
-                        Text("Checking with Last.fm…")
-                    } else {
-                        Text("Check and Save Key").fontWeight(.semibold)
-                    }
-                    Spacer()
+                SteadyLabel(busy: busy == .saving) {
+                    Text("Check and Save Key").fontWeight(.semibold)
+                } working: {
+                    HStack { ProgressView(); Text("Checking with Last.fm…") }
                 }
+                .frame(maxWidth: .infinity)
             }
             .disabled(apiKey.isBlank || secret.isBlank || busy != nil)
             if let message, placement == .keyForm {
@@ -305,7 +299,10 @@ struct LastFMAccountScreen: View {
         } footer: {
             VStack(alignment: .leading, spacing: 6) {
                 Text(AccountCopy.lastfmKeyPrivacy)
-                Link("Find a key you already made", destination: ServiceLinks.lastfmAPIAccounts)
+                // Without a key, step 1 above already links to the same page.
+                if lastfm.keys != nil {
+                    Link(AccountCopy.lastfmFindKeyLink, destination: ServiceLinks.lastfmAPIAccounts)
+                }
             }
         }
     }
@@ -316,7 +313,7 @@ struct LastFMAccountScreen: View {
             NavigationLink(value: ServiceKind.listenbrainz) {
                 Label {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Use ListenBrainz instead").fontWeight(.semibold)
+                        Text(AccountCopy.lastfmUseListenBrainz).fontWeight(.semibold)
                         Text(AccountCopy.lastfmNoKey).font(.caption).foregroundStyle(.secondary)
                     }
                 } icon: {
@@ -330,34 +327,30 @@ struct LastFMAccountScreen: View {
     private var login: some View {
         Section {
             Button(action: logIn) {
-                HStack {
-                    Spacer()
-                    if busy == .loggingIn {
-                        ProgressView()
-                        Text("Waiting for Last.fm…")
-                    } else {
-                        Label("Log In with Last.fm", systemImage: "person.crop.circle.badge.checkmark")
-                            .fontWeight(.semibold)
-                    }
-                    Spacer()
+                SteadyLabel(busy: busy == .loggingIn) {
+                    Label("Log In with Last.fm", systemImage: "person.crop.circle.badge.checkmark")
+                        .fontWeight(.semibold)
+                } working: {
+                    HStack { ProgressView(); Text("Waiting for Last.fm…") }
                 }
+                .frame(maxWidth: .infinity)
             }
             .disabled(busy != nil || model.queue.status.lastfm.isKeyRejected)
             if let message, placement == .login {
                 InlineMessage(message, kind: messageKind)
             }
         } footer: {
-            Text("Last.fm opens in a secure sheet. Choose Yes, allow access, and you come straight back.")
+            Text("Choose Yes, Allow Access on Last.fm.")
         }
     }
 
     @ViewBuilder
     private func account(_ user: String) -> some View {
+        // The header already shows the account and its status.
         Section {
-            LabeledContent("Account", value: user)
-            LabeledContent("Status") { AccountStatusBadge(model.lastfmStatus) }
-            if case .failing(let text) = model.queue.status.lastfm {
-                Text(text).font(.footnote).foregroundStyle(.orange)
+            // The header says it's retrying; this says why, in plain words.
+            if case .failing(let reason) = model.queue.status.lastfm {
+                Text(reason).font(.footnote).foregroundStyle(.orange)
             }
             if let profile = ServiceKind.lastfm.profileURL(user: user) {
                 Link(destination: profile) { Label("Open Your Profile", systemImage: "safari") }
@@ -496,10 +489,10 @@ struct LastFMAccountScreen: View {
     /// token proves little, since Last.fm hands one to any key.
     private static func recheckResult(_ state: ServiceState) -> (InlineMessage.Kind, String) {
         switch state {
-        case .keyRejected(let code):
-            (.error, "Last.fm answered, but refused the key again when plays were sent (error \(code)).")
-        case .failing(let reason):
-            (.error, "Last.fm answered, but sending failed: \(reason). ScrobbleKit will retry.")
+        case .keyRejected:
+            (.error, "Last.fm still refuses the key.")
+        case .failing:
+            (.error, "Last.fm takes the key, but sending failed. ScrobbleKit will retry.")
         case .needsLogin:
             (.error, "Last.fm takes the key again. Log in again to send your plays.")
         case .notConnected:
@@ -507,7 +500,7 @@ struct LastFMAccountScreen: View {
         case .ok:
             (.success, "Last.fm accepts the key again. The plays that waited were sent.")
         case .unknown:
-            (.success, "Last.fm answered. Nothing was waiting to send, so your next play will show whether it takes the key.")
+            (.success, "Last.fm answered. Your next play will show if it takes the key.")
         }
     }
 }

@@ -19,7 +19,7 @@ final class AccountStatusTests: XCTestCase {
 
     func testARefusedKeyIsShownEvenWhenLoggedOut() {
         XCTAssertEqual(AccountStatus.lastFM(user: nil, hasKey: true, state: .keyRejected(code: 10)),
-                       .init(tone: .problem, text: "Key refused (error 10)"))
+                       .init(tone: .problem, text: "Key refused"))
         XCTAssertEqual(AccountStatus.lastFM(user: "u", hasKey: true, state: .keyRejected(code: 13)).text,
                        "Secret doesn't match key")
     }

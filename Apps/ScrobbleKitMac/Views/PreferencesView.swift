@@ -46,7 +46,7 @@ private struct GeneralPane: View {
                     NoticeCard(
                         symbol: "music.note", tint: .orange,
                         title: "ScrobbleKit isn't allowed to control Music",
-                        message: "Allow it in System Settings → Privacy & Security → Automation. Until then, a song that's already playing when ScrobbleKit opens isn't scrobbled; songs started after that are."
+                        message: "Without it, a song already playing when ScrobbleKit opens isn't scrobbled."
                     ) {
                         Button("Open Automation Settings…") { openURL(Self.automationSettings) }
                             .controlSize(.small)
@@ -62,7 +62,7 @@ private struct GeneralPane: View {
                 ))
                 if controller.launchAtLoginNeedsApproval {
                     HStack {
-                        Text("Switched off in System Settings → General → Login Items, so ScrobbleKit doesn't open at login yet. Turn it on there.")
+                        Text("Turned off in System Settings → Login Items.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                         Spacer()
@@ -75,11 +75,6 @@ private struct GeneralPane: View {
                 }
             }
             OtherDevicesSection()
-            Section("When a track counts") {
-                Text("A track is scrobbled once it has played for half its length or 4 minutes, whichever comes first. Tracks of 30 seconds or less are never scrobbled. Every scrobble goes to ListenBrainz and Last.fm, whichever are connected; ListenBrainz also gets how long the track actually played.")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-            }
             Section {
                 LabeledContent("Version", value: Self.version)
                 Link("ScrobbleKit on GitHub", destination: URL(string: "https://github.com/urazalievf/scrobblekit")!)
@@ -108,7 +103,10 @@ private struct GeneralPane: View {
 
 /// "Catch plays from my other devices": the Mac reads the account's Recently
 /// Played every few minutes, and says how much of its own listening Apple
-/// listed there.
+/// listed there. It works without ListenBrainz too (for someone with only
+/// Last.fm and no iPhone app it's the only way to catch iPhone plays), but
+/// then plays ScrobbleKit on iPhone already sent can't be skipped, so the
+/// line under it says so.
 private struct OtherDevicesSection: View {
     @Environment(MenuBarController.self) private var controller
 
@@ -118,7 +116,9 @@ private struct OtherDevicesSection: View {
                 get: { controller.catchOtherDevices },
                 set: { on in Task { await controller.setCatchOtherDevices(on) } }
             ))
-            Text("Every 3 minutes while this Mac is awake, ScrobbleKit reads your Apple Music account's Recently Played, which includes your iPhone, iPad and CarPlay, and scrobbles what no device has sent yet. Times are estimated to within a few minutes, and a song replayed between checks counts once. Plays already in your ListenBrainz history, such as ones ScrobbleKit on iPhone sent, are skipped.")
+            Text(controller.listenbrainzUser != nil
+                 ? "Checks every 3 minutes for plays from your iPhone, iPad and CarPlay."
+                 : "Without ListenBrainz, plays your iPhone already sent may count twice.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
             if let error = controller.otherDevicesError {
@@ -128,18 +128,16 @@ private struct OtherDevicesSection: View {
                 LabeledContent("Last checked") {
                     if let last = controller.lastOtherDevicesCheck {
                         Text(last, format: .relative(presentation: .named))
+                            .monospacedDigit()
                     } else {
                         Text("Not yet")
                     }
                 }
                 if let report = controller.captureReport, let percent = report.percent {
                     LabeledContent("Recently Played listed") {
-                        Text("\(report.listed) of \(report.total) of this Mac's plays (\(percent)%)")
+                        Text("\(report.listed.formatted()) of \(report.total.formatted()) Mac plays · \(percent)%")
                             .monospacedDigit()
                     }
-                    Text("Of the plays this Mac caught exactly in the last 7 days, the share Apple's Recently Played also listed: a measured figure for how much Recently Played–based capture (ScrobbleKit on iPhone, or this check) picks up.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
                 }
             }
         } header: {
@@ -155,10 +153,8 @@ private struct ChartsPane: View {
     @Environment(MenuBarController.self) private var controller
 
     var body: some View {
-        ChartsView(sourceLabel: controller.historySourceLabel, weekNote: controller.recapSentence,
-                   refreshID: controller.chartsRefreshID) { range in
+        ChartsView(sourceLabel: controller.historySourceLabel, refreshID: controller.chartsRefreshID) { range in
             try await controller.history.report(range)
         }
-        .task(id: controller.chartsRefreshID) { await controller.refreshRecap() }
     }
 }

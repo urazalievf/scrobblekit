@@ -9,7 +9,7 @@ typealias IntentHost = MenuBarController
 struct SyncNowIntent: AppIntent {
     static let title: LocalizedStringResource = "Sync Scrobbles"
     static let description = IntentDescription(
-        "Checks Recently Played for your other devices' plays (when that's on) and sends waiting scrobbles."
+        "Sends waiting scrobbles, and checks your other devices' plays if that's on."
     )
     static let openAppWhenRun = false
 
@@ -18,10 +18,10 @@ struct SyncNowIntent: AppIntent {
         let controller = MenuBarController.shared
         let checked = await controller.checkOtherDevices()
         // Returns after a send that started now, even if one was running.
-        await controller.syncNow()
+        await controller.syncNow(retryingWaits: true)
         var text = Self.outcome(controller)
         if !checked {
-            text += " Your other devices weren't checked; General in ScrobbleKit's Preferences says why."
+            text += " Other devices weren't checked; see General in Preferences."
         }
         return .result(dialog: IntentDialog(stringLiteral: text))
     }
@@ -35,10 +35,10 @@ struct SyncNowIntent: AppIntent {
             return "Connect ListenBrainz or Last.fm first. Plays wait in ScrobbleKit until then."
         }
         if !listenbrainz && controller.queue.status.lastfm.isKeyRejected {
-            return "Nothing was sent: Last.fm refused the API key. Plays wait in ScrobbleKit; see Accounts in its Preferences."
+            return "Nothing sent: Last.fm refused the API key. See Accounts in Preferences."
         }
         let pending = controller.pendingCount
-        return pending > 0 ? "Synced. \(pending) still waiting." : "Synced. Everything is sent."
+        return pending > 0 ? "Synced. \(pending.formatted()) still waiting." : "Synced. Everything is sent."
     }
 }
 

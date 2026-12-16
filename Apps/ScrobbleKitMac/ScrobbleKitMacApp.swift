@@ -4,7 +4,12 @@ import SwiftUI
 
 @main
 struct ScrobbleKitMacApp: App {
-    @State private var controller = MenuBarController.shared
+    @State private var controller: MenuBarController
+
+    init() {
+        Self.leaveToRunningCopy()
+        _controller = State(initialValue: MenuBarController.shared)
+    }
 
     var body: some Scene {
         MenuBarExtra {
@@ -25,5 +30,33 @@ struct ScrobbleKitMacApp: App {
                 .environment(controller)
                 .modelContainer(controller.container)
         }
+    }
+
+    /// Two copies running (a TestFlight build and a development build, say)
+    /// would both capture and send every play. A second copy brings the
+    /// first one forward and quits before it opens the database or watches
+    /// Music. Two launched together each see the other: only the newer one
+    /// quits. Preview runs, which do neither, are left alone.
+    private static func leaveToRunningCopy() {
+        #if DEBUG
+        if PreviewMode.isOn { return }
+        #endif
+        let me = NSRunningApplication.current
+        guard let id = Bundle.main.bundleIdentifier,
+              let running = NSRunningApplication.runningApplications(withBundleIdentifier: id)
+                  .first(where: { $0.processIdentifier != me.processIdentifier && !$0.isTerminated && isOlder($0, than: me) })
+        else { return }
+        Log.capture.info("ScrobbleKit is already running (pid \(running.processIdentifier, privacy: .public)); quitting this copy")
+        _ = running.activate(options: [])
+        exit(0)
+    }
+
+    /// The earlier launch; launched at the same moment, or with a launch time
+    /// missing, the lower process ID. Both copies reach the same answer.
+    private static func isOlder(_ app: NSRunningApplication, than other: NSRunningApplication) -> Bool {
+        if let launched = app.launchDate, let otherLaunched = other.launchDate, launched != otherLaunched {
+            return launched < otherLaunched
+        }
+        return app.processIdentifier < other.processIdentifier
     }
 }

@@ -7,7 +7,6 @@ struct SettingsView: View {
     @Binding var path: [ServiceKind]
 
     var body: some View {
-        @Bindable var model = model
         NavigationStack(path: $path) {
             Form {
                 Section {
@@ -24,36 +23,50 @@ struct SettingsView: View {
                 }
 
                 Section {
-                    Toggle("Ignore other devices", isOn: $model.ignoreOtherDevices)
+                    // ListenBrainz's history is how plays another device sent
+                    // are recognised; without it the switch can do nothing.
+                    Toggle("Ignore other devices", isOn: Binding(
+                        get: { model.ignoreOtherDevices && listenbrainzConnected },
+                        set: { model.ignoreOtherDevices = $0 }
+                    ))
+                    .disabled(!listenbrainzConnected)
+                    if model.listenbrainzUnreachable && model.ignoreOtherDevices && listenbrainzConnected {
+                        Text(RecentPlaysSync.listenbrainzUnreachableNote)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
                 } header: {
                     Text("Capture")
                 } footer: {
-                    Text("Skips plays already in your ListenBrainz history, such as ones ScrobbleKit on your Mac sent. Needs ListenBrainz.")
+                    Text(listenbrainzConnected
+                         ? "Skips plays your other devices already sent to ListenBrainz."
+                         : "Needs ListenBrainz to skip plays your other devices sent.")
                 }
 
-                Section {
-                    LabeledContent("Apple Music access") {
+                Section("Apple Music") {
+                    LabeledContent("Access") {
                         StateLabel(model.musicAccess.label, isOn: model.musicAuthorized)
                     }
                     if let note = model.musicAccess.note {
                         Text(note).font(.footnote).foregroundStyle(.secondary)
                     }
                     MusicAccessButton()
+                }
 
+                Section {
                     LabeledContent("Background App Refresh") {
                         StateLabel(refresh.label, isOn: refresh.isOn, isPaused: refresh.isPaused)
                     }
                     if let note = refresh.note {
                         Text(note).font(.footnote).foregroundStyle(.secondary)
                     }
-                    // One button serves both: Settings shows them on the same page.
-                    if refresh.isSwitchedOff && model.musicAccess != .denied {
+                    if refresh.isSwitchedOff {
                         OpenSettingsButton()
                     }
                 } header: {
                     Text("Background")
                 } footer: {
-                    Text("iPhone apps can't watch Apple Music all the time, so ScrobbleKit catches plays while it's open, when iOS lets it check in the background, and when a “Sync Scrobbles” automation runs. Add one in Shortcuts for when headphones or CarPlay disconnect. ScrobbleKit for Mac can catch the rest.")
+                    Text("Add a “Sync Scrobbles” automation in Shortcuts to catch more plays.")
                 }
 
                 Section {
@@ -68,6 +81,8 @@ struct SettingsView: View {
             .animation(.smooth, value: refresh)
         }
     }
+
+    private var listenbrainzConnected: Bool { model.listenbrainzUser != nil }
 
     private var refresh: BackgroundRefreshState {
         BackgroundRefreshState(status: model.backgroundRefresh, lowPowerMode: model.lowPowerMode)

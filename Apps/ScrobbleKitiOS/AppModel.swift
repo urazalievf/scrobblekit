@@ -34,9 +34,11 @@ final class AppModel {
     private(set) var backgroundRefresh = UIBackgroundRefreshStatus.available
     /// Low Power Mode pauses background refresh while it's on.
     private(set) var lowPowerMode = false
-    private(set) var recap: ListeningSummary?
-    private(set) var recapSentence: String?
-    private(set) var isLoadingRecap = false
+
+    /// The last Recently Played check couldn't read ListenBrainz to skip
+    /// plays other devices sent. Plays still count: they wait for it for a
+    /// while, then are stored without it (`RecentPlaysSync`).
+    private(set) var listenbrainzUnreachable = false
 
     /// On by default. See SettingsView for what it does on iPhone.
     var ignoreOtherDevices: Bool {
@@ -50,10 +52,17 @@ final class AppModel {
     @ObservationIgnored private let recentSync: RecentPlaysSync
     /// Plays the foreground monitor saw start in the last few hours, so a
     /// Recently Played check doesn't store them a second time.
-    @ObservationIgnored private var seenLive: [Scrobble] = []
+    @ObservationIgnored private var seenLive = SeenLivePlays()
     /// The sync under way. Every caller joins it rather than starting another.
     @ObservationIgnored private var syncTask: Task<FlushReport, Never>?
+    /// The user asked for this sync (Sync, pull to refresh, the Sync
+    /// intent), or joined it: its next send also takes plays waiting only on
+    /// the network, without waiting for their backoff (see `send`).
+    @ObservationIgnored private var retryWaitsInSync = false
     @ObservationIgnored private let listenbrainzClient = ListenBrainzClient()
+    /// Debug sample plays (`SamplePlays`) are made up: a sample run sends
+    /// nothing, though the Keychain's real logins are there.
+    @ObservationIgnored private let isSample: Bool
 
     private enum Keys {
         static let ignoreOtherDevices = "ignoreOtherDevices"
@@ -66,11 +75,16 @@ final class AppModel {
         #else
         let samplePlays = false
         #endif
+        isSample = samplePlays
         do {
+            #if DEBUG
             container = samplePlays
                 ? try ModelContainer(for: ScrobbleRecord.self, MBIDCache.self,
                                      configurations: ModelConfiguration(isStoredInMemoryOnly: true))
                 : try ModelContainer(for: ScrobbleRecord.self, MBIDCache.self)
+            #else
+            container = try ModelContainer(for: ScrobbleRecord.self, MBIDCache.self)
+            #endif
         } catch {
             fatalError("Couldn't open the scrobble database: \(error)")
         }
@@ -102,6 +116,7 @@ final class AppModel {
         )
 
         recentSync = RecentPlaysSync(poller: poller, queue: queue)
+        listenbrainzUnreachable = recentSync.listenbrainzFailingSince != nil
         listenbrainzUser = listenbrainzAuth.username
         musicAccess = MusicAuthorization.currentStatus
         lowPowerMode = ProcessInfo.processInfo.isLowPowerModeEnabled
@@ -195,18 +210,18 @@ final class AppModel {
     private func trackChanged(_ track: PlayingTrack?, playing: Bool) {
         if track?.id != nowPlaying?.id {
             nowPlayingReleaseMBID = nil
-            nowPlayingScrobbled = false
+            nowPlayingScrobbled = monitor.playHasScrobbled
         }
         nowPlaying = track
         isPlaying = playing
     }
 
     private func handle(_ event: PlaybackTracker.Event) {
+        seenLive.note(event)
         switch event {
         case .nowPlaying(let scrobble):
-            seenLive.append(scrobble)
             Task {
-                await queue.sendNowPlaying(scrobble)
+                if !isSample { await queue.sendNowPlaying(scrobble) }
                 let lookup = try? await resolver.resolve(
                     artist: scrobble.artist, track: scrobble.track, album: scrobble.album,
                     durationSec: scrobble.durationSec
@@ -217,6 +232,9 @@ final class AppModel {
             }
         case .scrobble(let scrobble):
             if nowPlaying?.title == scrobble.track { nowPlayingScrobbled = true }
+            // Left before it counted, then picked up again: a background
+            // check may have stored it meanwhile.
+            guard !seenLive.wasStoredWhileAway(scrobble, context: container.mainContext) else { return }
             finishInBackground("Save a scrobble", Task {
                 do {
                     try await queue.enqueue(scrobble, source: .foreground)
@@ -226,18 +244,29 @@ final class AppModel {
                 await flush()
             })
         case .finished(let scrobble):
+            // The play that scrobbled is over. If the same track goes on
+            // (Repeat One), that's a new play that hasn't counted yet, and
+            // `trackChanged` doesn't reset this because the ID is the same.
+            if nowPlaying?.title == scrobble.track && nowPlaying?.artist == scrobble.artist {
+                nowPlayingScrobbled = false
+            }
             // ListenBrainz gets the play now, with how long it played.
             queue.recordPlayedTime(scrobble)
             finishInBackground("Send a scrobble", Task { await flush() })
+        case .abandoned:
+            // The app left before it counted. `seenLive` drops it, so a
+            // Recently Played check catches it if it plays on.
+            break
         }
     }
 
     /// Checks Recently Played and sends everything due, joining a sync
     /// already under way so the caller gets its result. Called from
-    /// pull-to-refresh, the Sync button and SyncNowIntent.
+    /// pull-to-refresh, the Sync button and SyncNowIntent: the user asked,
+    /// so plays waiting only on the network go now too.
     @discardableResult
     func sync() async -> FlushReport {
-        let task = startSync()
+        let task = startSync(retryingWaits: true)
         guard UIApplication.shared.applicationState == .background else { return await task.value }
         // In the background a caller is cancelled when iOS's time for it is
         // up (a Shortcut that ran too long); the sync stops with it.
@@ -257,15 +286,23 @@ final class AppModel {
     /// second: what's already waiting goes first, Recently Played is checked
     /// without lookups, then the new plays go too, and each step only starts
     /// if the run wasn't cancelled.
+    ///
+    /// `retryingWaits` is for the user's own sync (`sync`); the automatic
+    /// ones (opening the app, background tasks) leave plays waiting on the
+    /// network to their backoff.
     @discardableResult
-    func startSync() -> Task<FlushReport, Never> {
+    func startSync(retryingWaits: Bool = false) -> Task<FlushReport, Never> {
+        // Sample plays are made up: nothing is sent, and Recently Played
+        // isn't read into them, which would mark real plays as seen.
+        guard !isSample else { return Task { FlushReport() } }
+        if retryingWaits { retryWaitsInSync = true }
         if let syncTask { return syncTask }
         let inBackground = UIApplication.shared.applicationState == .background
         isSyncing = true
         let task = Task {
             var report = FlushReport()
             if inBackground {
-                report = await queue.flush()
+                report = await send()
                 // iOS gives a background run about 30 seconds, too few for
                 // MusicBrainz lookups at one a second: those plays go out
                 // without a MusicBrainz ID.
@@ -273,7 +310,10 @@ final class AppModel {
             } else {
                 await pollRecentlyPlayed(resolvingMBIDs: true)
             }
-            if !Task.isCancelled { report.add(await queue.flush()) }
+            if !Task.isCancelled { report.add(await send()) }
+            // The user asked while that send ran: once more, retrying waits.
+            if retryWaitsInSync, !Task.isCancelled { report.add(await send()) }
+            retryWaitsInSync = false
             refreshCounts()
             if !Task.isCancelled {
                 lastSync = Date()
@@ -287,9 +327,26 @@ final class AppModel {
         return task
     }
 
+    /// One send in a sync. When the user asked for the sync, plays waiting
+    /// only on the network go too, rather than when their backoff ends:
+    /// right after the connection is back, nothing may be due yet.
+    private func send() async -> FlushReport {
+        let retrying = retryWaitsInSync
+        retryWaitsInSync = false
+        return await flushQueue(retryingWaits: retrying)
+    }
+
     private func flush() async {
-        await queue.flush()
+        await flushQueue()
         refreshCounts()
+    }
+
+    /// Every send goes through here, so a sample run sends nothing whatever
+    /// asks for it.
+    @discardableResult
+    private func flushQueue(retryingWaits: Bool = false) async -> FlushReport {
+        guard !isSample else { return FlushReport() }
+        return await queue.flush(retryingWaits: retryingWaits)
     }
 
     private func pollRecentlyPlayed(resolvingMBIDs: Bool) async {
@@ -297,16 +354,18 @@ final class AppModel {
         do {
             // Plays another device already scrobbled show up in the user's
             // ListenBrainz history; with "Ignore other devices" on, skip those.
-            // Plays seen live here, or deleted, are skipped too.
-            let cutoff = Date().addingTimeInterval(-6 * 3600)
-            seenLive.removeAll { $0.listenedAt < cutoff }
+            // Plays seen live here, or deleted, are skipped too. The play
+            // still being followed waits until it counts or the app leaves it.
+            seenLive.trim()
             _ = try await recentSync.run(
                 listenbrainzUser: listenbrainzUser, checkListenBrainz: ignoreOtherDevices,
-                skipping: seenLive + queue.recentlyDeleted(), resolvingMBIDs: resolvingMBIDs
+                skipping: seenLive.plays + queue.recentlyDeleted(), playingHere: monitor.playInProgress,
+                resolvingMBIDs: resolvingMBIDs
             )
         } catch {
             Log.capture.error("Recently Played poll failed: \(error.localizedDescription, privacy: .public)")
         }
+        listenbrainzUnreachable = recentSync.listenbrainzFailingSince != nil
     }
 
     /// Asks iOS for time to finish `work` if the app leaves the screen before
@@ -329,14 +388,10 @@ final class AppModel {
         failedCount = queue.failedCount()
     }
 
-    /// Plays saved here that some service hasn't had yet. Unlike
-    /// `pendingCount`, which only counts what a connected account is owed,
-    /// this includes plays waiting for an account to be connected.
+    /// Plays saved here that some service hasn't had yet (see
+    /// `ScrobbleQueue.unsentCount`), connected or not.
     func unsentCount() -> Int {
-        let descriptor = FetchDescriptor<ScrobbleRecord>(predicate: #Predicate {
-            $0.permanentlyFailed == false && ($0.lastfmSent == false || $0.listenbrainzSent == false)
-        })
-        return (try? container.mainContext.fetchCount(descriptor)) ?? 0
+        queue.unsentCount()
     }
 
     func retry(_ record: ScrobbleRecord) {
@@ -412,7 +467,7 @@ final class AppModel {
         queue.resumeLastFM()
         // Sends now, or makes a flush under way go round once more; a sync
         // under way is waited for, so the state is read after Last.fm was tried.
-        await queue.flush()
+        await flushQueue()
         if let syncTask { _ = await syncTask.value }
         refreshCounts()
         return queue.status.lastfm
@@ -432,31 +487,15 @@ final class AppModel {
         refreshCounts()
     }
 
-    // MARK: History, recap and Siri
+    // MARK: History and Siri
 
     /// ListenBrainz when connected (every device), otherwise this iPhone's plays.
     var history: ListeningHistory {
-        ListeningHistory(listenbrainzUser: listenbrainzUser) { [queue] from, to in
-            queue.scrobbles(from: from, to: to)
-        }
+        ListeningHistory(listenbrainzUser: listenbrainzUser, localPlays: LocalPlaysReader.reading(container))
     }
 
     var historySourceLabel: String {
         listenbrainzUser.map { "From ListenBrainz (\($0)), every device" } ?? "From this iPhone's scrobbles"
-    }
-
-    func refreshRecap() async {
-        isLoadingRecap = true
-        defer { isLoadingRecap = false }
-        do {
-            let summary = try await history.summary(of: .thisWeek)
-            // The on-device sentence only changes when the counts do.
-            guard summary != recap || recapSentence == nil else { return }
-            recap = summary
-            recapSentence = await RecapNarrator.sentence(for: summary, period: "this week")
-        } catch {
-            Log.capture.error("Couldn't load the weekly recap: \(error.localizedDescription, privacy: .public)")
-        }
     }
 
     /// Loves what's playing, or the last scrobble, on every connected service
@@ -467,8 +506,10 @@ final class AppModel {
             Scrobble(artist: artist, track: title, album: player.albumTitle,
                      durationSec: player.playbackDuration > 0 ? Int(player.playbackDuration.rounded()) : nil,
                      listenedAt: Date())
-        } else {
+        } else if !isSample {
             queue.latestScrobble()
+        } else {
+            nil // a made-up sample play
         }
         guard let target else { return "Nothing has played yet, so there's nothing to love." }
         let mbid = try? await resolver.resolve(
@@ -485,7 +526,7 @@ final class AppModel {
 /// One `beginBackgroundTask` grant, ended once whether the work finishes or
 /// the time runs out first.
 @MainActor
-private final class BackgroundTime {
+final class BackgroundTime {
     var id = UIBackgroundTaskIdentifier.invalid
 
     func end() {

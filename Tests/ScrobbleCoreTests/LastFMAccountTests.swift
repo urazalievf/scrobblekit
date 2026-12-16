@@ -265,10 +265,15 @@ final class LastFMKeyChangeQueueTests: XCTestCase {
         XCTAssertEqual(defaults.integer(forKey: "lastfm.apiKeyRejectedCode"), 0, "not rejected after a relaunch either")
     }
 
+    // Error 13 on a scrobble, then on the key check (auth.getToken, which
+    // carries no play): the secret is wrong.
     func testWrongSecretWhileSendingStopsLastFM() async throws {
         let container = try ModelContainerFactory.inMemory()
         let defaults = MemoryDefaults()
-        let lastfm = StubTransport(.json(#"{"error":13,"message":"Invalid method signature supplied"}"#, status: 403))
+        let invalidSignature = StubTransport.Response.json(
+            #"{"error":13,"message":"Invalid method signature supplied"}"#, status: 403
+        )
+        let lastfm = StubTransport(invalidSignature, invalidSignature)
         let queue = ScrobbleQueue(
             context: container.mainContext,
             lastfm: LastFMClient(apiKey: "k", sharedSecret: "wrong", transport: lastfm),
@@ -281,6 +286,7 @@ final class LastFMKeyChangeQueueTests: XCTestCase {
             Scrobble(artist: "A", track: "T", durationSec: 200, listenedAt: now - 600), source: .poll, now: now
         )
         _ = await queue.flush(now: now)
+        XCTAssertEqual(lastfm.requests.map { $0.formParameters["method"] }, ["track.scrobble", "auth.getToken"])
         XCTAssertEqual(queue.status.lastfm, .keyRejected(code: 13))
         XCTAssertEqual(record.attempts, 0, "a key problem isn't the play's fault")
     }
@@ -315,11 +321,13 @@ final class ConnectionMessageTests: XCTestCase {
         XCTAssertTrue(timeout.contains("Last.fm"), timeout)
     }
 
-    func testOtherErrorsUseTheirOwnDescription() {
+    func testServiceErrorsSayWhatToDo() {
         XCTAssertEqual(
             ConnectionMessage.text(for: ListenBrainzError.invalidToken, service: "ListenBrainz"),
-            ListenBrainzError.invalidToken.localizedDescription
+            "ListenBrainz didn't accept that token. Copy it again from listenbrainz.org/settings."
         )
+        XCTAssertEqual(ConnectionMessage.text(for: LastFMKeyError.noAPIKey, service: "Last.fm"),
+                       LastFMKeyError.noAPIKey.localizedDescription, "a short description is used as it is")
     }
 }
 

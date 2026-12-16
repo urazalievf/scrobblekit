@@ -174,28 +174,33 @@ final class PlaybackDuplicateTests: XCTestCase {
         XCTAssertEqual(finished(ended).count, 1)
     }
 
-    func testEndCurrentOfAShortPlayOrNothingSaysNothing() {
+    // A play that hadn't counted isn't scrobbled: it's reported as
+    // abandoned, for Recently Played to catch if it plays on.
+    func testEndCurrentOfAShortPlayOnlyReportsItAbandoned() {
         var tracker = PlaybackTracker()
         XCTAssertTrue(tracker.endCurrent(at: t0).isEmpty)
         _ = tracker.handle(track: track(), state: .playing, at: t0)
-        XCTAssertTrue(tracker.endCurrent(at: t0 + 10).isEmpty)
+        let ended = tracker.endCurrent(at: t0 + 10)
+        XCTAssertTrue(scrobbles(ended).isEmpty)
+        XCTAssertTrue(finished(ended).isEmpty)
+        XCTAssertEqual(ended.count, 1)
     }
 
     // The iPhone app went to the background, and the same song was played
-    // again hours later.
-    func testTheSameTrackHoursAfterEndCurrentIsANewPlay() {
+    // again from the start hours later.
+    func testTheSameTrackPlayedAgainAfterEndCurrentIsANewPlay() {
         var tracker = PlaybackTracker()
         _ = tracker.handle(track: track(duration: 200), state: .playing, position: 0, at: t0)
         _ = tracker.tick(position: 100, at: t0 + 100)
         _ = tracker.endCurrent(at: t0 + 120)
 
         let later = t0 + 5 * 3600
-        _ = tracker.handle(track: track(duration: 200), state: .playing, position: 120, at: later)
-        XCTAssertEqual(scrobbles(tracker.tick(position: 125, at: later + 5)).map(\.listenedAt), [later - 120])
+        _ = tracker.handle(track: track(duration: 200), state: .playing, position: 5, at: later)
+        XCTAssertEqual(scrobbles(tracker.tick(position: 105, at: later + 100)).map(\.listenedAt), [later - 5])
     }
 
     // Back from the background while the same song still plays: the same
-    // play, with the same start time, so storing it again merges.
+    // play, with the same start time, and it has counted already.
     func testTheSamePlayPickedUpAfterEndCurrentKeepsItsStartTime() {
         var tracker = PlaybackTracker()
         _ = tracker.handle(track: track(duration: 200), state: .playing, position: 0, at: t0)
@@ -203,8 +208,9 @@ final class PlaybackDuplicateTests: XCTestCase {
         _ = tracker.endCurrent(at: t0 + 110)
 
         let back = tracker.handle(track: track(duration: 200), state: .playing, position: 160.6, at: t0 + 160)
-        XCTAssertEqual(nowPlaying(back).count, 1)
-        XCTAssertEqual(scrobbles(tracker.tick(position: 165.6, at: t0 + 165)).map(\.listenedAt), [t0])
+        XCTAssertEqual(nowPlaying(back).map(\.listenedAt), [t0])
+        XCTAssertTrue(scrobbles(tracker.tick(position: 165.6, at: t0 + 165)).isEmpty)
+        XCTAssertEqual(finished(tracker.endCurrent(at: t0 + 170)).map(\.listenedAt), [t0])
     }
 
     // MARK: Radio

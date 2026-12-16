@@ -46,27 +46,35 @@ public struct ServiceIcon: View {
     }
 }
 
-/// A small capsule: coloured dot and a few words.
+/// A small capsule: coloured dot and a few words. At accessibility text
+/// sizes the words wrap, in a rounded box, rather than being cut short.
 public struct AccountStatusBadge: View {
     let status: AccountStatus
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     public init(_ status: AccountStatus) {
         self.status = status
     }
 
     public var body: some View {
-        HStack(spacing: 5) {
-            Circle()
-                .fill(status.tone.color)
-                .frame(width: 6, height: 6)
+        let wraps = dynamicTypeSize.isAccessibilitySize
+        HStack(alignment: .firstTextBaseline, spacing: 5) {
+            // As tall as a line of the text, so the dot stays on its first
+            // line when it wraps.
+            Text(verbatim: " ").hidden()
+                .frame(width: 6)
+                .overlay { Circle().fill(status.tone.color).frame(width: 6, height: 6) }
             Text(status.text)
-                .lineLimit(1)
+                .lineLimit(wraps ? nil : 1)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: wraps)
         }
         .font(.caption.weight(.medium))
         .foregroundStyle(status.tone == .neutral ? Color.secondary : status.tone.color)
         .padding(.horizontal, 8)
         .padding(.vertical, 3)
-        .background(status.tone.color.opacity(status.tone == .neutral ? 0.10 : 0.12), in: Capsule())
+        .background(status.tone.color.opacity(status.tone == .neutral ? 0.10 : 0.12),
+                    in: wraps ? AnyShape(RoundedRectangle(cornerRadius: 10, style: .continuous)) : AnyShape(Capsule()))
         .animation(.smooth, value: status)
         .accessibilityElement(children: .combine)
     }
@@ -81,6 +89,7 @@ public struct AccountSummaryRow: View {
     let status: AccountStatus
     let iconSize: CGFloat
     let showsTagline: Bool
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     public init(kind: ServiceKind, user: String?, status: AccountStatus, iconSize: CGFloat = 34, showsTagline: Bool = false) {
         self.kind = kind
@@ -91,42 +100,89 @@ public struct AccountSummaryRow: View {
     }
 
     public var body: some View {
-        HStack(spacing: 12) {
-            ServiceIcon(kind, size: iconSize)
-            VStack(alignment: .leading, spacing: 3) {
-                Text(kind.name).font(.body.weight(.semibold))
-                if showsTagline, user == nil {
-                    Text(kind.tagline)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
+        Group {
+            if dynamicTypeSize.isAccessibilitySize {
+                stacked
+            } else {
+                HStack(spacing: 12) {
+                    ServiceIcon(kind, size: iconSize)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(kind.name).font(.body.weight(.semibold))
+                        tagline
+                        HStack(spacing: 5) {
+                            Circle()
+                                .fill(status.tone.color)
+                                .frame(width: 6, height: 6)
+                            Text(statusText)
+                                .lineLimit(1)
+                        }
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(statusColor)
+                    }
+                    Spacer(minLength: 0)
                 }
-                HStack(spacing: 5) {
-                    Circle()
-                        .fill(status.tone.color)
-                        .frame(width: 6, height: 6)
-                    Text(user.map { "\($0) · \(status.text)" } ?? status.text)
-                        .lineLimit(1)
-                }
-                .font(.caption.weight(.medium))
-                .foregroundStyle(status.tone == .neutral || status.tone == .good ? Color.secondary : status.tone.color)
             }
-            Spacer(minLength: 0)
         }
         .padding(.vertical, 2)
         .animation(.smooth, value: status)
         .accessibilityElement(children: .combine)
     }
+
+    /// At accessibility sizes the tile goes above, so the name has the
+    /// row's width (shrinking a little rather than breaking mid-word) and the
+    /// status wraps in full on lines of its own.
+    private var stacked: some View {
+        let font = Font.caption.weight(.medium)
+        return VStack(alignment: .leading, spacing: 6) {
+            ServiceIcon(kind, size: iconSize)
+            Text(kind.name)
+                .font(.body.weight(.semibold))
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+            tagline
+            HStack(alignment: .firstTextBaseline, spacing: 5) {
+                // As tall as a line of the status, so the dot stays on its
+                // first line when it wraps.
+                Text(verbatim: " ").font(font).hidden()
+                    .frame(width: 6)
+                    .overlay { Circle().fill(status.tone.color).frame(width: 6, height: 6) }
+                Text(statusText)
+                    .font(font)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .foregroundStyle(statusColor)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    @ViewBuilder
+    private var tagline: some View {
+        if showsTagline, user == nil {
+            Text(kind.tagline)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private var statusText: String {
+        user.map { "\($0) · \(status.text)" } ?? status.text
+    }
+
+    private var statusColor: Color {
+        status.tone == .neutral || status.tone == .good ? Color.secondary : status.tone.color
+    }
 }
 
-/// The top of an account screen: a large tile, the name and one line.
+/// The top of an account screen: a large tile, the name, at most one line
+/// under it, and the status. The status shows here only, not again below.
 public struct AccountHeader: View {
     let kind: ServiceKind
     let title: String
-    let subtitle: String
+    let subtitle: String?
     let status: AccountStatus
 
-    public init(kind: ServiceKind, title: String, subtitle: String, status: AccountStatus) {
+    public init(kind: ServiceKind, title: String, subtitle: String? = nil, status: AccountStatus) {
         self.kind = kind
         self.title = title
         self.subtitle = subtitle
@@ -140,11 +196,13 @@ public struct AccountHeader: View {
                 .font(.title2.weight(.bold))
                 .foregroundStyle(.primary)
                 .multilineTextAlignment(.center)
-            Text(subtitle)
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-                .fixedSize(horizontal: false, vertical: true)
+            if let subtitle {
+                Text(subtitle)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             AccountStatusBadge(status)
         }
         // Also used as a form section's header, which would otherwise

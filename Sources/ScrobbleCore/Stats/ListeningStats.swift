@@ -84,7 +84,7 @@ public enum TopSpan: Sendable, Equatable {
 }
 
 /// The most played artists or tracks, with what they cover and where they
-/// came from, for Siri, Shortcuts and the MCP server to say.
+/// came from, for Siri and Shortcuts to say.
 public struct TopList<Item: Sendable>: Sendable {
     public var items: [Item]
     public var span: TopSpan
@@ -135,9 +135,8 @@ extension TopList where Item == TrackCount {
 }
 
 /// Counts over a list of plays: how many, the most played artists and
-/// tracks, and the latest play. Used by the weekly recap, the Siri
-/// questions and the history connector, whether the plays came from
-/// ListenBrainz or from this device.
+/// tracks, and the latest play. Used by the charts and the Siri questions,
+/// whether the plays came from ListenBrainz or from this device.
 public struct ListeningSummary: Sendable, Equatable {
     public var plays: Int
     public var topArtists: [ArtistCount]

@@ -73,23 +73,102 @@ public struct ArtworkView: View {
     }
 }
 
-/// Per-service send state for one record.
+/// One service's send state for a record: its tile in colour once the
+/// service has the play, grey with a clock while it waits, grey with a red
+/// cross when sending stopped. Grows with the text size, like the row.
 public struct ServiceBadge: View {
-    let name: String
+    let kind: ServiceKind
     let sent: Bool
     let failed: Bool
+    @ScaledMetric(relativeTo: .caption2) private var tile: CGFloat = 12
+    @ScaledMetric(relativeTo: .caption2) private var mark: CGFloat = 7
 
-    public init(name: String, sent: Bool, failed: Bool) {
-        self.name = name
+    public init(_ kind: ServiceKind, sent: Bool, failed: Bool) {
+        self.kind = kind
         self.sent = sent
         self.failed = failed
     }
 
+    private var state: String { sent ? "sent" : failed ? "failed" : "waiting" }
+
+    /// How far the mark reaches past the tile, ring included.
+    private var overhang: CGFloat { mark * 0.4 + 1 }
+
     public var body: some View {
-        Image(systemName: sent ? "checkmark.circle.fill" : failed ? "xmark.circle.fill" : "clock.fill")
-            .foregroundStyle(sent ? Color.green : failed ? Color.red : Color.secondary)
-            .help("\(name): \(sent ? "sent" : failed ? "failed" : "waiting")")
-            .accessibilityLabel(Text("\(name) \(sent ? "sent" : failed ? "failed" : "waiting")"))
+        ServiceIcon(kind, size: tile)
+            .saturation(sent ? 1 : 0)
+            .opacity(sent ? 1 : 0.55)
+            .overlay(alignment: .bottomTrailing) {
+                if !sent {
+                    // A solid mark in the text colour (red when it failed),
+                    // cut out from the grey tile by a ring of the background.
+                    Group {
+                        if failed {
+                            Image(systemName: "xmark.circle.fill")
+                                .symbolRenderingMode(.palette)
+                                .foregroundStyle(.white, .red)
+                        } else {
+                            // One layer: the hands are holes that show the ring.
+                            Image(systemName: "clock.fill")
+                                .foregroundStyle(Color.primary)
+                        }
+                    }
+                    .font(.system(size: mark, weight: .bold))
+                    .background(Circle().fill(.background).padding(-1))
+                    .offset(x: mark * 0.4, y: mark * 0.4)
+                }
+            }
+            // Room for the mark, kept in every state: the badge stays inside
+            // the row, lines up with the time above it, and doesn't move
+            // when the play is sent.
+            .padding(.trailing, overhang)
+            .padding(.bottom, overhang)
+            .help("\(kind.name): \(state)")
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(Text("\(kind.name) \(state)"))
+    }
+}
+
+/// A button's label that keeps one size whichever state it shows: as big as
+/// the bigger of the two, so neither the button nor what's beside it moves
+/// when "Connect" turns into "Checking…".
+public struct SteadyLabel<Idle: View, Working: View>: View {
+    let busy: Bool
+    let idle: Idle
+    let working: Working
+
+    public init(busy: Bool, @ViewBuilder idle: () -> Idle, @ViewBuilder working: () -> Working) {
+        self.busy = busy
+        self.idle = idle()
+        self.working = working()
+    }
+
+    public var body: some View {
+        ZStack {
+            idle.hidden()
+            working.hidden()
+            if busy { working } else { idle }
+        }
+    }
+}
+
+/// Room for a small spinner, kept whether or not it spins, so the buttons
+/// beside it stay where they are.
+public struct SpinnerSlot: View {
+    let busy: Bool
+
+    public init(busy: Bool) {
+        self.busy = busy
+    }
+
+    public var body: some View {
+        ProgressView()
+            .controlSize(.small)
+            .hidden()
+            .overlay {
+                if busy { ProgressView().controlSize(.small) }
+            }
+            .accessibilityHidden(!busy)
     }
 }
 
@@ -130,9 +209,19 @@ extension ScrobbleRecord {
     }
 
     /// Whether sending to `service` has stopped: every service after too
-    /// many failures, or ListenBrainz alone when it refused this listen.
+    /// many failures, ListenBrainz alone when it refused this listen, or
+    /// Last.fm alone when it answered that it won't count the play.
     public func hasFailed(on service: ServiceKind) -> Bool {
-        permanentlyFailed || (service == .listenbrainz && listenbrainzRefusal != nil)
+        switch service {
+        case .lastfm: permanentlyFailed || lastfmGaveUp
+        case .listenbrainz: permanentlyFailed || listenbrainzRefusal != nil
+        }
+    }
+
+    /// Whether sending has stopped on some service, so the row's error
+    /// shows in red rather than orange (still being retried).
+    public var sendingStopped: Bool {
+        ServiceKind.allCases.contains { hasFailed(on: $0) }
     }
 }
 
@@ -151,6 +240,7 @@ public struct ScrobbleRowView: View {
     let artworkSize: CGFloat
     let time: TimeStyle
     @Environment(\.connectedServices) private var connected
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     public init(record: ScrobbleRecord, artworkSize: CGFloat = 36, time: TimeStyle = .dayAware) {
         self.record = record
@@ -164,30 +254,90 @@ public struct ScrobbleRowView: View {
     }
 
     public var body: some View {
-        HStack(spacing: 10) {
-            ArtworkView(releaseMBID: record.releaseMBID, size: artworkSize)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(record.track).font(.callout.weight(.medium)).lineLimit(1)
-                Text(record.artist).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                // An old error stops mattering once every connected service has the play.
-                if let error = record.lastError, record.needsRetry(for: connected) {
-                    Text(error).font(.caption2)
-                        .foregroundStyle(record.permanentlyFailed || record.listenbrainzRefusal != nil ? .red : .orange).lineLimit(1)
-                }
-            }
-            Spacer(minLength: 8)
-            VStack(alignment: .trailing, spacing: 4) {
-                Text(time == .clock ? DayLabel.time(record.listenedAt) : DayLabel.short(for: record.listenedAt))
-                    .font(.caption2.monospacedDigit()).foregroundStyle(.secondary).lineLimit(1)
-                HStack(spacing: 3) {
-                    ForEach(Self.badges(for: connected)) { service in
-                        ServiceBadge(name: service.name, sent: record.isSent(to: service), failed: record.hasFailed(on: service))
+        Group {
+            if dynamicTypeSize.isAccessibilitySize {
+                stacked
+            } else {
+                HStack(spacing: 10) {
+                    ArtworkView(releaseMBID: record.releaseMBID, size: artworkSize)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(record.track).font(.callout.weight(.medium)).lineLimit(1)
+                        Text(record.artist).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        error(lines: 1)
+                    }
+                    Spacer(minLength: 8)
+                    VStack(alignment: .trailing, spacing: 4) {
+                        timeText
+                        badges
                     }
                 }
-                .font(.caption2)
             }
         }
         .padding(.vertical, 2)
         .contentShape(Rectangle())
+    }
+
+    /// At accessibility sizes: the title and artist take the width beside
+    /// the artwork and wrap, and the time and send state get a line of their
+    /// own under them, so neither is cut short.
+    private var stacked: some View {
+        HStack(alignment: .top, spacing: 10) {
+            ArtworkView(releaseMBID: record.releaseMBID, size: artworkSize)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(record.track).font(.callout.weight(.medium)).lineLimit(3)
+                Text(record.artist).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                error(lines: 3)
+                // Side by side when the longest time fits beside the
+                // badges, else one above the other: the same for every row.
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) { timeSlot; badges }
+                    VStack(alignment: .leading, spacing: 4) { timeSlot; badges }
+                }
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+        }
+    }
+
+    /// The time, never cut short, in room for the longest it can say.
+    private var timeSlot: some View {
+        ZStack(alignment: .leading) {
+            ForEach(time == .clock ? Self.clockTemplates : [], id: \.self) { Text(verbatim: $0).hidden() }
+                .accessibilityHidden(true)
+            timeText
+        }
+        .font(.caption2.monospacedDigit())
+        .fixedSize()
+    }
+
+    /// The widest times of day, morning and evening, in the user's format.
+    private static let clockTemplates: [String] = {
+        let calendar = Calendar.current
+        let today = calendar.startOfDay(for: Date())
+        return [10, 22].compactMap { calendar.date(bySettingHour: $0, minute: 58, second: 0, of: today) }
+            .map { DayLabel.time($0) }
+    }()
+
+    /// An old error stops mattering once every connected service has the play.
+    @ViewBuilder
+    private func error(lines: Int) -> some View {
+        if let error = record.lastError, record.needsRetry(for: connected) {
+            Text(error).font(.caption2)
+                .foregroundStyle(record.sendingStopped ? .red : .orange).lineLimit(lines)
+        }
+    }
+
+    private var timeText: some View {
+        Text(time == .clock ? DayLabel.time(record.listenedAt) : DayLabel.short(for: record.listenedAt))
+            .font(.caption2.monospacedDigit()).foregroundStyle(.secondary).lineLimit(1)
+    }
+
+    /// Each badge already keeps room for its mark on the right.
+    private var badges: some View {
+        HStack(spacing: 3) {
+            ForEach(Self.badges(for: connected)) { service in
+                ServiceBadge(service, sent: record.isSent(to: service), failed: record.hasFailed(on: service))
+            }
+        }
     }
 }

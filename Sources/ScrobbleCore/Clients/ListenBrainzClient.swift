@@ -30,7 +30,7 @@ extension ListenBrainzError: LocalizedError {
     public var errorDescription: String? {
         switch self {
         case .invalidToken:
-            "ListenBrainz didn't accept that token. Copy your user token again from listenbrainz.org/settings."
+            "ListenBrainz didn't accept that token. Copy it again from listenbrainz.org/settings."
         case .rateLimited:
             "ListenBrainz is limiting requests right now. Try again in a minute."
         case .badRequest(let message):

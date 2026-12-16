@@ -14,8 +14,20 @@ final class ForegroundMonitor {
     private var observers: [NSObjectProtocol] = []
     private var timer: Timer?
 
+    /// Whether the play `onChange` reported has scrobbled. A play picked up
+    /// again when the app comes back may have before it left.
+    var playHasScrobbled: Bool { tracker.hasScrobbled }
+
+    /// The play being followed, while it could still count: a Recently
+    /// Played check holds it back rather than remember it as seen here.
+    var playInProgress: Scrobble? { tracker.playInProgress }
+
     func start() {
         guard observers.isEmpty, MPMediaLibrary.authorizationStatus() == .authorized else { return }
+        #if DEBUG
+        // What the player reports on a device (0 default, 1 none, 2 one, 3 all).
+        Log.capture.debug("Back in the foreground; the player's repeat mode is \(self.player.repeatMode.rawValue)")
+        #endif
         player.beginGeneratingPlaybackNotifications()
         for name in [Notification.Name.MPMusicPlayerControllerNowPlayingItemDidChange,
                      .MPMusicPlayerControllerPlaybackStateDidChange] {
@@ -53,6 +65,7 @@ final class ForegroundMonitor {
         case .stopped: .stopped
         default: .paused
         }
+        tracker.repeatMode = Self.repeatMode(player.repeatMode)
         emit(tracker.handle(track: track, state: state, position: position, at: Date()))
         onChange?(tracker.currentTrack, tracker.isPlaying)
     }
@@ -69,6 +82,18 @@ final class ForegroundMonitor {
 
     private func emit(_ events: [PlaybackTracker.Event]) {
         events.forEach { onEvent?($0) }
+    }
+
+    /// `.default` is the player's own default, which may not be the Music
+    /// app's setting: it's taken as Repeat off (see `PlaybackTracker.RepeatMode`).
+    static func repeatMode(_ mode: MPMusicRepeatMode) -> PlaybackTracker.RepeatMode {
+        switch mode {
+        case .none: .off
+        case .all: .all
+        case .one: .one
+        case .default: .off
+        @unknown default: .off
+        }
     }
 
     /// Radio tracks may have neither a persistent ID nor a store ID; they're

@@ -78,7 +78,8 @@ final class ScrobbleQueueTests: XCTestCase {
         _ = await queue.flush(now: now)
         XCTAssertTrue(record.lastfmSent)
         XCTAssertFalse(record.listenbrainzSent)
-        XCTAssertEqual(record.attempts, 1)
+        XCTAssertEqual(record.attempts, 0, "a 503 isn't the play's fault")
+        XCTAssertEqual(record.transientFailures, 1)
         XCTAssertEqual(record.nextAttemptAt, now + 30)
 
         _ = await queue.flush(now: now + 10)
@@ -97,14 +98,20 @@ final class ScrobbleQueueTests: XCTestCase {
         XCTAssertEqual(record.nextAttemptAt, now + 600)
     }
 
-    func testIgnoredByLastFMCountsAsSentExceptDailyLimit() async throws {
+    func testIgnoredByLastFMIsNotRetriedExceptDailyLimit() async throws {
         let lastfm = StubTransport(lastfmAccepted(2, ignoredCodes: [3, 5]))
         let queue = queue(lastfm: lastfm, listenbrainz: StubTransport(lbOK))
         let records = try await enqueue(queue, ["TooOld", "DailyLimit"])
         _ = await queue.flush(now: now)
-        XCTAssertTrue(records[0].lastfmSent, "code 3 (timestamp too old) won't change on retry")
+        XCTAssertFalse(records[0].lastfmSent, "code 3 (timestamp too old): not on Last.fm")
+        XCTAssertEqual(records[0].lastfmIgnored, 3)
+        XCTAssertFalse(records[0].owesLastFM, "and it won't change on retry")
         XCTAssertFalse(records[1].lastfmSent, "code 5 (daily limit) is retried later")
-        XCTAssertEqual(records[1].attempts, 1)
+        XCTAssertNil(records[1].lastfmIgnored)
+        XCTAssertTrue(records[1].owesLastFM)
+        XCTAssertEqual(records[1].attempts, 0, "the daily limit isn't the play's fault")
+        XCTAssertEqual(records[1].transientFailures, 1)
+        XCTAssertEqual(records[1].nextAttemptAt, now + 3600, "and Last.fm isn't asked again for an hour")
     }
 
     func testMissingCredentialsLeaveRecordsPendingWithoutCountingAttempts() async throws {
@@ -344,21 +351,6 @@ final class ScrobbleQueueTests: XCTestCase {
         XCTAssertEqual(record.playedSec, 280)
     }
 
-    func testTenFailuresMarkPermanentlyFailed() async throws {
-        let failures = (0..<10).map { _ in StubTransport.Response(status: 500, body: Data()) }
-        let lastfm = StubTransport(failures[0], failures[1], failures[2], failures[3], failures[4],
-                                   failures[5], failures[6], failures[7], failures[8], failures[9])
-        let queue = queue(lastfm: lastfm, listenbrainz: StubTransport(lbOK), token: nil)
-        let record = try await enqueue(queue, ["One"])[0]
-        var clock = now
-        for _ in 0..<10 {
-            _ = await queue.flush(now: clock)
-            clock = (record.nextAttemptAt ?? clock) + 1
-        }
-        XCTAssertTrue(record.permanentlyFailed)
-        XCTAssertEqual(queue.failedCount(), 1)
-    }
-
     func testEnqueueDeduplicates() async throws {
         let queue = queue(lastfm: StubTransport(), listenbrainz: StubTransport())
         let play = Scrobble(artist: "A", track: "B", listenedAt: now)
@@ -541,7 +533,7 @@ final class ScrobbleQueueTests: XCTestCase {
         let record = try await enqueue(queue, ["One"])[0]
         _ = await queue.flush(now: now)
         XCTAssertTrue(record.lastfmSent)
-        XCTAssertEqual(record.lastError, "ListenBrainz HTTP 503")
+        XCTAssertEqual(record.lastError, "ListenBrainz isn't answering. ScrobbleKit will try again.")
     }
 
     // MARK: Expired logins
@@ -596,13 +588,13 @@ final class ScrobbleQueueTests: XCTestCase {
         let report = await queue.flush(now: now)
         XCTAssertEqual(lb.requests.count, 5)
         XCTAssertEqual(records.map(\.listenbrainzSent), [true, true, false, true])
-        XCTAssertEqual(records[2].listenbrainzRefusal, "ListenBrainz rejected the listen: Value for track_name is too long.")
+        XCTAssertEqual(records[2].listenbrainzRefusal, "ListenBrainz refused this request.")
         XCTAssertEqual(records[2].lastError, records[2].listenbrainzRefusal)
         XCTAssertEqual(records[2].attempts, 0, "resending won't help, so it isn't a retry")
         XCTAssertFalse(records[2].permanentlyFailed, "Last.fm can still take it")
         XCTAssertEqual(report.listenbrainzSent, 3)
         XCTAssertEqual(report.failed, 1)
-        XCTAssertEqual(queue.failedCount(), 1)
+        XCTAssertEqual(queue.failedCount(), 0, "the refusal shows on the play, not as a failed count")
         XCTAssertEqual(queue.status.listenbrainz, .ok)
 
         _ = await queue.flush(now: now + 3600)
@@ -614,6 +606,24 @@ final class ScrobbleQueueTests: XCTestCase {
         XCTAssertTrue(records.allSatisfy(\.lastfmSent), "Last.fm gets every play, the refused one too")
         XCTAssertEqual(records[2].lastError, records[2].listenbrainzRefusal, "the refusal still shows")
         XCTAssertEqual(queue.pendingCount(now: now + 7200), 0)
+    }
+
+    // What the iPhone's Sync intent reports as still on the phone: a play
+    // Last.fm ignored, or ListenBrainz refused, isn't waiting for anything.
+    func testUnsentCountLeavesOutPlaysAServiceWontTake() async throws {
+        let queue = queue(lastfm: StubTransport(), listenbrainz: StubTransport(), sessionKey: nil, token: nil)
+        let records = try await enqueue(queue, ["Neither", "Ignored", "Refused", "Both", "Failed", "Last.fm only"])
+        records[1].lastfmIgnored = 3
+        records[1].listenbrainzSent = true
+        records[2].listenbrainzRefusal = "ListenBrainz refused this request."
+        records[2].lastfmSent = true
+        records[3].lastfmSent = true
+        records[3].listenbrainzSent = true
+        records[4].permanentlyFailed = true
+        records[5].lastfmSent = true
+        try container.mainContext.save()
+
+        XCTAssertEqual(queue.unsentCount(), 2, "Neither, and the one ListenBrainz still owes")
     }
 
     func testRetryingARefusedListenSendsItToListenBrainzAgain() async throws {
@@ -636,7 +646,7 @@ final class ScrobbleQueueTests: XCTestCase {
     // Last.fm isn't given up on at ListenBrainz's next failure: Last.fm's
     // failures no longer count against it.
     func testAServiceTakingThePlayStartsTheFailureCountAgain() async throws {
-        let lb = StubTransport(.json(#"{"code":503}"#, status: 503))
+        let lb = StubTransport(.json(#"{"status":"unknown"}"#))
         let queue = queue(lastfm: StubTransport(lastfmAccepted(1)), listenbrainz: lb)
         let record = try await enqueue(queue, ["One"])[0]
         record.attempts = 9
@@ -771,7 +781,7 @@ final class StatusSummaryTests: XCTestCase {
         XCTAssertEqual(summary(pending: 3).level, .attention)
         XCTAssertEqual(summary(pending: 3).headline, "3 scrobbles waiting")
         XCTAssertEqual(summary(listenbrainz: .failing("ListenBrainz HTTP 503"), pending: 1).headline,
-                       "Retrying: ListenBrainz HTTP 503")
+                       "Retrying ListenBrainz")
         XCTAssertEqual(summary(pending: 2, failed: 1).headline, "1 scrobble failed")
         XCTAssertEqual(summary(lastfm: .keyRejected(code: 10), failed: 4).headline,
                        "Last.fm refused the API key")

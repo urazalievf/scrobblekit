@@ -82,4 +82,26 @@ final class ScrobbleBrowserTests: XCTestCase {
         XCTAssertEqual(ScrobbleRowView.badges(for: [.listenbrainz]), [.listenbrainz])
         XCTAssertEqual(ScrobbleRowView.badges(for: Set(ServiceKind.allCases)), [.lastfm, .listenbrainz])
     }
+
+    // Last.fm answered that it won't count the play: its badge shows failed
+    // and the reason shows in red, while ListenBrainz still has it as sent.
+    func testAPlayLastFMIgnoredShowsAsFailedThere() {
+        let record = ScrobbleRecord(Scrobble(artist: "Low", track: "Words", listenedAt: Date()), source: .mac)
+        record.listenbrainzSent = true
+        record.lastfmIgnored = 3
+        record.lastError = record.lastfmIgnoredReason
+        XCTAssertTrue(record.hasFailed(on: .lastfm))
+        XCTAssertFalse(record.hasFailed(on: .listenbrainz))
+        XCTAssertFalse(record.isSent(to: .lastfm))
+        XCTAssertTrue(record.isSent(to: .listenbrainz))
+        XCTAssertTrue(record.sendingStopped, "the reason shows in red")
+
+        let waiting = ScrobbleRecord(Scrobble(artist: "Low", track: "Words", listenedAt: Date()), source: .mac)
+        waiting.lastError = "You're offline. Connect to the internet and try again."
+        XCTAssertFalse(waiting.hasFailed(on: .lastfm))
+        XCTAssertFalse(waiting.sendingStopped, "still being retried: orange")
+        waiting.listenbrainzRefusal = "ListenBrainz refused this request."
+        XCTAssertTrue(waiting.sendingStopped)
+        XCTAssertFalse(waiting.hasFailed(on: .lastfm))
+    }
 }

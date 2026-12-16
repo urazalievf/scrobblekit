@@ -33,7 +33,7 @@ final class LiveServiceTests: XCTestCase {
             // message is about the key itself, not Last.fm Pro.
             XCTAssertEqual(error as? LastFMError, .invalidAPIKey, "\(error)")
             XCTAssertEqual(ConnectionMessage.text(for: error, service: "Last.fm"),
-                           LastFMError.invalidAPIKey.errorDescription)
+                           "Last.fm doesn't accept this API key. Check you copied the key, not the secret.")
         }
         XCTAssertNil(account.keys)
     }

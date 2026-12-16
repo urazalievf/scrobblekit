@@ -34,9 +34,11 @@ public enum LastFMError: Error, Equatable {
     case invalidAPIKey
     /// Error 11: Last.fm is offline. Try again later.
     case serviceOffline
-    /// Error 13: the signature doesn't match, which means the shared secret
-    /// isn't the one that belongs to the API key. Every signed request fails
-    /// the same way, so scrobbling to Last.fm should stop.
+    /// Error 13: the signature doesn't match. Usually the shared secret
+    /// isn't the one that belongs to the API key, and every signed request
+    /// fails the same way, so scrobbling to Last.fm should stop. A play whose
+    /// text Last.fm signs differently gets it too, so the queue checks the
+    /// key with `getToken` before stopping.
     case invalidSignature
     /// Error 16: a temporary error on Last.fm's side. Try again later.
     case temporaryError
@@ -103,9 +105,9 @@ extension LastFMError: LocalizedError {
         case .invalidSession:
             "Your Last.fm login has expired. Log in again."
         case .invalidAPIKey:
-            "Last.fm doesn't accept this API key. Check that you copied the API key, not the shared secret, from your Last.fm API account."
+            "Last.fm doesn't accept this API key. Check you copied the key, not the shared secret."
         case .invalidSignature:
-            "The shared secret doesn't belong to this API key. Copy both again from your Last.fm API account."
+            "The shared secret doesn't match this API key. Copy both again from Last.fm."
         case .serviceOffline:
             "Last.fm is offline right now. Try again in a few minutes."
         case .temporaryError:
@@ -115,7 +117,7 @@ extension LastFMError: LocalizedError {
         case .apiKeySuspended:
             "Last.fm has suspended this API key."
         case .proRequired:
-            "Last.fm only allows this when the account that owns the API key has Last.fm Pro. Scrobbling still works."
+            "This needs Last.fm Pro on the API key's account. Scrobbling still works."
         case .api(let code, let message):
             message.isEmpty ? "Last.fm returned error \(code)." : "Last.fm returned error \(code): \(message)"
         case .httpStatus(let status):

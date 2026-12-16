@@ -48,10 +48,6 @@ final class MenuBarController {
     private(set) var otherDevicesError: String?
     private(set) var captureReport: CaptureCheck.Report?
 
-    private(set) var recap: ListeningSummary?
-    private(set) var recapSentence: String?
-    private(set) var isLoadingRecap = false
-
     @ObservationIgnored private let resolver: MBIDResolver
     @ObservationIgnored private var watcher: MusicWatcher?
     @ObservationIgnored private var flushTask: Task<Void, Never>?
@@ -63,7 +59,7 @@ final class MenuBarController {
     @ObservationIgnored private let recentSync: RecentPlaysSync
     /// Plays the Music watcher saw start in the last few hours, so the
     /// other-devices check doesn't store them a second time.
-    @ObservationIgnored private var seenLive: [Scrobble] = []
+    @ObservationIgnored private var seenLive = SeenLivePlays()
     @ObservationIgnored private let captureCheck: CaptureCheck
     @ObservationIgnored private var otherDevicesTask: Task<Void, Never>?
     /// Where the app's own settings and the queue's, poller's and capture
@@ -188,9 +184,11 @@ final class MenuBarController {
     }
 
     private func handle(_ event: PlaybackTracker.Event) {
+        // Kept to 6 hours here too: with the other-devices check off,
+        // nothing else trims it.
+        seenLive.note(event)
         switch event {
         case .nowPlaying(let scrobble):
-            seenLive.append(scrobble)
             Task {
                 await queue.sendNowPlaying(scrobble)
                 // Looked up now for the artwork; the scrobble later hits the cache.
@@ -221,6 +219,9 @@ final class MenuBarController {
             // ListenBrainz gets the play now, with how long it played.
             queue.recordPlayedTime(scrobble)
             Task { await syncNow() }
+        case .abandoned:
+            // Only the iPhone ends a play early (`endCurrent`).
+            break
         }
     }
 
@@ -253,7 +254,7 @@ final class MenuBarController {
             }
             musicAuthorized = MusicAuthorization.currentStatus == .authorized
             guard musicAuthorized else {
-                otherDevicesError = "ScrobbleKit isn't allowed to read Apple Music. Allow it in System Settings → Privacy & Security → Media & Apple Music, then turn this on again."
+                otherDevicesError = "Allow ScrobbleKit in Privacy & Security → Media & Apple Music, then turn this on."
                 return
             }
             poller.reset()
@@ -288,32 +289,37 @@ final class MenuBarController {
         guard catchOtherDevices, !isPreview else { return true }
         musicAuthorized = MusicAuthorization.currentStatus == .authorized
         guard musicAuthorized else {
-            otherDevicesError = "ScrobbleKit lost access to Apple Music. Allow it in System Settings → Privacy & Security → Media & Apple Music."
+            otherDevicesError = "Allow ScrobbleKit in System Settings → Privacy & Security → Media & Apple Music."
             return false
         }
         do {
             // Plays this Mac saw live (even ones skipped before they counted)
             // or the user deleted aren't stored again.
-            let cutoff = Date().addingTimeInterval(-6 * 3600)
-            seenLive.removeAll { $0.listenedAt < cutoff }
+            seenLive.trim()
             let outcome = try await recentSync.run(
                 listenbrainzUser: listenbrainzUser, checkListenBrainz: true, captureCheck: captureCheck,
-                skipping: seenLive + queue.recentlyDeleted()
+                skipping: seenLive.plays + queue.recentlyDeleted()
             )
             // Turned off while Recently Played answered: leave it at that.
             guard catchOtherDevices, !Task.isCancelled else { return true }
-            lastOtherDevicesCheck = Date()
-            otherDevicesError = nil
-            refreshCaptureReport()
+            // The plays wait for ListenBrainz for a while, then are stored
+            // without it (`RecentPlaysSync`), and those are sent below.
+            if outcome.listenbrainzFailed {
+                otherDevicesError = RecentPlaysSync.listenbrainzUnreachableNote
+            } else {
+                lastOtherDevicesCheck = Date()
+                otherDevicesError = nil
+                refreshCaptureReport()
+            }
             if outcome.stored > 0 {
                 historyVersion += 1
                 await syncNow()
             }
-            return true
+            return !outcome.listenbrainzFailed
         } catch {
             // Turning the check off cancels it; that's not a failure.
             guard catchOtherDevices, !Task.isCancelled, !(error is CancellationError) else { return true }
-            otherDevicesError = "Apple Music's Recently Played didn't answer: \(error.localizedDescription)"
+            otherDevicesError = "Couldn't reach Apple Music. Trying again in 3 minutes."
             Log.capture.error("Other-devices check failed: \(error.localizedDescription, privacy: .public)")
             return false
         }
@@ -331,12 +337,18 @@ final class MenuBarController {
     /// returns at once while another flush runs), so this returns once a
     /// send that started after the call has finished: counts read then are
     /// current, and `isSyncing` stays on until the last send ends.
-    func syncNow() async {
+    ///
+    /// `retryingWaits` is for the user's Sync Now (the menu and the Sync
+    /// Scrobbles shortcut): plays waiting only on the network go now rather
+    /// than when their backoff ends. Automatic sends leave them waiting.
+    func syncNow(retryingWaits: Bool = false) async {
+        // A preview run's plays and logins are made up: nothing is sent.
+        guard !isPreview else { return refreshCounts() }
         syncsInFlight += 1
         let previous = latestSync
         let sync = Task {
             await previous?.value
-            let report = await queue.flush()
+            let report = await queue.flush(retryingWaits: retryingWaits)
             if report.lastfmSent + report.listenbrainzSent > 0 { historyVersion += 1 }
             refreshCounts()
             syncsInFlight -= 1
@@ -457,13 +469,11 @@ final class MenuBarController {
         refreshCounts()
     }
 
-    // MARK: History, recap and Siri
+    // MARK: History and Siri
 
     /// ListenBrainz when connected (every device), otherwise this Mac's plays.
     var history: ListeningHistory {
-        ListeningHistory(listenbrainzUser: listenbrainzUser) { [queue] from, to in
-            queue.scrobbles(from: from, to: to)
-        }
+        ListeningHistory(listenbrainzUser: listenbrainzUser, localPlays: LocalPlaysReader.reading(container))
     }
 
     var historySourceLabel: String {
@@ -480,25 +490,11 @@ final class MenuBarController {
         return hasher.finalize()
     }
 
-    func refreshRecap() async {
-        isLoadingRecap = true
-        defer { isLoadingRecap = false }
-        do {
-            let summary = try await history.summary(of: .thisWeek)
-            // The on-device sentence only changes when the counts do.
-            guard summary != recap || recapSentence == nil else { return }
-            recap = summary
-            recapSentence = await RecapNarrator.sentence(for: summary, period: "this week")
-        } catch {
-            Log.capture.error("Couldn't load the weekly recap: \(error.localizedDescription, privacy: .public)")
-        }
-    }
-
     /// Loves what's playing, or the last scrobble. Returns what happened.
     func loveCurrentTrack() async -> String {
         let target: Scrobble? = nowPlaying.map {
             Scrobble(artist: $0.artist, track: $0.title, album: $0.album, durationSec: $0.durationSec, listenedAt: Date())
-        } ?? queue.latestScrobble()
+        } ?? (isPreview ? nil : queue.latestScrobble()) // a preview's plays are made up
         guard let target else { return "Nothing has played yet, so there's nothing to love." }
         let mbid = try? await resolver.resolve(
             artist: target.artist, track: target.track, album: target.album, durationSec: target.durationSec
@@ -531,8 +527,9 @@ final class MenuBarController {
         do {
             if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
         } catch {
+            // The system's own words stay in the log.
             Log.auth.error("Launch at login change failed: \(error.localizedDescription, privacy: .public)")
-            launchAtLoginError = "Couldn't change this: \(error.localizedDescription)"
+            launchAtLoginError = "Couldn't change this. Try again, or use System Settings → Login Items."
         }
         refreshLaunchAtLogin()
         // Registering while Login Items has it switched off fails; the

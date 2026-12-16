@@ -36,7 +36,8 @@ public final class RecentPlaysPoller {
     public typealias DatedFetcher = @Sendable () async throws -> [RecentPlay]
 
     public let pages: Int
-    private let defaults: UserDefaults
+    /// Where the check's state is kept (`RecentPlaysSync` keeps its own there too).
+    let defaults: UserDefaults
     private let fetchPage: PageFetcher
     private let fetchDated: DatedFetcher
     private var isChecking = false
@@ -67,7 +68,7 @@ public final class RecentPlaysPoller {
     }
 
     /// Reads Recently Played and hands what's new to `store`, which returns
-    /// the plays it couldn't save. What was seen is saved only once `store`
+    /// the plays it didn't save. What was seen is saved only once `store`
     /// returns, without those plays, so the next check finds them again. A
     /// check that doesn't get that far (the app is killed while `store` asks
     /// ListenBrainz) is redone next time. A check while another one runs
@@ -96,7 +97,8 @@ public final class RecentPlaysPoller {
         items = AppleMusicHistory.addingPlayDates(to: items, from: dated)
 
         let diff = RecentPlaysDiff.newPlays(
-            in: items, lastSeen: state?.memory.lastSeen, previousCheck: state?.checkedAt, now: now
+            in: items, lastSeen: state?.memory.lastSeen, previousCheck: state?.checkedAt,
+            estimated: state?.memory.estimated ?? [:], now: now
         )
         let result = Result(plays: diff.plays, previousCheck: state?.checkedAt)
         let unsaved = await store(result)
@@ -138,8 +140,9 @@ public final class RecentPlaysPoller {
         let order = stored["order"] as? [String] ?? lastSeen.sorted { a, b in
             a.value != b.value ? a.value > b.value : a.key < b.key
         }.map(\.key)
+        let estimated = stored["estimated"] as? [String: Double] ?? [:]
         return State(window: window, checkedAt: Date(timeIntervalSince1970: checkedAt),
-                     memory: RecentPlaysDiff.Memory(order: order, lastSeen: lastSeen))
+                     memory: RecentPlaysDiff.Memory(order: order, lastSeen: lastSeen, estimated: estimated))
     }
 
     private func saveState(_ state: State) {
@@ -148,6 +151,7 @@ public final class RecentPlaysPoller {
             "checkedAt": state.checkedAt.timeIntervalSince1970,
             "lastSeen": state.memory.lastSeen,
             "order": state.memory.order,
+            "estimated": state.memory.estimated,
         ] as [String: Any], forKey: Self.stateKey)
     }
 

@@ -1,6 +1,8 @@
+import MusicKit
 import ScrobbleCore
 import SwiftData
 import SwiftUI
+import UIKit
 
 /// This iPhone's scrobbles, a day at a time, under the sync status and
 /// what's playing.
@@ -35,28 +37,68 @@ struct ScrobblesTab: View {
                     .tint(.blue)
                 }
             }
-            .environment(\.connectedServices, model.connectedServices)
+            .environment(\.connectedServices, connectedServices)
             .animation(.smooth, value: model.nowPlaying?.id)
             .navigationTitle("Scrobbles")
             .refreshable { await model.sync() }
         }
     }
+
+    private var connectedServices: Set<ServiceKind> {
+        #if DEBUG
+        if let demo = Self.demoServices { return demo }
+        #endif
+        return model.connectedServices
+    }
 }
 
-private struct StatusCard: View {
+/// Internal rather than private only so the debug demo states can live in
+/// their own file.
+struct StatusCard: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     /// Opens Settings: nil for the list, or one account.
     let openSettings: (ServiceKind?) -> Void
 
-    private var nothingConnected: Bool { model.lastfmUser == nil && model.listenbrainzUser == nil }
+    /// What the card shows. `StatusCardDemo.swift` has made-up ones for debug builds.
+    struct Shown: Equatable {
+        var summary: StatusSummary
+        var listenbrainz: AccountStatus
+        var lastfm: AccountStatus
+        var nothingConnected: Bool
+        var lastSync: Date?
+        var isSyncing: Bool
+        var failuresLead: Bool
+        var musicAccess: MusicAuthorization.Status
+    }
+
+    private var shown: Shown {
+        #if DEBUG
+        if let demo = Shown.demo(UserDefaults.standard.string(forKey: "ScrobbleKitStatusDemo")) { return demo }
+        #endif
+        return Shown(
+            summary: model.summary, listenbrainz: model.listenbrainzStatus, lastfm: model.lastfmStatus,
+            nothingConnected: model.lastfmUser == nil && model.listenbrainzUser == nil,
+            lastSync: model.lastSync, isSyncing: model.isSyncing, failuresLead: model.failuresLead,
+            musicAccess: model.musicAccess
+        )
+    }
+
+    private var nothingConnected: Bool { shown.nothingConnected }
 
     var body: some View {
-        let summary = model.summary
+        let shown = self.shown
+        let summary = shown.summary
+        // Two fixed rows: the state and Sync, then the services and when it
+        // last synced. Nothing in them changes size as numbers and times
+        // change. From xLarge text the last sync gets its own line, and the
+        // services stack if they don't fit side by side, so they keep their
+        // full names on a small iPhone; at accessibility sizes everything
+        // stacks. Decided by the text size and the width alone.
+        let stacks = dynamicTypeSize.isAccessibilitySize
+        let syncLine = dynamicTypeSize >= .xLarge
         VStack(alignment: .leading, spacing: 12) {
-            // At accessibility sizes the button goes under the headline, which
-            // then has the card's whole width to wrap in.
-            if dynamicTypeSize.isAccessibilitySize {
+            if stacks {
                 headline(summary)
                 if !nothingConnected { syncButton }
             } else {
@@ -67,38 +109,50 @@ private struct StatusCard: View {
                 }
             }
 
-            // Side by side when they fit, otherwise one under the other.
-            ViewThatFits(in: .horizontal) {
+            if stacks {
+                VStack(alignment: .leading, spacing: 8) {
+                    chips
+                    if !nothingConnected { lastSyncText }
+                }
+            } else if syncLine {
+                VStack(alignment: .leading, spacing: 8) {
+                    // Full names, side by side when they fit and one above
+                    // the other when they don't (a narrow screen, such as
+                    // Display Zoom on a small iPhone): a shrunk name is
+                    // harder to read, and a fixed row would run past the
+                    // card. The names never change, so neither does this.
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 8) { chips }
+                        VStack(alignment: .leading, spacing: 8) { chips }
+                    }
+                    if !nothingConnected { lastSyncText }
+                }
+            } else {
                 HStack(spacing: 8) {
                     chips
                     Spacer(minLength: 4)
-                    lastSyncText
-                }
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack(spacing: 8) { chips }
-                    lastSyncText
-                }
-                VStack(alignment: .leading, spacing: 8) {
-                    chips
-                    lastSyncText
+                    if !nothingConnected { lastSyncSlot }
                 }
             }
 
-            if let note = model.musicAccess.note {
+            if shown.musicAccess != .authorized {
                 MusicAccessButton(fillsWidth: true)
                     .font(.subheadline.weight(.semibold))
                     .buttonStyle(.borderedProminent)
                     .buttonBorderShape(.capsule)
-                Text(note)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                // Asking needs no words; once turned down, say where to allow it.
+                if shown.musicAccess != .notDetermined, let note = shown.musicAccess.note {
+                    Text(note)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
 
             if nothingConnected {
                 Group {
                     // Second to Apple Music access when both are missing.
-                    if model.musicAuthorized {
+                    if shown.musicAccess == .authorized {
                         connectButton.buttonStyle(.borderedProminent)
                     } else {
                         connectButton.buttonStyle(.bordered)
@@ -110,6 +164,10 @@ private struct StatusCard: View {
                     .foregroundStyle(.secondary)
             }
         }
+        // Always its full height: a list row can offer less while it
+        // settles, and the service names would shrink to fit.
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(14)
         .background {
             RoundedRectangle(cornerRadius: 22, style: .continuous)
@@ -120,9 +178,7 @@ private struct StatusCard: View {
                         .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
                 }
         }
-        .animation(.smooth, value: summary)
-        .animation(.smooth, value: nothingConnected)
-        .animation(.smooth, value: model.musicAccess)
+        .animation(.smooth, value: shown)
     }
 
     private func headline(_ summary: StatusSummary) -> some View {
@@ -130,66 +186,130 @@ private struct StatusCard: View {
         return HStack(alignment: .firstTextBaseline, spacing: 10) {
             // As tall as a line of the headline, so the dot stays on its
             // first line when it wraps.
-            Text(" ").font(font).hidden()
+            Text(verbatim: " ").font(font).hidden()
                 .frame(width: 9)
                 .overlay { StatusDot(summary.level) }
-            Text(summary.headline)
-                .font(font)
-                .fixedSize(horizontal: false, vertical: true)
-                .contentTransition(.opacity)
+            Group {
+                if dynamicTypeSize.isAccessibilitySize {
+                    // The card's full width, wrapped in full. It keeps the
+                    // room of the longest headline the card can show, so the
+                    // card grows with the text size, not with the state.
+                    ZStack(alignment: .topLeading) {
+                        ForEach(StatusSummary.headlineTemplates, id: \.self) { Text(verbatim: $0).hidden() }
+                            .accessibilityHidden(true)
+                        Text(summary.headline)
+                            .contentTransition(.numericText())
+                    }
+                } else {
+                    Text(summary.headline)
+                        .lineLimit(2)
+                        .contentTransition(.numericText())
+                }
+            }
+            .font(font)
+            .monospacedDigit()
+            .fixedSize(horizontal: false, vertical: true)
         }
     }
 
     /// Sync, or Retry when failed plays are the headline: they can be on any
-    /// day, so the list's swipe actions are no way to find them all.
+    /// day, so the list's swipe actions are no way to find them all. The
+    /// icon and the word each keep the room of the wider of their two forms,
+    /// with the spinner in the icon's place, so the button is one width
+    /// whatever it shows and the headline beside it never re-wraps.
     private var syncButton: some View {
-        let retries = model.failuresLead
+        let retries = shown.failuresLead
+        let syncing = shown.isSyncing
         return Button {
             Task {
                 if retries { await model.retryFailed() } else { await model.sync() }
             }
         } label: {
             HStack(spacing: 5) {
-                if model.isSyncing {
-                    ProgressView().controlSize(.mini).tint(.white)
-                } else {
-                    Image(systemName: retries ? "arrow.clockwise" : "arrow.triangle.2.circlepath")
+                ZStack {
+                    Image(systemName: "arrow.triangle.2.circlepath").hidden()
+                    Image(systemName: "arrow.clockwise").hidden()
                 }
-                Text(retries ? "Retry" : "Sync")
+                .overlay {
+                    if syncing {
+                        // Shown only while the button is disabled: grey, so
+                        // it reads on the pale disabled capsule in light mode
+                        // and the dark one in dark mode.
+                        ProgressView().controlSize(.mini).tint(Color(.secondaryLabel))
+                    } else {
+                        Image(systemName: retries ? "arrow.clockwise" : "arrow.triangle.2.circlepath")
+                    }
+                }
+                ZStack {
+                    Text("Retry").hidden()
+                    Text("Sync").hidden()
+                    Text(retries ? "Retry" : "Sync")
+                }
             }
             .font(.caption.weight(.semibold))
         }
         .buttonStyle(.borderedProminent)
         .buttonBorderShape(.capsule)
         .controlSize(.small)
-        .disabled(model.isSyncing)
+        .disabled(syncing)
         .accessibilityHint(retries ? Text("Sends the failed scrobbles again") : Text(""))
     }
 
     @ViewBuilder
     private var chips: some View {
-        ServiceChip(kind: .listenbrainz, status: model.listenbrainzStatus) { openSettings(.listenbrainz) }
-        ServiceChip(kind: .lastfm, status: model.lastfmStatus) { openSettings(.lastfm) }
+        ServiceChip(kind: .listenbrainz, status: shown.listenbrainz) { openSettings(.listenbrainz) }
+        ServiceChip(kind: .lastfm, status: shown.lastfm) { openSettings(.lastfm) }
     }
+
+    /// When it last synced, in a slot as wide as the longest it says, so a
+    /// longer time never pushes the services aside or onto another line.
+    private var lastSyncSlot: some View {
+        ZStack(alignment: .trailing) {
+            ForEach(Self.lastSyncTemplates, id: \.self) { Text(verbatim: $0).hidden() }
+        }
+        .accessibilityHidden(true)
+        .overlay(alignment: .trailing) {
+            lastSyncText.truncationMode(.tail)
+        }
+        .font(.caption2.monospacedDigit())
+        .fixedSize()
+    }
+
+    /// The widest last-sync texts, in the user's language: every form it
+    /// can show (now, seconds, minutes, hours, days, weeks, months, years and
+    /// "Not synced yet"), measured in the slot's font. The three widest
+    /// leave room for the small differences between text sizes.
+    private static let lastSyncTemplates: [String] = {
+        let now = Date()
+        let style = Date.RelativeFormatStyle(presentation: .named)
+        let minute = 60, hour = 3600, day = 86_400
+        let ago = Array(0...59) + (1...59).map { $0 * minute } + (1...23).map { $0 * hour }
+            + (1...6).map { $0 * day } + (1...4).map { $0 * 7 * day } + (1...11).map { $0 * 30 * day }
+            + (1...30).map { $0 * 365 * day }
+        let texts = Set(ago.map { now.addingTimeInterval(-Double($0)).formatted(style) })
+            .union([String(localized: "Not synced yet")])
+        let size = UIFont.preferredFont(forTextStyle: .caption2).pointSize
+        let font = UIFont.monospacedDigitSystemFont(ofSize: size, weight: .regular)
+        func width(_ text: String) -> CGFloat { (text as NSString).size(withAttributes: [.font: font]).width }
+        return Array(texts.sorted { width($0) > width($1) }.prefix(3))
+    }()
 
     @ViewBuilder
     private var lastSyncText: some View {
-        if !nothingConnected {
-            Group {
-                if let lastSync = model.lastSync {
-                    // Formatted again every few seconds, so "2 minutes ago"
-                    // keeps up while the app stays open.
-                    TimelineView(.periodic(from: .now, by: 10)) { _ in
-                        Text(lastSync.formatted(.relative(presentation: .named)))
-                    }
-                } else {
-                    Text("Not synced yet")
+        Group {
+            if let lastSync = shown.lastSync {
+                // Formatted again every few seconds, so "2 minutes ago"
+                // keeps up while the app stays open.
+                TimelineView(.periodic(from: .now, by: 10)) { _ in
+                    Text(lastSync.formatted(.relative(presentation: .named)))
                 }
+            } else {
+                Text("Not synced yet")
             }
-            .font(.caption2)
-            .foregroundStyle(.secondary)
-            .lineLimit(1)
         }
+        .font(.caption2.monospacedDigit())
+        .foregroundStyle(.secondary)
+        .lineLimit(1)
     }
 
     private var connectButton: some View {
