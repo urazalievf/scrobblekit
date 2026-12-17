@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Recent Listens: sample</title>
+  <link rel="stylesheet" href="listens.css">
+  <style>
+    body { margin: 0; padding: 32px; background: #f2f2f7; }
+    @media (prefers-color-scheme: dark) { body { background: #000; } }
+  </style>
+</head>
+<body>
+  <!--
+    The widget with made-up listens from sample-listens.js, for trying it
+    and for the README screenshot. Open this file in a browser: nothing is
+    fetched from ListenBrainz, and the user name is made up.
+  -->
+  <section class="lb-widget" data-user="example-listener" aria-live="polite">
+    <p class="lb-widget__status">Loading listens…</p>
+  </section>
+  <script src="sample-listens.js"></script>
+  <script src="listens.js" defer></script>
+</body>
+</html>

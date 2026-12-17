@@ -1,22 +1,25 @@
 #if DEBUG
 import AppKit
 import ScrobbleCore
-import Security
 import SwiftUI
 
 /// Debug builds only. `-ScrobbleKitPreview YES` runs the app on an in-memory
 /// database and Keychain, without watching Music or sending anything, and
-/// opens Preferences. For screenshots of the account screens:
+/// opens Preferences. For screenshots:
 ///
 ///     -preferencesTab accounts -preferencesAccount lastfm   which pane to show
-///     -ScrobbleKitPreviewListenBrainz <user>   ListenBrainz connected
+///     -ScrobbleKitPreviewListenBrainz <user>   ListenBrainz connected (made up, see `PreviewKeychain`)
 ///     -ScrobbleKitPreviewLastFM <user>         Last.fm with the user's own key, logged in
 ///     -ScrobbleKitPreviewLastFMKey YES         Last.fm with the user's own key, not logged in
 ///     -ScrobbleKitSamplePlays YES              four weeks of made-up plays (Scrobbles, Charts)
-///     -ScrobbleKitSnapshot <name>              save the Preferences window as <name>.png in
-///                                              the app's temporary folder (it's sandboxed), then quit
+///                                              and a made-up track playing
+///     -ScrobbleKitPreviewMenu YES              show the menu bar window's view, in a panel of its
+///                                              own, instead of Preferences
+///     -ScrobbleKitSnapshot <name>              save the window it opened as <name>.png in the
+///                                              app's temporary folder (it's sandboxed), then quit
 enum PreviewMode {
     static let isOn = UserDefaults.standard.bool(forKey: "ScrobbleKitPreview")
+    static let opensMenu = UserDefaults.standard.bool(forKey: "ScrobbleKitPreviewMenu")
 
     /// Settings the app and its queue, Recently Played poller and capture
     /// check keep (such as a refused key or "Catch plays from my other
@@ -31,48 +34,67 @@ enum PreviewMode {
 
     /// An in-memory Keychain, seeded from the launch arguments.
     static func keychain() -> KeychainStore {
-        let store = KeychainStore(backend: PreviewKeychain())
-        let defaults = UserDefaults.standard
-        if let user = defaults.string(forKey: "ScrobbleKitPreviewListenBrainz") {
-            try? store.setString("00000000-0000-4000-8000-000000000000", service: .listenbrainz, account: "token")
-            try? store.setString(user, service: .listenbrainz, account: "username")
-        }
-        let lastfmUser = defaults.string(forKey: "ScrobbleKitPreviewLastFM")
-        let apiKey = "0123456789abcdef0123456789ab3f7c"
-        if lastfmUser != nil || defaults.bool(forKey: "ScrobbleKitPreviewLastFMKey") {
-            try? store.setString(#"{"apiKey":"\#(apiKey)","sharedSecret":"fedcba9876543210fedcba9876543210"}"#,
-                                 service: .lastfm, account: "ownAPIKey")
-        }
-        if let lastfmUser {
-            try? store.setString("preview-session", service: .lastfm, account: "sessionKey")
-            try? store.setString(lastfmUser, service: .lastfm, account: "username")
-            try? store.setString(apiKey, service: .lastfm, account: "sessionAPIKey")
-        }
-        return store
+        PreviewKeychain.fromLaunchArguments()
     }
 
-    /// Saves the Preferences window once it has had time to draw.
+    /// The menu bar window's view in a panel of its own, the same width and
+    /// rounded like it: a `MenuBarExtra` window opens only on a click on the
+    /// menu bar icon, which an app can't make. The panel keeps it on screen.
+    @MainActor private static var menuPanel: NSPanel?
+
+    @MainActor
+    static func showMenu() {
+        let controller = MenuBarController.shared
+        let hosting = NSHostingView(rootView: MenuView()
+            .environment(controller)
+            .modelContainer(controller.container))
+        let size = hosting.fittingSize
+        let background = NSVisualEffectView(frame: NSRect(origin: .zero, size: size))
+        background.material = .popover
+        background.blendingMode = .withinWindow
+        background.state = .active
+        background.wantsLayer = true
+        background.layer?.cornerRadius = 12
+        background.layer?.masksToBounds = true
+        hosting.frame = background.bounds
+        hosting.autoresizingMask = [.width, .height]
+        background.addSubview(hosting)
+        let panel = NSPanel(contentRect: background.frame, styleMask: [.borderless, .nonactivatingPanel],
+                            backing: .buffered, defer: false)
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = true
+        panel.contentView = background
+        panel.center()
+        panel.orderFrontRegardless()
+        menuPanel = panel
+    }
+
+    /// Saves the window it opened once it has had time to draw.
     @MainActor
     static func scheduleSnapshot() {
         guard let name = UserDefaults.standard.string(forKey: "ScrobbleKitSnapshot") else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
             let url = FileManager.default.temporaryDirectory.appendingPathComponent(name + ".png")
-            if let window = NSApp.windows.first(where: { $0.isVisible && $0.frame.width > 500 }),
-               let view = window.contentView?.superview,
-               let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) {
+            // The menu's panel has no title bar to keep; Preferences's does.
+            let view = opensMenu
+                ? menuPanel?.contentView
+                : NSApp.windows.first { $0.isVisible && $0.frame.width > 500 }.flatMap { $0.contentView?.superview ?? $0.contentView }
+            if let view, let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) {
                 view.cacheDisplay(in: view.bounds, to: rep)
                 try? rep.representation(using: .png, properties: [:])?.write(to: url)
                 print("Snapshot: \(url.path)")
             } else {
-                print("Snapshot: no Preferences window among \(NSApp.windows.map(\.frame))")
+                print("Snapshot: no window to save among \(NSApp.windows.map { "\($0.className) \($0.frame)" })")
             }
             NSApp.terminate(nil)
         }
     }
 }
 
-/// Opens Preferences at launch. It sits on the menu bar icon, the only view
-/// SwiftUI draws at launch, because `openSettings` is the only way in.
+/// Opens Preferences, or the menu bar window, at launch. It sits on the menu
+/// bar icon, the only view SwiftUI draws at launch, because `openSettings` is
+/// the only way into Preferences.
 struct PreviewOpener: ViewModifier {
     @Environment(\.openSettings) private var openSettings
 
@@ -80,53 +102,13 @@ struct PreviewOpener: ViewModifier {
         content.task {
             guard PreviewMode.isOn else { return }
             NSApp.activate()
-            openSettings()
+            if PreviewMode.opensMenu {
+                PreviewMode.showMenu()
+            } else {
+                openSettings()
+            }
             PreviewMode.scheduleSnapshot()
         }
-    }
-}
-
-/// Generic-password items in a dictionary, for the preview only.
-private final class PreviewKeychain: KeychainBackend, @unchecked Sendable {
-    private let lock = NSLock()
-    private var items: [String: Data] = [:]
-
-    private static func key(_ query: [String: Any]) -> String? {
-        guard let service = query[kSecAttrService as String] as? String,
-              let account = query[kSecAttrAccount as String] as? String
-        else { return nil }
-        return service + "/" + account
-    }
-
-    func add(_ attributes: [String: Any]) -> OSStatus {
-        guard let key = Self.key(attributes), let data = attributes[kSecValueData as String] as? Data else { return errSecParam }
-        return lock.withLock {
-            guard items[key] == nil else { return errSecDuplicateItem }
-            items[key] = data
-            return errSecSuccess
-        }
-    }
-
-    func copyMatching(_ query: [String: Any]) -> (status: OSStatus, result: AnyObject?) {
-        guard let key = Self.key(query) else { return (errSecParam, nil) }
-        return lock.withLock {
-            guard let data = items[key] else { return (errSecItemNotFound, nil) }
-            return (errSecSuccess, data as NSData)
-        }
-    }
-
-    func update(_ query: [String: Any], with attributes: [String: Any]) -> OSStatus {
-        guard let key = Self.key(query), let data = attributes[kSecValueData as String] as? Data else { return errSecParam }
-        return lock.withLock {
-            guard items[key] != nil else { return errSecItemNotFound }
-            items[key] = data
-            return errSecSuccess
-        }
-    }
-
-    func delete(_ query: [String: Any]) -> OSStatus {
-        guard let key = Self.key(query) else { return errSecParam }
-        return lock.withLock { items.removeValue(forKey: key) == nil ? errSecItemNotFound : errSecSuccess }
     }
 }
 #endif

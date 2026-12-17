@@ -50,7 +50,7 @@ struct ChartsTab: View {
 
     var body: some View {
         NavigationStack {
-            ChartsView(sourceLabel: model.historySourceLabel, fromListenBrainz: model.listenbrainzUser != nil, refreshID: refreshID) { range in
+            ChartsView(sourceLabel: model.historySourceLabel, fromListenBrainz: model.historyFromListenBrainz, refreshID: refreshID) { range in
                 try await model.history.report(range)
             }
             .navigationTitle("Charts")

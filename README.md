@@ -13,7 +13,12 @@ if you use it.
 - **ScrobbleCore**: the shared Swift package (API clients, queue, matching, storage).
 - **Listens widget**: a small HTML/CSS/JS embed that shows recent ListenBrainz listens.
 
-> Screenshots: coming soon.
+| Mac menu bar | iPhone | Listens widget |
+| :---: | :---: | :---: |
+| <img src="docs/screenshots/mac-menu-bar.png" height="400" alt="The Mac menu bar window: the track playing now and when it will scrobble, All caught up with ListenBrainz and Last.fm both connected, and the five latest scrobbles with their times and which services have them, above Sync Now, Preferences and Quit."> | <img src="docs/screenshots/iphone-scrobbles.png" height="400" alt="The iPhone app's Scrobbles screen: a card saying All caught up, with ListenBrainz and Last.fm connected and a Sync button, the track playing now, this week's scrobbles counted by day, and today's scrobbles below."> | <img src="docs/screenshots/listens-widget.png" height="400" alt="The Listens widget on a web page: the track playing now at the top, then the last ten listens with each artist and how long ago it played."> |
+
+The pictures show made-up data: the artists, tracks and accounts are invented
+(see [Screenshots](#screenshots)).
 
 ## Install
 
@@ -270,6 +275,26 @@ canned responses, the playback rules, Recently Played reading and diffing,
 dedup and the other-devices check, retry, the queue and statistics. The apps
 are build-checked in CI.
 
+### Screenshots
+
+The pictures at the top come from debug builds run as a preview: an
+in-memory database and Keychain, made-up accounts, four weeks of plays by
+invented artists, and nothing sent to Last.fm or ListenBrainz. The preview
+never reads the Keychain or the plays saved on the device. Release builds
+leave all of it out.
+
+- **Mac:** run the Debug build of ScrobbleKitMac with `-ScrobbleKitPreview YES
+  -ScrobbleKitSamplePlays YES -ScrobbleKitPreviewListenBrainz example-listener
+  -ScrobbleKitPreviewLastFM example-listener -ScrobbleKitPreviewMenu YES
+  -ScrobbleKitSnapshot mac-menu-bar`. It shows the menu bar window's view in
+  a panel of its own (an app can't open its own menu bar window), saves it as
+  a PNG in its temporary folder, prints where, and quits.
+- **iPhone:** launch the Debug build in the Simulator with the same first
+  four arguments and `-onboardingComplete YES`, then take the picture with
+  `xcrun simctl io booted screenshot`.
+- **Listens widget:** open `Web/listens-widget/sample.html` (see
+  [Listens widget](#listens-widget)).
+
 ## Listens widget
 
 `Web/listens-widget/` is a framework-free embed. Copy `listens.css` and
@@ -284,6 +309,10 @@ are build-checked in CI.
 It shows what's playing now and the last 10 listens with cover art, caches
 results for 60 seconds, shows the last saved listens if ListenBrainz is
 unreachable, and refreshes every 60 seconds while the tab is visible.
+
+To see it without a ListenBrainz account, open `sample.html` in a browser:
+`sample-listens.js` answers the widget's requests with made-up listens, and
+nothing is fetched.
 
 ## Not included
 

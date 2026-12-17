@@ -11,7 +11,7 @@ final class ForegroundMonitor {
 
     private let player = MPMusicPlayerController.systemMusicPlayer
     private var tracker = PlaybackTracker()
-    private let store = PlaybackStateStore()
+    private let store: PlaybackStateStore
     private var observers: [NSObjectProtocol] = []
     private var timer: Timer?
 
@@ -23,7 +23,8 @@ final class ForegroundMonitor {
     /// Played check holds it back rather than remember it as seen here.
     var playInProgress: Scrobble? { tracker.playInProgress }
 
-    init() {
+    init(store: PlaybackStateStore = PlaybackStateStore()) {
+        self.store = store
         // iOS may have killed the app while it was away: pick up the play it
         // was following, so coming back to it isn't counted a second time.
         store.restore(into: &tracker)

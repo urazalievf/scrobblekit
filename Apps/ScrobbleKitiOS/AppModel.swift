@@ -46,20 +46,20 @@ final class AppModel {
 
     /// On by default. See SettingsView for what it does on iPhone.
     var ignoreOtherDevices: Bool {
-        didSet { UserDefaults.standard.set(ignoreOtherDevices, forKey: Keys.ignoreOtherDevices) }
+        didSet { defaults.set(ignoreOtherDevices, forKey: Keys.ignoreOtherDevices) }
     }
 
     @ObservationIgnored private let resolver: MBIDResolver
-    @ObservationIgnored private let monitor = ForegroundMonitor()
+    @ObservationIgnored private let monitor: ForegroundMonitor
     /// 4 pages = the last 120 tracks: background checks can be hours apart.
-    @ObservationIgnored private let poller = RecentPlaysPoller(pages: 4)
+    @ObservationIgnored private let poller: RecentPlaysPoller
     @ObservationIgnored private let recentSync: RecentPlaysSync
     /// Plays the foreground monitor saw start in the last few hours, so a
     /// Recently Played check doesn't store them a second time. Saved after
     /// every change and read back at launch: iOS may kill the app while it's
     /// away, and a background check may run in a launch of its own.
     @ObservationIgnored private var seenLive: SeenLivePlays
-    @ObservationIgnored private let seenLiveStore = PlaybackStateStore()
+    @ObservationIgnored private let seenLiveStore: PlaybackStateStore
     /// The sync under way. Every caller joins it rather than starting another.
     @ObservationIgnored private var syncTask: Task<FlushReport, Never>?
     /// The user asked for this sync (Sync, pull to refresh, the Sync
@@ -67,9 +67,12 @@ final class AppModel {
     /// the network, without waiting for their backoff (see `send`).
     @ObservationIgnored private var retryWaitsInSync = false
     @ObservationIgnored private let listenbrainzClient = ListenBrainzClient()
-    /// Debug sample plays (`SamplePlays`) are made up: a sample run sends
-    /// nothing, though the Keychain's real logins are there.
-    @ObservationIgnored private let isSample: Bool
+    /// Where the app's own settings and the queue's and Recently Played's
+    /// state live: apart from the real app's in a preview run.
+    @ObservationIgnored private let defaults: UserDefaults
+    /// A debug preview run (`PreviewMode`): its plays and logins are made
+    /// up, so it sends nothing and reads nothing of the iPhone's own.
+    @ObservationIgnored private let isPreview: Bool
 
     private enum Keys {
         static let ignoreOtherDevices = "ignoreOtherDevices"
@@ -78,14 +81,19 @@ final class AppModel {
 
     private init() {
         #if DEBUG
-        let samplePlays = SamplePlays.isRequested
+        let preview = PreviewMode.isOn
+        let keychain = preview ? PreviewKeychain.fromLaunchArguments() : KeychainStore()
+        let defaults = preview ? PreviewMode.defaults() : .standard
         #else
-        let samplePlays = false
+        let preview = false
+        let keychain = KeychainStore()
+        let defaults = UserDefaults.standard
         #endif
-        isSample = samplePlays
+        isPreview = preview
+        self.defaults = defaults
         do {
             #if DEBUG
-            container = samplePlays
+            container = preview
                 ? try ModelContainer(for: ScrobbleRecord.self, MBIDCache.self,
                                      configurations: ModelConfiguration(isStoredInMemoryOnly: true))
                 : try ModelContainer(for: ScrobbleRecord.self, MBIDCache.self)
@@ -96,17 +104,20 @@ final class AppModel {
             fatalError("Couldn't open the scrobble database: \(error)")
         }
         #if DEBUG
-        if samplePlays { SamplePlays.seed(into: container.mainContext, source: .foreground) }
+        if preview, SamplePlays.isRequested { SamplePlays.seed(into: container.mainContext, source: .foreground) }
         #endif
-        UserDefaults.standard.register(defaults: [Keys.ignoreOtherDevices: true])
-        ignoreOtherDevices = UserDefaults.standard.bool(forKey: Keys.ignoreOtherDevices)
-        lastSync = UserDefaults.standard.object(forKey: Keys.lastSync) as? Date
+        seenLiveStore = PlaybackStateStore(defaults: defaults)
+        monitor = ForegroundMonitor(store: seenLiveStore)
+        poller = RecentPlaysPoller(pages: 4, defaults: defaults)
+        defaults.register(defaults: [Keys.ignoreOtherDevices: true])
+        ignoreOtherDevices = defaults.bool(forKey: Keys.ignoreOtherDevices)
+        lastSync = defaults.object(forKey: Keys.lastSync) as? Date
         seenLive = seenLiveStore.seenLivePlays()
 
         // Filled into Info.plist at build time from .env by scripts/inject-lastfm-keys.sh.
-        lastfm = LastFMAccount(builtIn: LastFMAPIKeys.builtIn(info: Bundle.main.infoDictionary))
-        let lastfmSessions = LastFMSessionStore()
-        let listenbrainzAuth = ListenBrainzAuth()
+        lastfm = LastFMAccount(builtIn: LastFMAPIKeys.builtIn(info: Bundle.main.infoDictionary), keychain: keychain)
+        let lastfmSessions = LastFMSessionStore(keychain: keychain)
+        let listenbrainzAuth = ListenBrainzAuth(keychain: keychain)
         self.listenbrainzAuth = listenbrainzAuth
 
         resolver = MBIDResolver(modelContainer: container, client: MusicBrainzClient())
@@ -120,18 +131,28 @@ final class AppModel {
                     lastfmSessionKey: lastfmSessions.sessionKey, lastfmSessionAPIKey: lastfmSessions.apiKey,
                     listenbrainzToken: listenbrainzAuth.token
                 )
-            }
+            },
+            defaults: defaults
         )
 
         recentSync = RecentPlaysSync(poller: poller, queue: queue)
         listenbrainzUnreachable = recentSync.listenbrainzFailingSince != nil
         listenbrainzUser = listenbrainzAuth.username
-        musicAccess = MusicAuthorization.currentStatus
+        // A preview doesn't ask for access, and shows it allowed.
+        musicAccess = preview ? .authorized : MusicAuthorization.currentStatus
         lowPowerMode = ProcessInfo.processInfo.isLowPowerModeEnabled
         refreshCounts()
 
         monitor.onEvent = { [weak self] event in self?.handle(event) }
         monitor.onChange = { [weak self] track, playing in self?.trackChanged(track, playing: playing) }
+        #if DEBUG
+        if preview, SamplePlays.isRequested {
+            // A made-up track playing and a recent sync too, for screenshots.
+            nowPlaying = SamplePlays.nowPlaying
+            isPlaying = true
+            lastSync = Date().addingTimeInterval(-60)
+        }
+        #endif
     }
 
     var lastfmUser: String? { lastfm.username }
@@ -181,6 +202,8 @@ final class AppModel {
     // MARK: Lifecycle
 
     func becameActive() {
+        // A preview follows no player and keeps its made-up access.
+        guard !isPreview else { return }
         refreshPermissions()
         monitor.start()
         startSync()
@@ -199,12 +222,13 @@ final class AppModel {
         // iOS for time to save and send that.
         monitor.stop()
         if let syncTask { finishInBackground("Sync", syncTask) }
-        BackgroundTaskScheduler.scheduleAll()
+        if !isPreview { BackgroundTaskScheduler.scheduleAll() }
     }
 
     /// Shows iOS's prompt. Only does something while iOS hasn't asked yet;
     /// after that the views offer Settings instead.
     func requestMusicAccess() async {
+        guard !isPreview else { return }
         _ = await MusicAuthorization.request()
         _ = await withCheckedContinuation { continuation in
             MPMediaLibrary.requestAuthorization { continuation.resume(returning: $0) }
@@ -230,7 +254,7 @@ final class AppModel {
         switch event {
         case .nowPlaying(let scrobble):
             Task {
-                if !isSample { await queue.sendNowPlaying(scrobble) }
+                if !isPreview { await queue.sendNowPlaying(scrobble) }
                 let lookup = try? await resolver.resolve(
                     artist: scrobble.artist, track: scrobble.track, album: scrobble.album,
                     durationSec: scrobble.durationSec
@@ -301,9 +325,9 @@ final class AppModel {
     /// network to their backoff.
     @discardableResult
     func startSync(retryingWaits: Bool = false) -> Task<FlushReport, Never> {
-        // Sample plays are made up: nothing is sent, and Recently Played
-        // isn't read into them, which would mark real plays as seen.
-        guard !isSample else { return Task { FlushReport() } }
+        // A preview's plays are made up: nothing is sent, and Recently
+        // Played isn't read into them, which would mark real plays as seen.
+        guard !isPreview else { return Task { FlushReport() } }
         if retryingWaits { retryWaitsInSync = true }
         if let syncTask { return syncTask }
         let inBackground = UIApplication.shared.applicationState == .background
@@ -326,7 +350,7 @@ final class AppModel {
             refreshCounts()
             if !Task.isCancelled {
                 lastSync = Date()
-                UserDefaults.standard.set(lastSync, forKey: Keys.lastSync)
+                defaults.set(lastSync, forKey: Keys.lastSync)
             }
             syncTask = nil
             isSyncing = false
@@ -350,11 +374,11 @@ final class AppModel {
         refreshCounts()
     }
 
-    /// Every send goes through here, so a sample run sends nothing whatever
+    /// Every send goes through here, so a preview run sends nothing whatever
     /// asks for it.
     @discardableResult
     private func flushQueue(retryingWaits: Bool = false) async -> FlushReport {
-        guard !isSample else { return FlushReport() }
+        guard !isPreview else { return FlushReport() }
         return await queue.flush(retryingWaits: retryingWaits)
     }
 
@@ -509,27 +533,33 @@ final class AppModel {
 
     // MARK: History and Siri
 
-    /// ListenBrainz when connected (every device), otherwise this iPhone's plays.
+    /// ListenBrainz when connected (every device), otherwise this iPhone's
+    /// plays. A preview's ListenBrainz login is made up: it reads only its own plays.
     var history: ListeningHistory {
-        ListeningHistory(listenbrainzUser: listenbrainzUser, localPlays: LocalPlaysReader.reading(container))
+        ListeningHistory(listenbrainzUser: historyUser, localPlays: LocalPlaysReader.reading(container))
     }
 
     var historySourceLabel: String {
-        listenbrainzUser.map { "From ListenBrainz (\($0)), every device" } ?? "From this iPhone's scrobbles"
+        historyUser.map { "From ListenBrainz (\($0)), every device" } ?? "From this iPhone's scrobbles"
     }
+
+    /// Whether `history` asks ListenBrainz.
+    var historyFromListenBrainz: Bool { historyUser != nil }
+
+    private var historyUser: String? { isPreview ? nil : listenbrainzUser }
 
     /// Loves what's playing, or the last scrobble, on every connected service
     /// that can take it. Returns what happened, for Siri to say.
     func loveCurrentTrack() async -> String {
+        // A preview's plays and logins are made up: nothing is sent.
+        guard !isPreview else { return "This is a preview, so nothing was loved." }
         let player = MPMusicPlayerController.systemMusicPlayer.nowPlayingItem
         let target: Scrobble? = if let player, let title = player.title, let artist = player.artist {
             Scrobble(artist: artist, track: title, album: player.albumTitle,
                      durationSec: player.playbackDuration > 0 ? Int(player.playbackDuration.rounded()) : nil,
                      listenedAt: Date())
-        } else if !isSample {
-            queue.latestScrobble()
         } else {
-            nil // a made-up sample play
+            queue.latestScrobble()
         }
         guard let target else { return "Nothing has played yet, so there's nothing to love." }
         let mbid = try? await resolver.resolve(
