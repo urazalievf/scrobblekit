@@ -123,6 +123,13 @@ final class MenuBarController {
         musicAuthorized = MusicAuthorization.currentStatus == .authorized
         listenbrainzUser = listenbrainzAuth.username
         refreshCounts()
+        #if DEBUG
+        if preview, SamplePlays.isRequested {
+            // A made-up track playing too, for screenshots of the menu.
+            nowPlaying = SamplePlays.nowPlaying
+            isPlaying = true
+        }
+        #endif
         guard !preview else { return }
 
         watcher = MusicWatcher(
@@ -473,14 +480,20 @@ final class MenuBarController {
 
     // MARK: History and Siri
 
-    /// ListenBrainz when connected (every device), otherwise this Mac's plays.
+    /// ListenBrainz when connected (every device), otherwise this Mac's
+    /// plays. A preview's ListenBrainz login is made up: it reads only its own plays.
     var history: ListeningHistory {
-        ListeningHistory(listenbrainzUser: listenbrainzUser, localPlays: LocalPlaysReader.reading(container))
+        ListeningHistory(listenbrainzUser: historyUser, localPlays: LocalPlaysReader.reading(container))
     }
 
     var historySourceLabel: String {
-        listenbrainzUser.map { "From ListenBrainz (\($0)), every device" } ?? "From this Mac's scrobbles"
+        historyUser.map { "From ListenBrainz (\($0)), every device" } ?? "From this Mac's scrobbles"
     }
+
+    /// Whether `history` asks ListenBrainz.
+    var historyFromListenBrainz: Bool { historyUser != nil }
+
+    private var historyUser: String? { isPreview ? nil : listenbrainzUser }
 
     /// Changes when the history the charts show may have: new, sent or
     /// deleted plays, another day, or ListenBrainz connected or removed.
@@ -494,9 +507,11 @@ final class MenuBarController {
 
     /// Loves what's playing, or the last scrobble. Returns what happened.
     func loveCurrentTrack() async -> String {
+        // A preview's plays and logins are made up: nothing is sent.
+        guard !isPreview else { return "This is a preview, so nothing was loved." }
         let target: Scrobble? = nowPlaying.map {
             Scrobble(artist: $0.artist, track: $0.title, album: $0.album, durationSec: $0.durationSec, listenedAt: Date())
-        } ?? (isPreview ? nil : queue.latestScrobble()) // a preview's plays are made up
+        } ?? queue.latestScrobble()
         guard let target else { return "Nothing has played yet, so there's nothing to love." }
         let mbid = try? await resolver.resolve(
             artist: target.artist, track: target.track, album: target.album, durationSec: target.durationSec
