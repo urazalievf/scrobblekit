@@ -2,9 +2,14 @@
 
 [![CI](https://github.com/urazalievf/scrobblekit/actions/workflows/ci.yml/badge.svg)](https://github.com/urazalievf/scrobblekit/actions/workflows/ci.yml)
 
-A personal, open-source Apple Music scrobbler. Every play goes to
-[ListenBrainz](https://listenbrainz.org), and to [Last.fm](https://www.last.fm)
+A free, open-source Apple Music scrobbler for Mac and iPhone. Every play goes
+to [ListenBrainz](https://listenbrainz.org), and to [Last.fm](https://www.last.fm)
 if you use it.
+
+[Download for Mac](https://github.com/urazalievf/scrobblekit/releases/latest) ·
+[Join the iPhone beta](https://testflight.apple.com/join/RyrHZXcX) ·
+[What it can capture](#what-it-can-and-cant-capture) ·
+[Privacy](#privacy-and-credentials) · [Building](#building)
 
 - **ScrobbleKit for Mac**: a menu bar app that follows Music.app in real time
   and, if you turn it on, catches the plays from your iPhone, iPad and CarPlay
@@ -19,6 +24,19 @@ if you use it.
 
 The pictures show made-up data: the artists, tracks and accounts are invented
 (see [Screenshots](#screenshots)).
+
+## Why ScrobbleKit
+
+- **Both services, kept apart.** Each play has its own sent flag for
+  ListenBrainz and for Last.fm, so when one service is down only that one is
+  retried, and the other never sees a duplicate.
+- **Careful matching.** A play goes to ListenBrainz with a MusicBrainz
+  recording ID only on an exact title, artist and length match; otherwise
+  ListenBrainz matches it itself.
+- **One play, one scrobble.** Plays the iPhone sees twice, or that another of
+  your devices already sent, merge into one.
+- **Your keys stay in the Keychain.** It talks only to ListenBrainz, Last.fm,
+  MusicBrainz, the Cover Art Archive and Apple Music.
 
 ## Install
 
