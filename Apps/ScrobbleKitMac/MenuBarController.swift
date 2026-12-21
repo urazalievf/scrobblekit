@@ -421,7 +421,7 @@ final class MenuBarController {
             if let client { queue.lastfmLoginFailed(error, client: client) }
             throw error
         }
-        queue.credentialsChanged()
+        queue.credentialsChanged(.lastfm)
         await syncNow()
     }
 
@@ -442,7 +442,7 @@ final class MenuBarController {
     /// Throws when the Keychain wouldn't remove the login; then the account stays logged in.
     func logOutLastFM() throws {
         try lastfm.logOut().get()
-        queue.credentialsChanged()
+        queue.credentialsChanged(.lastfm)
         refreshCounts()
     }
 
@@ -466,7 +466,7 @@ final class MenuBarController {
 
     func connectListenBrainz(token: String) async throws {
         listenbrainzUser = try await listenbrainzAuth.connect(token: token)
-        queue.credentialsChanged()
+        queue.credentialsChanged(.listenbrainz)
         await syncNow()
     }
 
@@ -474,7 +474,7 @@ final class MenuBarController {
     func disconnectListenBrainz() throws {
         try listenbrainzAuth.disconnect().get()
         listenbrainzUser = nil
-        queue.credentialsChanged()
+        queue.credentialsChanged(.listenbrainz)
         refreshCounts()
     }
 

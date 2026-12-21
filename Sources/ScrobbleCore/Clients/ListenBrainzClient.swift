@@ -34,14 +34,17 @@ extension ListenBrainzError: LocalizedError {
         case .rateLimited:
             "ListenBrainz is limiting requests right now. Try again in a minute."
         case .badRequest(let message):
+            // With its prefix, a server line of up to 90 characters can be too long.
             ConnectionMessage.plainServerMessage(message).map { "ListenBrainz refused the request: \($0)" }
-                ?? "ListenBrainz refused the request."
+                .flatMap(ConnectionMessage.plainServerMessage) ?? "ListenBrainz refused the request."
+        case .httpStatus(let status) where (400..<500).contains(status):
+            "ListenBrainz refused the request."
         case .httpStatus:
             "ListenBrainz isn't answering right now. Try again later."
         case .unexpectedResponse:
             "ListenBrainz sent an answer ScrobbleKit couldn't read."
         case .invalidListenCount:
-            "ScrobbleKit tried to send the wrong number of listens. Try again."
+            "ScrobbleKit made a mistake sending to ListenBrainz. Try again."
         }
     }
 }

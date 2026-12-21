@@ -108,6 +108,9 @@ public enum ConnectionMessage {
         case .invalidSession: "Your Last.fm login expired. Log in again."
         case .invalidAPIKey: "Last.fm doesn't accept this API key. Check you copied the key, not the secret."
         case .invalidSignature: "The shared secret doesn't match this key. Copy both again."
+        case .httpStatus(429): "Last.fm is busy. Try again in a few minutes."
+        // A status like 404 is an answer: Last.fm is up and turned this down.
+        case .httpStatus(let status) where (400..<500).contains(status): "Last.fm refused this request."
         case .serviceOffline, .httpStatus: "Last.fm isn't answering. Try again later."
         case .temporaryError: "Last.fm had a temporary problem. Try again."
         case .rateLimitExceeded: "Last.fm is busy. Try again in a few minutes."
@@ -128,6 +131,7 @@ public enum ConnectionMessage {
         case .invalidToken: "ListenBrainz didn't accept that token. Copy it again from listenbrainz.org/settings."
         case .rateLimited: "ListenBrainz is busy. Try again in a minute."
         case .badRequest: "ListenBrainz refused this request."
+        case .httpStatus(let status) where (400..<500).contains(status): "ListenBrainz refused this request."
         case .httpStatus: "ListenBrainz isn't answering. Try again later."
         case .unexpectedResponse: "ListenBrainz sent an answer ScrobbleKit couldn't read. Try again later."
         case .invalidListenCount: "ScrobbleKit made a mistake sending to ListenBrainz. Try again."
@@ -144,9 +148,10 @@ public enum ConnectionMessage {
     }
 
     /// Errors from outside the app (a login sheet, the system): their own
-    /// words when they're short; a plain line otherwise.
+    /// words when they read as one plain line (`plainServerMessage`: short,
+    /// no codes). Otherwise a plain line of the app's own.
     private static func fallback(_ error: Error, service: String) -> String {
         let described = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
-        return described.count <= 90 ? described : "Something went wrong with \(service). Try again."
+        return plainServerMessage(described) ?? "Something went wrong with \(service). Try again."
     }
 }

@@ -249,8 +249,9 @@ final class AppModel {
     }
 
     private func handle(_ event: PlaybackTracker.Event) {
-        seenLive.note(event)
-        seenLiveStore.save(seenLive)
+        // A play counting or ending leaves the list as it was: it's saved
+        // only when it changed, not three times a track.
+        if seenLive.note(event) { seenLiveStore.save(seenLive) }
         switch event {
         case .nowPlaying(let scrobble):
             Task {
@@ -469,7 +470,7 @@ final class AppModel {
             if let client { queue.lastfmLoginFailed(error, client: client) }
             throw error
         }
-        queue.credentialsChanged()
+        queue.credentialsChanged(.lastfm)
         await flush()
     }
 
@@ -490,7 +491,7 @@ final class AppModel {
     /// Throws when the Keychain wouldn't remove the login; then the account stays logged in.
     func logOutLastFM() throws {
         try lastfm.logOut().get()
-        queue.credentialsChanged()
+        queue.credentialsChanged(.lastfm)
         refreshCounts()
     }
 
@@ -519,7 +520,7 @@ final class AppModel {
 
     func connectListenBrainz(token: String) async throws {
         listenbrainzUser = try await listenbrainzAuth.connect(token: token)
-        queue.credentialsChanged()
+        queue.credentialsChanged(.listenbrainz)
         await flush()
     }
 
@@ -527,7 +528,7 @@ final class AppModel {
     func disconnectListenBrainz() throws {
         try listenbrainzAuth.disconnect().get()
         listenbrainzUser = nil
-        queue.credentialsChanged()
+        queue.credentialsChanged(.listenbrainz)
         refreshCounts()
     }
 

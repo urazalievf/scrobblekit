@@ -63,6 +63,17 @@ final class ErrorCopyTests: XCTestCase {
                        "Last.fm couldn't do that. Try again later.")
         XCTAssertEqual(ListenBrainzError.badRequest(message: "Invalid value 1700000000").localizedDescription,
                        "ListenBrainz refused the request.")
+        // A 404 is an answer: the service is up and turned the request down.
+        XCTAssertEqual(LastFMError.httpStatus(404).localizedDescription, "Last.fm refused the request.")
+        XCTAssertEqual(ListenBrainzError.httpStatus(404).localizedDescription, "ListenBrainz refused the request.")
+        XCTAssertEqual(LastFMError.httpStatus(429).localizedDescription,
+                       "Last.fm is limiting requests right now. Try again in a few minutes.")
+        // The server's own line is shown only when it fits with the prefix.
+        let sixtyLetters = String(repeating: "a", count: 60)
+        XCTAssertEqual(ListenBrainzError.badRequest(message: "Value for track_name is too long.").localizedDescription,
+                       "ListenBrainz refused the request: Value for track_name is too long.")
+        XCTAssertEqual(ListenBrainzError.badRequest(message: sixtyLetters).localizedDescription,
+                       "ListenBrainz refused the request.")
         // A read or a delete can fail too, not only a save.
         XCTAssertEqual(KeychainError.unexpectedStatus(-25300).localizedDescription, "Couldn't use the Keychain. Try again.")
     }

@@ -735,7 +735,7 @@ final class QueueReliabilityTests: XCTestCase {
         let flushing = Task { await queue.flush(now: now) }
         await lb.waitUntilHeld()
         token.value = nil
-        queue.credentialsChanged()
+        queue.credentialsChanged(.listenbrainz)
         lb.release()
         let report = await flushing.value
 
@@ -747,7 +747,7 @@ final class QueueReliabilityTests: XCTestCase {
         XCTAssertEqual(queue.status.listenbrainz, .unknown, "the old account's answer isn't the new state")
 
         token.value = "NEW"
-        queue.credentialsChanged()
+        queue.credentialsChanged(.listenbrainz)
         _ = await queue.flush(now: now + 60)
         XCTAssertEqual(lb.inner.requests.map(\.authorization), ["Token OLD", "Token NEW", "Token NEW"])
         XCTAssertTrue(records.allSatisfy(\.listenbrainzSent))
@@ -762,7 +762,7 @@ final class QueueReliabilityTests: XCTestCase {
         let flushing = Task { await queue.flush(now: now) }
         await lastfm.waitUntilHeld()
         session.value = nil
-        queue.credentialsChanged()
+        queue.credentialsChanged(.lastfm)
         lastfm.release()
         let report = await flushing.value
 
@@ -774,7 +774,7 @@ final class QueueReliabilityTests: XCTestCase {
         XCTAssertEqual(queue.status.lastfm, .unknown)
 
         session.value = "NEW"
-        queue.credentialsChanged()
+        queue.credentialsChanged(.lastfm)
         _ = await queue.flush(now: now + 60)
         XCTAssertEqual(lastfm.inner.requests.map { $0.formParameters["sk"] }, ["OLD", "NEW", "NEW"])
         XCTAssertTrue(records.allSatisfy(\.lastfmSent))
@@ -792,7 +792,7 @@ final class QueueReliabilityTests: XCTestCase {
         let flushing = Task { await listenbrainzOnly.flush(now: now) }
         await lb.waitUntilHeld()
         token.value = "NEW"
-        listenbrainzOnly.credentialsChanged()
+        listenbrainzOnly.credentialsChanged(.listenbrainz)
         lb.release()
         _ = await flushing.value
         XCTAssertNotEqual(listenbrainzOnly.status.listenbrainz, .needsLogin)
@@ -809,7 +809,7 @@ final class QueueReliabilityTests: XCTestCase {
         let sending = Task { await lastfmOnly.flush(now: now) }
         await lastfm.waitUntilHeld()
         session.value = "NEW"
-        lastfmOnly.credentialsChanged()
+        lastfmOnly.credentialsChanged(.lastfm)
         lastfm.release()
         _ = await sending.value
         XCTAssertNotEqual(lastfmOnly.status.lastfm, .needsLogin)
@@ -831,7 +831,8 @@ final class QueueReliabilityTests: XCTestCase {
         await lastfm.waitUntilHeld()
         token.value = "NEW"
         session.value = "NEW"
-        queue.credentialsChanged()
+        queue.credentialsChanged(.lastfm)
+        queue.credentialsChanged(.listenbrainz)
         lastfm.release()
         await sending.value
         XCTAssertEqual(queue.status.lastfm, .unknown, "the old session's answer is ignored")
@@ -1379,7 +1380,7 @@ final class QueueReliabilityTests: XCTestCase {
         let sending = Task { await listenbrainzLater.flush(now: now) }
         await lastfm.waitUntilHeld()
         token.value = "TOKEN"
-        listenbrainzLater.credentialsChanged()
+        listenbrainzLater.credentialsChanged(.listenbrainz)
         lastfm.release()
         _ = await sending.value
         XCTAssertNotEqual(listenbrainzLater.status.listenbrainz, .notConnected, "a ListenBrainz token is stored now")
@@ -1495,6 +1496,112 @@ final class QueueReliabilityTests: XCTestCase {
         XCTAssertEqual(listenbrainz.requests.map(\.listenedTracks.count), [100, 100, 100, 51])
         XCTAssertTrue(plays.allSatisfy(\.listenbrainzSent))
         XCTAssertTrue(fresh.listenbrainzSent)
+    }
+
+    /// ListenBrainz: asks to wait `seconds` on its first request, then takes
+    /// every request.
+    private func listenbrainzWaiting(_ seconds: Int) -> ClosureTransport {
+        let answers = LockedBox(0)
+        return ClosureTransport { _ in
+            answers.value += 1
+            if answers.value > 1 { return Self.lbOK }
+            return .json(#"{"code":429}"#, status: 429, headers: ["Retry-After": "\(seconds)"])
+        }
+    }
+
+    /// Last.fm: takes every play and every now-playing.
+    private var lastfmTakingAll: ClosureTransport {
+        ClosureTransport { request in
+            request.lastfmMethod == "track.scrobble" ? Self.lastfmAnswer(request.scrobbledTracks.count) : .json("{}")
+        }
+    }
+
+    // Now-playing went to ListenBrainz during the wait its Retry-After asked
+    // for, and a Retry-After on now-playing held nothing.
+    func testNowPlayingKeepsListenBrainzRetryAfter() async throws {
+        let listenbrainz = listenbrainzWaiting(120)
+        let queue = queue(lastfm: lastfmTakingAll, listenbrainz: listenbrainz)
+        let playing = Scrobble(artist: "Artist", track: "Now", durationSec: 200, listenedAt: now)
+        await queue.sendNowPlaying(playing, now: now)
+        XCTAssertEqual(listenbrainz.requests.count, 1)
+
+        let fresh = listen("Fresh", at: now + 60)
+        await queue.sendNowPlaying(playing, now: now + 60)
+        _ = await queue.flush(now: now + 60)
+        XCTAssertEqual(listenbrainz.requests.count, 1, "the wait holds now-playing and plays")
+        XCTAssertTrue(fresh.lastfmSent)
+        XCTAssertFalse(fresh.listenbrainzSent)
+
+        _ = await queue.flush(now: now + 121)
+        XCTAssertTrue(fresh.listenbrainzSent)
+    }
+
+    // Last.fm's rate limit (error 29) held only the plays of the batch it
+    // answered. The next play, and each now-playing, went to Last.fm at
+    // once and kept the limit going.
+    func testLastFMRateLimitHoldsEveryPlayForFiveMinutes() async throws {
+        let answers = LockedBox(0)
+        let lastfm = ClosureTransport { request in
+            answers.value += 1
+            if answers.value > 1 { return Self.lastfmAnswer(request.scrobbledTracks.count) }
+            return .json(#"{"error":29,"message":"Rate Limit Exceeded"}"#, status: 429)
+        }
+        let queue = queue(lastfm: lastfm, listenbrainz: ClosureTransport { _ in Self.lbOK })
+        let plays = try store(2)
+        _ = await queue.flush(now: now)
+        XCTAssertEqual(lastfm.requests.count, 1)
+        XCTAssertTrue(plays.allSatisfy { !$0.lastfmSent && $0.attempts == 0 && $0.retryAfter == now + 300 })
+
+        let fresh = listen("Fresh", at: now + 60)
+        _ = await queue.flush(now: now + 60, retryingWaits: true)
+        await queue.sendNowPlaying(fresh.scrobble, now: now + 60)
+        XCTAssertEqual(lastfm.requests.count, 1, "the limit holds every play and now-playing, on Sync Now too")
+        XCTAssertTrue(fresh.listenbrainzSent, "ListenBrainz still gets the new play")
+        XCTAssertFalse(fresh.lastfmSent)
+
+        _ = await queue.flush(now: now + 301)
+        XCTAssertEqual(lastfm.requests.count, 2)
+        XCTAssertTrue((plays + [fresh]).allSatisfy(\.lastfmSent))
+    }
+
+    // A new ListenBrainz login waited out the Retry-After the old one was
+    // given, up to a day.
+    func testNewLoginEndsTheOldLoginsWait() async throws {
+        let listenbrainz = listenbrainzWaiting(86400)
+        let token = LockedBox<String?>("OLD")
+        let queue = queue(lastfm: lastfmTakingAll, listenbrainz: listenbrainz, token: token)
+        let first = try store(1)[0]
+        _ = await queue.flush(now: now)
+        XCTAssertEqual(listenbrainz.requests.count, 1)
+
+        let fresh = listen("Fresh", at: now + 60)
+        queue.credentialsChanged(.lastfm)
+        _ = await queue.flush(now: now + 60)
+        XCTAssertEqual(listenbrainz.requests.count, 1, "a Last.fm login doesn't end ListenBrainz's wait")
+        XCTAssertTrue(fresh.lastfmSent)
+
+        token.value = "NEW"
+        queue.credentialsChanged(.listenbrainz)
+        let next = listen("Next", at: now + 120)
+        _ = await queue.flush(now: now + 120)
+        XCTAssertEqual(listenbrainz.requests.dropFirst().first?.authorization, "Token NEW")
+        XCTAssertTrue([first, fresh, next].allSatisfy(\.listenbrainzSent), "the new login sends at once")
+    }
+
+    // A failure of a new play noted before the clock was set back is dated
+    // after the takes that follow. The service then looked down until the
+    // take was 15 minutes old, and a play alone never counted a try.
+    func testFailureNotedBeforeTheClockWentBackCameFirst() async throws {
+        let (lastfm, lb) = choking(on: "Track 1")
+        let queue = queue(lastfm: lastfm, listenbrainz: lb)
+        let bad = try await pinTrackOne(queue)
+        for service in ServiceKind.allCases {
+            defaults.set(now + 3600, forKey: "queue.newPlayFailed.\(service.rawValue)")
+        }
+
+        _ = await queue.flush(now: bad.nextAttemptAt! + 1)
+        XCTAssertEqual(lastfm.requests.last?.scrobbledTracks, ["Track 1"])
+        XCTAssertEqual(bad.attempts, 2, "the service took a play after that failure")
     }
 }
 
