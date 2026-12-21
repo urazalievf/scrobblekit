@@ -28,24 +28,35 @@ public struct SeenLivePlays: Sendable {
 
     public init() {}
 
-    public mutating func note(_ event: PlaybackTracker.Event, now: Date = Date()) {
+    /// Returns whether the list changed: only a play starting or one the app
+    /// left changes it (or one ageing out), so a caller that saves the list
+    /// skips the saves that would write it again unchanged.
+    @discardableResult
+    public mutating func note(_ event: PlaybackTracker.Event, now: Date = Date()) -> Bool {
+        let changed: Bool
         switch event {
         case .nowPlaying(let play):
             plays.append(play)
+            changed = true
         case .abandoned(let play):
             plays.removeAll { Self.isSamePlay($0, play) }
             abandoned.append(Left(play: play, at: now))
+            changed = true
         case .scrobble, .finished:
-            break
+            changed = false
         }
-        trim(now: now)
+        return trim(now: now) || changed
     }
 
-    /// Forgets plays that started more than `period` ago.
-    public mutating func trim(now: Date = Date()) {
+    /// Forgets plays that started more than `period` ago. Returns whether
+    /// it forgot any.
+    @discardableResult
+    public mutating func trim(now: Date = Date()) -> Bool {
+        let before = plays.count + abandoned.count
         let cutoff = now.addingTimeInterval(-Self.period)
         plays.removeAll { $0.listenedAt < cutoff }
         abandoned.removeAll { $0.play.listenedAt < cutoff }
+        return plays.count + abandoned.count != before
     }
 
     /// Whether `play`, a live scrobble, is a play the app left before it

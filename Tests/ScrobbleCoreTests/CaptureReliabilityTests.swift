@@ -46,7 +46,8 @@ final class CaptureReliabilityTests: XCTestCase {
     private func makeSync(_ feed: Feed, _ queue: ScrobbleQueue, listenbrainz: HTTPTransport = StubTransport()) -> RecentPlaysSync {
         let poller = RecentPlaysPoller(pages: 1, defaults: defaults, fetchPage: { _ in feed.page() },
                                        fetchDated: { feed.dated() })
-        return RecentPlaysSync(poller: poller, queue: queue, listenbrainz: ListenBrainzClient(transport: listenbrainz))
+        return RecentPlaysSync(poller: poller, queue: queue, listenbrainz: ListenBrainzClient(transport: listenbrainz),
+                               rereadPause: .zero)
     }
 
     private func stored(_ queue: ScrobbleQueue) -> [Scrobble] {
@@ -589,6 +590,28 @@ final class CaptureReliabilityTests: XCTestCase {
         XCTAssertEqual(Set(stored(queue).map(\.track)), ["Caught", "Sunflower"])
     }
 
+    // The outage time came from a read hours ago, and the app read nothing
+    // since. A short failure then stored plays without the check at once,
+    // and another device's play counted twice. ListenBrainz is read once
+    // more first.
+    func testShortFailureHoursAfterTheOutageStartedReadsAgain() async throws {
+        let feed = Feed(["Old"])
+        let queue = makeQueue()
+        let listenbrainz = StubTransport(readFailure, readFailure, listens("Sunflower", at: now + 450))
+        let sync = makeSync(feed, queue, listenbrainz: listenbrainz)
+        _ = try await sync.run(listenbrainzUser: "me", checkListenBrainz: true, now: now)
+
+        feed.tracks = ["Sunflower", "Old"]
+        _ = try await sync.run(listenbrainzUser: "me", checkListenBrainz: true, now: now + 600)
+
+        let later = now + fiveHoursAfterFirstFailure + 3600
+        let outcome = try await sync.run(listenbrainzUser: "me", checkListenBrainz: true, now: later)
+        XCTAssertEqual(listenbrainz.requests.count, 3, "read once more")
+        XCTAssertEqual(outcome, .init(found: 1, stored: 0), "the phone sent Sunflower")
+        XCTAssertTrue(stored(queue).isEmpty)
+        XCTAssertNil(sync.listenbrainzFailingSince)
+    }
+
     // The wait must end before the seen-here memory (`SeenLivePlays.period`)
     // forgets what the outage's first check found. Here this device saw
     // Skipped live and left it before it counted, just before reads started
@@ -786,6 +809,22 @@ final class CaptureReliabilityTests: XCTestCase {
         let sixHours: TimeInterval = 6 * 3600
         seen.note(.nowPlaying(Scrobble(artist: "Low", track: "Lullaby", listenedAt: now + sixHours)), now: now + sixHours + 1)
         XCTAssertEqual(seen.plays.map(\.track), ["Lullaby"])
+    }
+
+    // The iPhone saved the list on each of a track's events, three times a
+    // track, though only a play starting or being left changes it.
+    func testSeenLivePlaysSayWhenTheyChange() {
+        var seen = SeenLivePlays()
+        let words = Scrobble(artist: "Low", track: "Words", durationSec: 200, listenedAt: now)
+        XCTAssertTrue(seen.note(.nowPlaying(words), now: now))
+        XCTAssertFalse(seen.note(.scrobble(words), now: now + 120))
+        XCTAssertFalse(seen.note(.finished(words), now: now + 200))
+        XCTAssertTrue(seen.note(.abandoned(words), now: now + 200))
+
+        let sixHours: TimeInterval = 6 * 3600
+        XCTAssertFalse(seen.trim(now: now + 60))
+        XCTAssertTrue(seen.note(.finished(words), now: now + sixHours + 1), "the left play aged out")
+        XCTAssertFalse(seen.trim(now: now + sixHours + 2))
     }
 
     // MARK: The line under "other devices" when a check fails

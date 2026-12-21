@@ -118,6 +118,9 @@ public final class ScrobbleQueue {
     private static let probeRest: TimeInterval = 60 * 60
     /// The longest a server's Retry-After holds all of a service's plays.
     private static let longestServiceHold: TimeInterval = 24 * 60 * 60
+    /// How long Last.fm's rate limit holds all its plays. Last.fm gives no
+    /// time. Its API terms average requests over 5 minutes.
+    static let lastfmRateLimitHold: TimeInterval = 5 * 60
 
     /// `lastfm` is nil when no API key is configured; Last.fm is then skipped.
     public init(
@@ -240,9 +243,12 @@ public final class ScrobbleQueue {
 
     /// Sends now-playing to both services. Failures are logged, not retried:
     /// a now-playing update is only useful while the track plays. An error
-    /// for a login replaced meanwhile is ignored.
-    public func sendNowPlaying(_ scrobble: Scrobble) async {
-        if let lastfm, let sessionKey = lastfmSession(credentials()), !status.lastfm.waitsForUser {
+    /// for a login replaced meanwhile is ignored. A service that asked the
+    /// queue to wait (`isHeld`) isn't sent one, and a now-playing update it
+    /// answers that way holds its plays too.
+    public func sendNowPlaying(_ scrobble: Scrobble, now: Date = Date()) async {
+        if let lastfm, let sessionKey = lastfmSession(credentials()), !status.lastfm.waitsForUser,
+           !isHeld(.lastfm, now: now) {
             do {
                 try await lastfm.updateNowPlaying(scrobble, sessionKey: sessionKey)
             } catch {
@@ -254,15 +260,22 @@ public final class ScrobbleQueue {
                 }
                 if let problem, !Self.isCancellation(problem), lastfmSession(credentials()) == sessionKey {
                     handleLastFM(problem, from: lastfm)
+                    if Self.isLastFMRateLimit(problem) { hold(.lastfm, for: Self.lastfmRateLimitHold, now: now) }
                 }
             }
         }
-        if let token = credentials().listenbrainzToken, status.listenbrainz != .needsLogin {
+        if let token = credentials().listenbrainzToken, status.listenbrainz != .needsLogin,
+           !isHeld(.listenbrainz, now: now) {
             do {
                 try await listenbrainz.submit([scrobble], as: .playingNow, token: token)
             } catch {
                 if Self.isCancellation(error) { return }
-                if credentials().listenbrainzToken == token { handleListenBrainz(error) }
+                if credentials().listenbrainzToken == token {
+                    handleListenBrainz(error)
+                    if case ListenBrainzError.rateLimited(let after?) = error, after > 0 {
+                        hold(.listenbrainz, for: after, now: now)
+                    }
+                }
             }
         }
     }
@@ -287,7 +300,8 @@ public final class ScrobbleQueue {
     /// (Retry-After, Last.fm's daily limit) included: the service just showed
     /// it's back. A wait after a counted try is kept. ListenBrainz's
     /// Retry-After holds all its plays, not only the batch it answered: it
-    /// isn't sent anything until the wait ends.
+    /// isn't sent anything until the wait ends. Last.fm's rate limit (error
+    /// 29) holds all of Last.fm's plays the same way, for 5 minutes.
     ///
     /// With `retryingWaits` (Sync Now, pull to refresh, the Sync intent),
     /// plays waiting only on transient errors are due now instead of when
@@ -424,6 +438,9 @@ public final class ScrobbleQueue {
             status.lastfm = .notConnected
             return
         }
+        // Last.fm said too many requests came from here: none of its plays
+        // go until the wait ends, and Sync Now doesn't change that.
+        guard !isHeld(.lastfm, now: now) else { return }
         /// The key and the login are still the ones this flush started with.
         func isCurrent() -> Bool {
             self.lastfm?.apiKey == lastfm.apiKey && lastfmSession(credentials()) == sessionKey
@@ -518,7 +535,10 @@ public final class ScrobbleQueue {
                 if Self.isRetryOfBadPlays(waitingPlays, error) {
                     fail(waitingPlays, Failure(Self.describe(error, service: "Last.fm"), transient: true))
                 } else if case .failing(let message)? = handleLastFM(error, from: lastfm) {
-                    fail(waitingPlays, Failure(Self.describe(error, service: "Last.fm", status: message), transient: RetryPolicy.isTransient(error)))
+                    let delay: TimeInterval? = Self.isLastFMRateLimit(error) ? Self.lastfmRateLimitHold : nil
+                    if let delay { hold(.lastfm, for: delay, now: now) }
+                    fail(waitingPlays, Failure(Self.describe(error, service: "Last.fm", status: message),
+                                               transient: RetryPolicy.isTransient(error), minimumDelay: delay))
                 }
                 break sending
             }
@@ -995,6 +1015,13 @@ public final class ScrobbleQueue {
                  givenUp: ConnectionMessage.text(for: error, service: service))
     }
 
+    /// Last.fm said too many requests came from this address: error 29, or
+    /// HTTP 429 without a Last.fm error.
+    private static func isLastFMRateLimit(_ error: Error) -> Bool {
+        guard let error = error as? LastFMError else { return false }
+        return error == .rateLimitExceeded || error == .httpStatus(429)
+    }
+
     private static func lastTookPlayKey(_ service: ServiceKind) -> String { "queue.lastTookPlay.\(service.rawValue)" }
 
     private static func newPlayFailedKey(_ service: ServiceKind) -> String { "queue.newPlayFailed.\(service.rawValue)" }
@@ -1008,7 +1035,9 @@ public final class ScrobbleQueue {
         let age = now.timeIntervalSince(last)
         guard age >= 0 && age < Self.recentlyTookWindow else { return false }
         guard let failed = defaults.object(forKey: Self.newPlayFailedKey(service)) as? Date else { return true }
-        return last > failed
+        // A failure dated after `now` was noted before the clock was set
+        // back, so it came before the take, which is dated after it.
+        return failed > now || last > failed
     }
 
     private func noteNewPlayFailed(_ service: ServiceKind, now: Date) {
@@ -1061,6 +1090,15 @@ public final class ScrobbleQueue {
     private func hold(_ service: ServiceKind, for delay: TimeInterval, now: Date) {
         let notBefore = now.addingTimeInterval(min(delay, Self.longestServiceHold))
         defaults.set(notBefore, forKey: Self.notBeforeKey(service))
+    }
+
+    /// Forgets what the queue learned about a service's health with the
+    /// login it had: none of it is about the new one.
+    private func forgetHealth(_ service: ServiceKind) {
+        for key in [Self.lastTookPlayKey(service), Self.newPlayFailedKey(service), Self.failedProbesKey(service),
+                    Self.probeFailedKey(service), Self.notBeforeKey(service)] {
+            defaults.removeObject(forKey: key)
+        }
     }
 
     // MARK: Managing records
@@ -1193,11 +1231,20 @@ public final class ScrobbleQueue {
         if (error as? LastFMError)?.rejectsAPIKey == true { handleLastFM(error, from: client) }
     }
 
-    /// Call after a login, log out, connect or disconnect. A service whose
-    /// login had expired is sent to again.
-    public func credentialsChanged() {
-        if !status.lastfm.isKeyRejected { status.lastfm = .unknown }
-        status.listenbrainz = .unknown
+    /// Call after a login, log out, connect or disconnect on `service`. If
+    /// its login had expired, it is sent to again. What the queue learned
+    /// about the service with the old login is forgotten: a Retry-After
+    /// wait, a play sent alone that failed, the time it last took a play.
+    /// The new login starts fresh, so its plays don't wait up to an hour,
+    /// or a day for a Retry-After, before the first send.
+    public func credentialsChanged(_ service: ServiceKind) {
+        switch service {
+        case .lastfm:
+            if !status.lastfm.isKeyRejected { status.lastfm = .unknown }
+        case .listenbrainz:
+            status.listenbrainz = .unknown
+        }
+        forgetHealth(service)
     }
 
     /// Stored plays with `from <= listenedAt <= to`, optionally only from some
