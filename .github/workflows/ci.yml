@@ -5,15 +5,18 @@ on:
   workflow_dispatch:
 
 jobs:
-  core-tests:
-    name: ScrobbleCore tests
+  # One job for the tests and both builds, so a push needs one macOS runner.
+  # With three jobs, GitHub often had no runner for one of them and cancelled
+  # it after 15 minutes. A build still runs after a failed step before it, so
+  # one run shows every failure.
+  tests-and-builds:
+    name: Tests and app builds
     runs-on: macos-15
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - name: Toolchain
         run: xcodebuild -version && swift --version
-      - name: swift test
-        run: swift test
       - name: Siri text never says "Apple"
         # App Store Connect rejects a build whose App Intent titles,
         # descriptions or phrases contain "Apple" (error 90626).
@@ -22,25 +25,24 @@ jobs:
             echo "::error::App Intent text must not contain 'Apple'"
             exit 1
           fi
-
-  app-builds:
-    name: Build ${{ matrix.scheme }}
-    runs-on: macos-15
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - scheme: ScrobbleKitMac
-            destination: generic/platform=macOS
-          - scheme: ScrobbleKitiOS
-            destination: generic/platform=iOS Simulator
-    steps:
-      - uses: actions/checkout@v4
-      - name: Build (no signing, no device)
+      - name: swift test
+        if: ${{ !cancelled() }}
+        run: swift test
+      - name: Build ScrobbleKitMac (no signing)
+        if: ${{ !cancelled() }}
         run: |
           xcodebuild build \
             -project Apps/ScrobbleKit.xcodeproj \
-            -scheme "${{ matrix.scheme }}" \
-            -destination "${{ matrix.destination }}" \
+            -scheme ScrobbleKitMac \
+            -destination generic/platform=macOS \
+            -configuration Debug \
+            CODE_SIGNING_ALLOWED=NO
+      - name: Build ScrobbleKitiOS (no signing, no device)
+        if: ${{ !cancelled() }}
+        run: |
+          xcodebuild build \
+            -project Apps/ScrobbleKit.xcodeproj \
+            -scheme ScrobbleKitiOS \
+            -destination "generic/platform=iOS Simulator" \
             -configuration Debug \
             CODE_SIGNING_ALLOWED=NO
