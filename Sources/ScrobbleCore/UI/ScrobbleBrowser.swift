@@ -80,7 +80,7 @@ enum BrowserDays {
         week.start <= date && date < week.end
     }
 
-    /// "This Week", "Last Week", or its days, "Nov 22 – 28".
+    /// "This Week", "Last Week", or its days, "Nov 22 to 28".
     static func title(of week: DateInterval, today: Date, calendar: Calendar, locale: Locale = .current) -> String {
         if self.week(week, holds: today) { return "This Week" }
         if let lastWeek = calendar.date(byAdding: .weekOfYear, value: -1, to: today), self.week(week, holds: lastWeek) {
@@ -181,7 +181,7 @@ private struct WeekSections<Actions: View>: View {
             }
             .textCase(nil)
         }
-        .animation(.smooth, value: plays.map(\.id))
+        .animation(.settle, value: plays.map(\.id))
     }
 
     private func dayTitle(_ day: Date) -> some View {
@@ -194,7 +194,6 @@ private struct WeekSections<Actions: View>: View {
         Text("\(count.formatted()) \(count == 1 ? "scrobble" : "scrobbles")")
             .font(.caption.monospacedDigit())
             .foregroundStyle(.secondary)
-            .contentTransition(.numericText(value: Double(count)))
     }
 }
 
@@ -289,7 +288,7 @@ struct WeekStrip: View {
             if width > 0 { move(by: -1) } else if !isThisWeek { move(by: 1) }
         })
         #endif
-        .animation(.smooth, value: day)
+        .animation(.settle, value: day)
     }
 
     private var titleOnItsOwnLine: Bool { dynamicTypeSize >= .xxxLarge }
@@ -305,7 +304,6 @@ struct WeekStrip: View {
                 .font(.caption.monospacedDigit())
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
-                .contentTransition(.numericText(value: Double(total)))
         }
     }
 
@@ -370,10 +368,12 @@ private struct DayCell: View {
                     .background {
                         Circle().fill(isSelected ? Color.accentColor : Color.clear)
                     }
-                // A small bar for how busy the day was.
-                Capsule()
-                    .fill(plays > 0 ? Color.accentColor.opacity(0.75) : Color.secondary.opacity(0.2))
-                    .frame(width: 4 + 18 * CGFloat(plays) / CGFloat(most), height: 4)
+                // How busy the day was: half the plays is half the bar, and
+                // a day without plays has none, only its room.
+                Rectangle()
+                    .fill(Color.accentColor)
+                    .frame(width: 22 * CGFloat(plays) / CGFloat(most), height: 3)
+                    .frame(width: 22)
                 // One line: a count never splits a digit per line.
                 Text(plays > 0 ? plays.formatted() : " ")
                     .font(.caption2.monospacedDigit())

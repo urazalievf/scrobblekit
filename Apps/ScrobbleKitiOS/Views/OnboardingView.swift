@@ -5,7 +5,6 @@ import SwiftUI
 /// the Apple Music permission, and where plays go.
 struct OnboardingView: View {
     @Environment(AppModel.self) private var model
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var page = 0
     @State private var account: ServiceKind?
     let onFinish: () -> Void
@@ -20,11 +19,10 @@ struct OnboardingView: View {
                 permission.tag(2)
                 connect.tag(3)
             }
-            // The system dots sit over the page's bottom, as in 0.5.0; at
-            // accessibility sizes they would cover text, so they go below it.
-            .tabViewStyle(.page(indexDisplayMode: dynamicTypeSize.isAccessibilitySize ? .never : .always))
-            .indexViewStyle(.page(backgroundDisplayMode: .always))
-            .animation(.smooth, value: page)
+            // Not the system dots: in light mode the current one is white on a
+            // pale capsule, and they sit over the page's text.
+            .tabViewStyle(.page(indexDisplayMode: .never))
+            .animation(.smooth(duration: 0.3), value: page)
             #if DEBUG
             .task {
                 let start = UserDefaults.standard.integer(forKey: "ScrobbleKitOnboardingPage")
@@ -32,14 +30,12 @@ struct OnboardingView: View {
             }
             #endif
 
-            if dynamicTypeSize.isAccessibilitySize {
-                PageDots(page: page, count: pageCount)
-                    .padding(.vertical, 12)
-            }
+            PageDots(page: page, count: pageCount)
+                .padding(.vertical, 16)
 
             Button {
                 if page < pageCount - 1 {
-                    withAnimation(.smooth) { page += 1 }
+                    withAnimation(.smooth(duration: 0.3)) { page += 1 }
                 } else {
                     onFinish()
                 }
@@ -73,7 +69,7 @@ struct OnboardingView: View {
 
     private var welcome: some View {
         OnboardingPage(symbol: "waveform", title: "ScrobbleKit") {
-            Text("Sends what you play in Apple Music to ListenBrainz, and to Last.fm if you use it.")
+            Text("Sends your Apple Music plays to ListenBrainz and Last.fm.")
                 .font(.title3)
                 .multilineTextAlignment(.center)
                 .foregroundStyle(.secondary)
@@ -91,7 +87,7 @@ struct OnboardingView: View {
                       text: "Run “Sync Scrobbles” when your headphones or CarPlay disconnect.")
                 Point(symbol: "laptopcomputer", title: "With a Mac",
                       text: "ScrobbleKit for Mac can catch your iPhone's plays too.")
-                Text("Expect 85–95% of plays from the iPhone alone.")
+                Text("Expect 85 to 95% of plays from the iPhone alone.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .padding(.top, 4)
@@ -106,10 +102,13 @@ struct OnboardingView: View {
                     .multilineTextAlignment(.center)
                     .foregroundStyle(.secondary)
                 if model.musicAuthorized {
-                    Label("Access allowed", systemImage: "checkmark.circle.fill")
-                        .foregroundStyle(.green)
-                        .font(.headline)
-                        .transition(.scale.combined(with: .opacity))
+                    Label {
+                        Text("Access allowed")
+                    } icon: {
+                        Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                    }
+                    .font(.headline)
+                    .transition(.opacity)
                 } else {
                     // Once turned down, iOS doesn't ask again: say how to allow it instead.
                     if model.musicAccess != .notDetermined, let note = model.musicAccess.note {
@@ -123,7 +122,7 @@ struct OnboardingView: View {
                         .buttonBorderShape(.capsule)
                 }
             }
-            .animation(.smooth, value: model.musicAccess)
+            .animation(.settle, value: model.musicAccess)
         }
     }
 
@@ -151,9 +150,10 @@ struct OnboardingView: View {
                     .font(.footnote.weight(.semibold))
                     .foregroundStyle(.tertiary)
             }
+            // The tile's corner is 8, 14 inside a corner of 22: an even edge.
             .padding(14)
-            .background(.background.secondary, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-            .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .background(.background.secondary, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
         }
         .buttonStyle(.plain)
     }
@@ -163,7 +163,6 @@ private struct OnboardingPage<Content: View>: View {
     let symbol: String
     let title: String
     let content: Content
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     init(symbol: String, title: String, @ViewBuilder content: () -> Content) {
         self.symbol = symbol
@@ -177,11 +176,7 @@ private struct OnboardingPage<Content: View>: View {
         ViewThatFits(in: .vertical) {
             page
             ScrollView {
-                page
-                    .padding(.top, 24)
-                    // Clear of the system page dots, which sit over the
-                    // bottom; at accessibility sizes the dots are below the page.
-                    .padding(.bottom, dynamicTypeSize.isAccessibilitySize ? 24 : 48)
+                page.padding(.vertical, 24)
             }
         }
     }
@@ -190,17 +185,12 @@ private struct OnboardingPage<Content: View>: View {
         VStack(spacing: 22) {
             Spacer()
             Image(systemName: symbol)
-                .font(.system(size: 44, weight: .semibold))
-                .foregroundStyle(.white)
-                .frame(width: 96, height: 96)
-                .background(
-                    LinearGradient(
-                        colors: [Color(red: 1.0, green: 0.22, blue: 0.40), Color(red: 0.36, green: 0.32, blue: 0.92)],
-                        startPoint: .topLeading, endPoint: .bottomTrailing
-                    ),
-                    in: RoundedRectangle(cornerRadius: 24, style: .continuous)
-                )
-                .shadow(color: .pink.opacity(0.3), radius: 16, y: 8)
+                .font(.system(size: 48, weight: .medium))
+                .foregroundStyle(.tint)
+                // One height for every symbol, so the title is at the same
+                // place on each page.
+                .frame(height: 60)
+                .accessibilityHidden(true)
             Text(title)
                 .font(.largeTitle.bold())
                 .multilineTextAlignment(.center)
@@ -239,7 +229,7 @@ private struct Point: View {
     @ScaledMetric(relativeTo: .title3) private var symbolWidth = 28
 
     var body: some View {
-        HStack(alignment: .top, spacing: 14) {
+        HStack(alignment: .firstTextBaseline, spacing: 14) {
             Image(systemName: symbol)
                 .font(.title3)
                 .foregroundStyle(.tint)

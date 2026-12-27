@@ -43,7 +43,7 @@ private struct GeneralPane: View {
         Form {
             if !controller.musicAutomationAllowed {
                 Section {
-                    NoticeCard(
+                    Notice(
                         symbol: "music.note", tint: .orange,
                         title: "ScrobbleKit isn't allowed to control Music",
                         message: "Without it, a song already playing when ScrobbleKit opens isn't scrobbled."

@@ -52,7 +52,6 @@ struct AccountsPane: View {
 
 private struct ListenBrainzAccountPane: View {
     @Environment(MenuBarController.self) private var controller
-    @Environment(\.openURL) private var openURL
     @State private var token = ""
     @State private var isConnecting = false
     @State private var error: String?
@@ -67,8 +66,8 @@ private struct ListenBrainzAccountPane: View {
             }
         }
         .formStyle(.grouped)
-        .animation(.smooth, value: controller.listenbrainzUser)
-        .animation(.smooth, value: error)
+        .animation(.settle, value: controller.listenbrainzUser)
+        .animation(.settle, value: error)
     }
 
     private var header: some View {
@@ -87,7 +86,7 @@ private struct ListenBrainzAccountPane: View {
         Section {
             // The header says it's retrying; this says why, in plain words.
             if case .failing(let reason) = controller.queue.status.listenbrainz {
-                Text(reason).font(.callout).foregroundStyle(.orange)
+                Text(reason).font(.callout).foregroundStyle(.secondary)
             }
             if let profile = ServiceKind.listenbrainz.profileURL(user: user) {
                 LabeledContent("Profile") {
@@ -99,8 +98,8 @@ private struct ListenBrainzAccountPane: View {
         }
         if controller.queue.status.listenbrainz == .needsLogin {
             Section {
-                NoticeCard(symbol: "key.slash", tint: .red, title: "ListenBrainz stopped accepting the token",
-                           message: "Disconnect, then paste your new token. Plays wait here until then.")
+                Notice(symbol: "key.slash", tint: .red, title: "ListenBrainz stopped accepting the token",
+                       message: "Disconnect, then paste your new token. Plays wait here until then.")
             }
         }
         Section {
@@ -131,13 +130,9 @@ private struct ListenBrainzAccountPane: View {
         Section {
             SetupStep(1, "Sign in to ListenBrainz", detail: "Free, with a MusicBrainz account.")
             SetupStep(2, "Copy your user token", detail: "On the Settings page, under User token, click Copy.") {
-                Button {
-                    openURL(ServiceLinks.listenbrainzSettings)
-                } label: {
-                    Label("Open ListenBrainz Settings", systemImage: "arrow.up.forward.app")
-                }
-                .controlSize(.small)
-                .padding(.top, 4)
+                Link("Open ListenBrainz Settings", destination: ServiceLinks.listenbrainzSettings)
+                    .font(.callout)
+                    .padding(.top, 2)
             }
             SetupStep(3, "Paste it below")
         } header: {
@@ -238,10 +233,10 @@ private struct LastFMAccountPane: View {
             }
         }
         .formStyle(.grouped)
-        .animation(.smooth, value: lastfm.keys)
-        .animation(.smooth, value: lastfm.username)
-        .animation(.smooth, value: showingKeyForm)
-        .animation(.smooth, value: message)
+        .animation(.settle, value: lastfm.keys)
+        .animation(.settle, value: lastfm.username)
+        .animation(.settle, value: showingKeyForm)
+        .animation(.settle, value: message)
     }
 
     private var header: some View {
@@ -257,7 +252,7 @@ private struct LastFMAccountPane: View {
     // MARK: Sections
 
     private func rejected(_ code: Int) -> some View {
-        NoticeCard(
+        Notice(
             symbol: "exclamationmark.octagon.fill", tint: .red,
             title: RejectedKeyCopy.title(code),
             message: RejectedKeyCopy.message(code, listenbrainzConnected: controller.listenbrainzUser != nil)
@@ -392,7 +387,7 @@ private struct LastFMAccountPane: View {
         Section {
             // The header says it's retrying; this says why, in plain words.
             if case .failing(let reason) = controller.queue.status.lastfm {
-                Text(reason).font(.callout).foregroundStyle(.orange)
+                Text(reason).font(.callout).foregroundStyle(.secondary)
             }
             if let profile = ServiceKind.lastfm.profileURL(user: user) {
                 LabeledContent("Profile") {

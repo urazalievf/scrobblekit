@@ -67,13 +67,13 @@ final class ListeningReportTests: XCTestCase {
                                                  calendar: calendar), calendar: calendar, locale: locale)
         }
         XCTAssertEqual(period(.day), "Monday, December 7")
-        XCTAssertEqual(period(.week), "Dec 6 – 12")
+        XCTAssertEqual(period(.week), "Dec 6 to 12")
         XCTAssertEqual(period(.month), "December 2026")
         XCTAssertEqual(period(.year), "2026")
         XCTAssertEqual(period(.allTime), "Since 2024")
 
         let crossing = ListeningReport.make(.week, plays: [], now: at("2026-12-01T12:00:00-06:00"), calendar: calendar)
-        XCTAssertEqual(DayLabel.period(crossing, calendar: calendar, locale: locale), "Nov 29 – Dec 5")
+        XCTAssertEqual(DayLabel.period(crossing, calendar: calendar, locale: locale), "Nov 29 to Dec 5")
     }
 
     // MARK: Reports counted from plays

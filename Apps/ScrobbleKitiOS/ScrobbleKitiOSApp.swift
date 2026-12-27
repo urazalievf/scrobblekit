@@ -18,7 +18,7 @@ struct ScrobbleKitiOSApp: App {
                 if onboardingComplete {
                     RootView()
                 } else {
-                    OnboardingView { withAnimation(.smooth) { onboardingComplete = true } }
+                    OnboardingView { withAnimation(.settle) { onboardingComplete = true } }
                 }
             }
             .environment(model)

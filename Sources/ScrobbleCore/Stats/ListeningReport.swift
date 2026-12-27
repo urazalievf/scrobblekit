@@ -349,7 +349,7 @@ public enum DayLabel {
         }
     }
 
-    /// A run of days, "Dec 1 – 7" or "Nov 29 – Dec 5"; `interval` ends at
+    /// A run of days, "Dec 1 to 7" or "Nov 29 to Dec 5"; `interval` ends at
     /// midnight after the last day.
     public static func days(_ interval: DateInterval, calendar: Calendar = .current, locale: Locale = .current) -> String {
         let style = Date.FormatStyle(locale: locale, calendar: calendar, timeZone: calendar.timeZone)
@@ -357,7 +357,7 @@ public enum DayLabel {
         let first = interval.start.formatted(style.month(.abbreviated).day())
         let sameMonth = calendar.isDate(interval.start, equalTo: last, toGranularity: .month)
         let end = sameMonth ? last.formatted(style.day()) : last.formatted(style.month(.abbreviated).day())
-        return "\(first) – \(end)"
+        return "\(first) to \(end)"
     }
 
     /// The seven days of the week containing `date`, from the calendar's

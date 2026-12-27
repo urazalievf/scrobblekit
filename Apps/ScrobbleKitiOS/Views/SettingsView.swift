@@ -82,8 +82,8 @@ struct SettingsView: View {
             }
             .accountDestinations()
             .navigationTitle("Settings")
-            .animation(.smooth, value: model.musicAccess)
-            .animation(.smooth, value: refresh)
+            .animation(.settle, value: model.musicAccess)
+            .animation(.settle, value: refresh)
         }
     }
 
@@ -101,8 +101,8 @@ struct SettingsView: View {
     }
 }
 
-/// A green tick when something is on; orange when it's only paused, red
-/// when it's off.
+/// A green tick when something is on, an orange pause when it's only
+/// paused, a red cross when it's off.
 private struct StateLabel: View {
     let text: String
     let isOn: Bool
@@ -115,10 +115,8 @@ private struct StateLabel: View {
     }
 
     var body: some View {
-        HStack(spacing: 5) {
-            Image(systemName: isOn ? "checkmark.circle.fill" : isPaused ? "pause.circle.fill" : "xmark.circle.fill")
-            Text(text)
-        }
-        .foregroundStyle(isOn ? .green : isPaused ? .orange : .red)
+        StateLine(text,
+                  symbol: isOn ? "checkmark.circle.fill" : isPaused ? "pause.circle.fill" : "xmark.circle.fill",
+                  tint: isOn ? .green : isPaused ? .orange : .red)
     }
 }

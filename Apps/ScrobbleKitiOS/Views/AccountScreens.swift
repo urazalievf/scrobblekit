@@ -25,7 +25,6 @@ extension View {
 
 struct ListenBrainzAccountScreen: View {
     @Environment(AppModel.self) private var model
-    @Environment(\.openURL) private var openURL
     @State private var token = ""
     @State private var isConnecting = false
     @State private var error: String?
@@ -52,8 +51,8 @@ struct ListenBrainzAccountScreen: View {
         }
         .navigationTitle("ListenBrainz")
         .navigationBarTitleDisplayMode(.inline)
-        .animation(.smooth, value: model.listenbrainzUser)
-        .animation(.smooth, value: error)
+        .animation(.settle, value: model.listenbrainzUser)
+        .animation(.settle, value: error)
     }
 
     @ViewBuilder
@@ -62,10 +61,10 @@ struct ListenBrainzAccountScreen: View {
         Section {
             // The header says it's retrying; this says why, in plain words.
             if case .failing(let reason) = model.queue.status.listenbrainz {
-                Text(reason).font(.footnote).foregroundStyle(.orange)
+                Text(reason).font(.footnote).foregroundStyle(.secondary)
             }
             if let profile = ServiceKind.listenbrainz.profileURL(user: user) {
-                Link(destination: profile) { Label("Open Your Profile", systemImage: "safari") }
+                Link("Open Your Profile", destination: profile)
             }
             if let error {
                 InlineMessage(error)
@@ -73,11 +72,9 @@ struct ListenBrainzAccountScreen: View {
         }
         if model.queue.status.listenbrainz == .needsLogin {
             Section {
-                NoticeCard(symbol: "key.slash", tint: .red, title: "ListenBrainz stopped accepting the token",
-                           message: "Disconnect, then paste your new token. Plays wait here until then.")
+                Notice(symbol: "key.slash", tint: .red, title: "ListenBrainz stopped accepting the token",
+                       message: "Disconnect, then paste your new token. Plays wait here until then.")
             }
-            .listRowInsets(EdgeInsets())
-            .listRowBackground(Color.clear)
         }
         Section {
             Button("Disconnect", role: .destructive) { confirmingDisconnect = true }
@@ -101,14 +98,9 @@ struct ListenBrainzAccountScreen: View {
         Section("How to connect") {
             SetupStep(1, "Sign in to ListenBrainz", detail: "Free, with a MusicBrainz account.")
             SetupStep(2, "Copy your user token", detail: "On the Settings page, under User token, tap Copy.") {
-                Button {
-                    openURL(ServiceLinks.listenbrainzSettings)
-                } label: {
-                    Label("Open ListenBrainz Settings", systemImage: "arrow.up.forward.app")
-                        .font(.callout.weight(.semibold))
-                }
-                .buttonStyle(.borderless)
-                .padding(.top, 4)
+                Link("Open ListenBrainz Settings", destination: ServiceLinks.listenbrainzSettings)
+                    .font(.callout.weight(.semibold))
+                    .padding(.top, 2)
             }
             SetupStep(3, "Paste it below")
         }
@@ -216,10 +208,10 @@ struct LastFMAccountScreen: View {
         }
         .navigationTitle("Last.fm")
         .navigationBarTitleDisplayMode(.inline)
-        .animation(.smooth, value: lastfm.keys)
-        .animation(.smooth, value: lastfm.username)
-        .animation(.smooth, value: showingKeyForm)
-        .animation(.smooth, value: message)
+        .animation(.settle, value: lastfm.keys)
+        .animation(.settle, value: lastfm.username)
+        .animation(.settle, value: showingKeyForm)
+        .animation(.settle, value: message)
     }
 
     // MARK: Sections
@@ -227,7 +219,7 @@ struct LastFMAccountScreen: View {
     @ViewBuilder
     private func rejected(_ code: Int) -> some View {
         Section {
-            NoticeCard(
+            Notice(
                 symbol: "exclamationmark.octagon.fill", tint: .red,
                 title: RejectedKeyCopy.title(code),
                 message: RejectedKeyCopy.message(code, listenbrainzConnected: model.listenbrainzUser != nil)
@@ -242,8 +234,6 @@ struct LastFMAccountScreen: View {
                 .padding(.top, 2)
             }
         }
-        .listRowInsets(EdgeInsets())
-        .listRowBackground(Color.clear)
     }
 
     @ViewBuilder
@@ -350,10 +340,10 @@ struct LastFMAccountScreen: View {
         Section {
             // The header says it's retrying; this says why, in plain words.
             if case .failing(let reason) = model.queue.status.lastfm {
-                Text(reason).font(.footnote).foregroundStyle(.orange)
+                Text(reason).font(.footnote).foregroundStyle(.secondary)
             }
             if let profile = ServiceKind.lastfm.profileURL(user: user) {
-                Link(destination: profile) { Label("Open Your Profile", systemImage: "safari") }
+                Link("Open Your Profile", destination: profile)
             }
             if model.queue.status.lastfm == .needsLogin {
                 Button("Log In Again", action: logIn)
