@@ -193,7 +193,9 @@ private struct WeekSections<Actions: View>: View {
     private func playCount(_ count: Int) -> some View {
         Text("\(count.formatted()) \(count == 1 ? "scrobble" : "scrobbles")")
             .font(.caption.monospacedDigit())
-            .foregroundStyle(.secondary)
+            // `Color.secondary`, not `.secondary`: a list header's text is
+            // already grey, and a grey of that grey can't be read.
+            .foregroundStyle(Color.secondary)
     }
 }
 
@@ -359,19 +361,25 @@ private struct DayCell: View {
                     .lineLimit(1)
                 Text(date.formatted(.dateTime.day()))
                     .font(.callout.weight(isSelected || isToday ? .bold : .medium).monospacedDigit())
-                    .foregroundStyle(isSelected ? Color.white : isToday ? Color.accentColor : Color.primary)
+                    .foregroundStyle(isSelected ? Color.white : Color.primary)
                     // Large text shrinks to fit the circle rather than turning into "…".
                     .lineLimit(1)
                     .minimumScaleFactor(0.5)
                     .padding(2)
                     .frame(width: 34, height: 34)
                     .background {
-                        Circle().fill(isSelected ? Color.accentColor : Color.clear)
+                        // Today has a ring, so its number isn't told apart
+                        // by colour alone.
+                        if isSelected {
+                            Circle().fill(Color.accentFill)
+                        } else if isToday {
+                            Circle().strokeBorder(Color.accentFill, lineWidth: 1.5)
+                        }
                     }
                 // How busy the day was: half the plays is half the bar, and
                 // a day without plays has none, only its room.
                 Rectangle()
-                    .fill(Color.accentColor)
+                    .fill(Color.accentFill)
                     .frame(width: 22 * CGFloat(plays) / CGFloat(most), height: 3)
                     .frame(width: 22)
                 // One line: a count never splits a digit per line.

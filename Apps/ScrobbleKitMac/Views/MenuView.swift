@@ -160,7 +160,7 @@ private struct NowPlayingCard: View {
     private func playbackLine(for track: PlayingTrack) -> some View {
         Group {
             if controller.nowPlayingScrobbled {
-                StateLine("Scrobbled", symbol: "checkmark.circle.fill", tint: .green)
+                StateLine("Scrobbled", symbol: "checkmark.circle.fill", tint: .statusGood)
                     .transition(.opacity)
             } else if track.isPodcast {
                 StateLine("Podcasts aren't scrobbled", symbol: "mic")

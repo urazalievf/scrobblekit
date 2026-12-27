@@ -20,7 +20,7 @@ struct AccountsPane: View {
                 } footer: {
                     Text("Every play goes to each connected account.")
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Color.secondary)
                         .padding(.top, 6)
                 }
             }
@@ -98,7 +98,7 @@ private struct ListenBrainzAccountPane: View {
         }
         if controller.queue.status.listenbrainz == .needsLogin {
             Section {
-                Notice(symbol: "key.slash", tint: .red, title: "ListenBrainz stopped accepting the token",
+                Notice(symbol: "key.slash", tint: .statusProblem, title: "ListenBrainz stopped accepting the token",
                        message: "Disconnect, then paste your new token. Plays wait here until then.")
             }
         }
@@ -253,7 +253,7 @@ private struct LastFMAccountPane: View {
 
     private func rejected(_ code: Int) -> some View {
         Notice(
-            symbol: "exclamationmark.octagon.fill", tint: .red,
+            symbol: "exclamationmark.octagon.fill", tint: .statusProblem,
             title: RejectedKeyCopy.title(code),
             message: RejectedKeyCopy.message(code, listenbrainzConnected: controller.listenbrainzUser != nil)
         ) {
@@ -335,7 +335,7 @@ private struct LastFMAccountPane: View {
         } footer: {
             Text(AccountCopy.lastfmKeyPrivacy)
                 .font(.caption)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Color.secondary)
         }
     }
 

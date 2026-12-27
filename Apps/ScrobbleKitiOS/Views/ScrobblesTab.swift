@@ -137,6 +137,7 @@ struct StatusCard: View {
                 MusicAccessButton(fillsWidth: true)
                     .font(.subheadline.weight(.semibold))
                     .buttonStyle(.borderedProminent)
+                    .tint(.accentFill)
                     .buttonBorderShape(.capsule)
                 // Asking needs no words; once turned down, say where to allow it.
                 if shown.musicAccess != .notDetermined, let note = shown.musicAccess.note {
@@ -151,7 +152,7 @@ struct StatusCard: View {
                 Group {
                     // Second to Apple Music access when both are missing.
                     if shown.musicAccess == .authorized {
-                        connectButton.buttonStyle(.borderedProminent)
+                        connectButton.buttonStyle(.borderedProminent).tint(.accentFill)
                     } else {
                         connectButton.buttonStyle(.bordered)
                     }
@@ -367,7 +368,7 @@ private struct NowPlayingRow: View {
                     .lineLimit(lines, reservesSpace: true)
                 Group {
                     if model.nowPlayingScrobbled {
-                        StateLine("Scrobbled", symbol: "checkmark.circle.fill", tint: .green)
+                        StateLine("Scrobbled", symbol: "checkmark.circle.fill", tint: .statusGood)
                     } else if track.isPodcast {
                         StateLine("Podcasts aren't scrobbled", symbol: "mic")
                     } else if model.isPlaying {

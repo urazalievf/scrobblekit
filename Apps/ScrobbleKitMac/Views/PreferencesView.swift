@@ -44,7 +44,7 @@ private struct GeneralPane: View {
             if !controller.musicAutomationAllowed {
                 Section {
                     Notice(
-                        symbol: "music.note", tint: .orange,
+                        symbol: "music.note", tint: .statusAttention,
                         title: "ScrobbleKit isn't allowed to control Music",
                         message: "Without it, a song already playing when ScrobbleKit opens isn't scrobbled."
                     ) {
@@ -71,7 +71,7 @@ private struct GeneralPane: View {
                     }
                 }
                 if let error = controller.launchAtLoginError {
-                    Text(error).font(.caption).foregroundStyle(.red)
+                    StateLine(error, symbol: "exclamationmark.triangle.fill", tint: .statusProblem).font(.caption)
                 }
             }
             OtherDevicesSection()
@@ -122,7 +122,7 @@ private struct OtherDevicesSection: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
             if let error = controller.otherDevicesError {
-                Text(error).font(.caption).foregroundStyle(.red)
+                StateLine(error, symbol: "exclamationmark.triangle.fill", tint: .statusProblem).font(.caption)
             }
             if controller.catchOtherDevices {
                 LabeledContent("Last checked") {

@@ -1,12 +1,12 @@
 import SwiftUI
 
 extension ServiceKind {
-    /// The service's own colour, for its tile. ListenBrainz has two: the
+    /// The service's own colour, for its tile only. ListenBrainz has two: the
     /// purple, because orange means "needs attention" in the app.
     public var color: Color {
         switch self {
-        case .listenbrainz: Color(red: 0.33, green: 0.29, blue: 0.62)
-        case .lastfm: Color(red: 0.84, green: 0.06, blue: 0.03)
+        case .listenbrainz: .listenbrainzTile
+        case .lastfm: .lastfmTile
         }
     }
 }
@@ -14,9 +14,9 @@ extension ServiceKind {
 extension AccountStatus.Tone {
     public var color: Color {
         switch self {
-        case .good: .green
-        case .attention: .orange
-        case .problem: .red
+        case .good: .statusGood
+        case .attention: .statusAttention
+        case .problem: .statusProblem
         case .neutral: .secondary
         }
     }
@@ -237,10 +237,12 @@ public struct SetupStep<Accessory: View>: View {
                 .foregroundStyle(.secondary)
                 .opacity(done ? 0 : 1)
                 .frame(width: mark, height: mark)
-                .background(done ? AnyShapeStyle(Color.green) : AnyShapeStyle(.quaternary), in: Circle())
+                .background(done ? AnyShapeStyle(Color.statusGood) : AnyShapeStyle(.quaternary), in: Circle())
                 .overlay {
                     if done {
-                        Image(systemName: "checkmark").font(.caption2.weight(.bold)).foregroundStyle(.white)
+                        // A hole in the circle: white in light mode, dark on
+                        // the brighter green of dark mode.
+                        Image(systemName: "checkmark").font(.caption2.weight(.bold)).foregroundStyle(.background)
                     }
                 }
             VStack(alignment: .leading, spacing: 3) {
@@ -320,7 +322,7 @@ public struct InlineMessage: View {
             Text(text).fixedSize(horizontal: false, vertical: true)
         } icon: {
             Image(systemName: kind == .error ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
-                .foregroundStyle(kind == .error ? Color.red : Color.green)
+                .foregroundStyle(kind == .error ? Color.statusProblem : Color.statusGood)
         }
         .font(.callout)
         .transition(.opacity)
