@@ -117,6 +117,6 @@ private struct StateLabel: View {
     var body: some View {
         StateLine(text,
                   symbol: isOn ? "checkmark.circle.fill" : isPaused ? "pause.circle.fill" : "xmark.circle.fill",
-                  tint: isOn ? .green : isPaused ? .orange : .red)
+                  tint: isOn ? .statusGood : isPaused ? .statusAttention : .statusProblem)
     }
 }

@@ -151,7 +151,7 @@ public struct ChartsView: View {
     private func failureNote(_ failure: String) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             Image(systemName: "exclamationmark.triangle.fill")
-                .foregroundStyle(.orange)
+                .foregroundStyle(Color.statusAttention)
                 .accessibilityHidden(true)
             Text(failure)
                 .foregroundStyle(.secondary)
@@ -574,7 +574,7 @@ struct ActivityChart: View {
                 y: .value("Scrobbles", bucket.plays),
                 width: barWidth
             )
-            .foregroundStyle(Color.accentColor)
+            .foregroundStyle(Color.accentFill)
             .cornerRadius(2)
         }
         // Chosen by the chart once there are plays; reaching `top` without.
@@ -705,7 +705,7 @@ struct TopRow: View {
                 }
                 GeometryReader { proxy in
                     Rectangle()
-                        .fill(Color.accentColor)
+                        .fill(Color.accentFill)
                         .frame(width: proxy.size.width * CGFloat(row.count) / CGFloat(most))
                 }
                 .frame(height: 4)

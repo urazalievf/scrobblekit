@@ -9,9 +9,9 @@ extension StatusLevel {
     /// One colour for one meaning, the same as on the account screens.
     public var color: Color {
         switch self {
-        case .good: .green
-        case .attention: .orange
-        case .problem: .red
+        case .good: .statusGood
+        case .attention: .statusAttention
+        case .problem: .statusProblem
         }
     }
 }
@@ -35,8 +35,9 @@ public struct StatusDot: View {
 
 /// A state in a few words with its symbol: "Scrobbled", "Paused", "Allowed".
 /// The symbol carries the colour and the words stay a text colour, which is
-/// readable in light mode where green and orange text isn't. Not a `Label`:
-/// a list row gives a label's icon a wide column of its own.
+/// readable in light mode where green and orange text isn't. The symbol sits
+/// on the first line when the words wrap. Not a `Label`: a list row gives a
+/// label's icon a wide column of its own.
 public struct StateLine: View {
     let text: String
     let symbol: String
@@ -49,7 +50,7 @@ public struct StateLine: View {
     }
 
     public var body: some View {
-        HStack(spacing: 4) {
+        HStack(alignment: .firstTextBaseline, spacing: 4) {
             Image(systemName: symbol).foregroundStyle(tint).accessibilityHidden(true)
             Text(text).foregroundStyle(.secondary)
         }
@@ -99,14 +100,16 @@ public struct ArtworkView: View {
     }
 }
 
-/// One service's send state for a record: its tile in colour once the
-/// service has the play, grey with a clock while it waits, grey with a red
-/// cross when sending stopped. Grows with the text size, like the row.
+/// One service's send state for a record: its symbol alone once the service
+/// has the play, with a grey clock while it waits, with a red cross when
+/// sending stopped. No service colour: a list repeats the badge on every row, and
+/// Last.fm's red would say "sent" beside the red that says "stopped". Grows
+/// with the text size, like the row.
 public struct ServiceBadge: View {
     let kind: ServiceKind
     let sent: Bool
     let failed: Bool
-    @ScaledMetric(relativeTo: .caption2) private var tile: CGFloat = 12
+    @ScaledMetric(relativeTo: .caption2) private var size: CGFloat = 12
     @ScaledMetric(relativeTo: .caption2) private var mark: CGFloat = 7
 
     public init(_ kind: ServiceKind, sent: Bool, failed: Bool) {
@@ -117,31 +120,30 @@ public struct ServiceBadge: View {
 
     private var state: String { sent ? "sent" : failed ? "failed" : "waiting" }
 
-    /// How far the mark reaches past the tile, ring included.
+    /// How far the mark reaches past the symbol, ring included.
     private var overhang: CGFloat { mark * 0.4 + 1 }
 
     public var body: some View {
-        ServiceIcon(kind, size: tile)
-            .saturation(sent ? 1 : 0)
-            .opacity(sent ? 1 : 0.55)
+        Image(systemName: kind.symbol)
+            .font(.system(size: size * 0.8, weight: .semibold))
+            .foregroundStyle(.secondary)
+            .frame(width: size, height: size)
+            // A hole in the symbol for the mark and a thin gap around it, so
+            // the row shows through on any background.
             .overlay(alignment: .bottomTrailing) {
                 if !sent {
-                    // A solid mark in the text colour (red when it failed),
-                    // cut out from the grey tile by a ring of the background.
-                    Group {
-                        if failed {
-                            Image(systemName: "xmark.circle.fill")
-                                .symbolRenderingMode(.palette)
-                                .foregroundStyle(.white, .red)
-                        } else {
-                            // One layer: the hands are holes that show the ring.
-                            Image(systemName: "clock.fill")
-                                .foregroundStyle(Color.primary)
-                        }
-                    }
-                    .font(.system(size: mark, weight: .bold))
-                    .background(Circle().fill(.background).padding(-1))
-                    .offset(x: mark * 0.4, y: mark * 0.4)
+                    stateMark.hidden()
+                        .background(Circle().padding(-1))
+                        .offset(x: mark * 0.4, y: mark * 0.4)
+                        .blendMode(.destinationOut)
+                }
+            }
+            .compositingGroup()
+            .overlay(alignment: .bottomTrailing) {
+                if !sent {
+                    stateMark
+                        .foregroundStyle(failed ? Color.statusProblem : Color.secondary)
+                        .offset(x: mark * 0.4, y: mark * 0.4)
                 }
             }
             // Room for the mark, kept in every state: the badge stays inside
@@ -152,6 +154,11 @@ public struct ServiceBadge: View {
             .help("\(kind.name): \(state)")
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(Text("\(kind.name) \(state)"))
+    }
+
+    private var stateMark: some View {
+        Image(systemName: failed ? "xmark.circle.fill" : "clock.fill")
+            .font(.system(size: mark, weight: .bold))
     }
 }
 
@@ -244,8 +251,9 @@ extension ScrobbleRecord {
         }
     }
 
-    /// Whether sending has stopped on some service, so the row's error
-    /// shows in red rather than orange (still being retried).
+    /// Whether sending has stopped on some service, so the row's error gets
+    /// the red cross of the badge rather than an orange clock (still being
+    /// retried).
     public var sendingStopped: Bool {
         ServiceKind.allCases.contains { hasFailed(on: $0) }
     }
@@ -345,12 +353,15 @@ public struct ScrobbleRowView: View {
             .map { DayLabel.time($0) }
     }()
 
-    /// An old error stops mattering once every connected service has the play.
+    /// An old error stops mattering once every connected service has the
+    /// play. The mark is the badge's: a cross when sending stopped, a clock
+    /// while it's still being retried.
     @ViewBuilder
     private func error(lines: Int) -> some View {
         if let error = record.lastError, record.needsRetry(for: connected) {
-            Text(error).font(.caption2)
-                .foregroundStyle(record.sendingStopped ? .red : .orange).lineLimit(lines)
+            StateLine(error, symbol: record.sendingStopped ? "xmark.circle.fill" : "clock.fill",
+                      tint: record.sendingStopped ? .statusProblem : .statusAttention)
+                .font(.caption2).lineLimit(lines)
         }
     }
 

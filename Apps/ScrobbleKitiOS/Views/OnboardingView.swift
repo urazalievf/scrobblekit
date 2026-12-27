@@ -46,6 +46,7 @@ struct OnboardingView: View {
                     .padding(.vertical, 6)
             }
             .buttonStyle(.borderedProminent)
+            .tint(.accentFill)
             .buttonBorderShape(.capsule)
             .padding(.horizontal, 24)
             .padding(.bottom, 24)
@@ -105,7 +106,7 @@ struct OnboardingView: View {
                     Label {
                         Text("Access allowed")
                     } icon: {
-                        Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                        Image(systemName: "checkmark.circle.fill").foregroundStyle(Color.statusGood)
                     }
                     .font(.headline)
                     .transition(.opacity)
@@ -212,7 +213,7 @@ private struct PageDots: View {
         HStack(spacing: 8) {
             ForEach(0..<count, id: \.self) { index in
                 Circle()
-                    .fill(index == page ? Color.accentColor : Color.secondary.opacity(0.35))
+                    .fill(index == page ? Color.accentFill : Color.secondary.opacity(0.35))
                     .frame(width: 8, height: 8)
             }
         }
