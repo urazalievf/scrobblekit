@@ -118,6 +118,21 @@ final class ScreenCopyTests: XCTestCase {
         }
         XCTAssertEqual(ConnectionMessage.text(for: ListenBrainzError.httpStatus(503), service: "ListenBrainz"),
                        "ListenBrainz isn't answering. Try again later.")
+        // A 404 is an answer, not silence.
+        XCTAssertEqual(ConnectionMessage.text(for: ListenBrainzError.httpStatus(404), service: "ListenBrainz"),
+                       "ListenBrainz refused this request.")
+        XCTAssertEqual(ConnectionMessage.text(for: LastFMError.httpStatus(404), service: "Last.fm"),
+                       "Last.fm refused this request.")
+        XCTAssertEqual(ConnectionMessage.text(for: LastFMError.httpStatus(429), service: "Last.fm"),
+                       "Last.fm is busy. Try again in a few minutes.")
+
+        // A system error's own words reach the screen only without a code in them.
+        struct SystemError: LocalizedError { var errorDescription: String? }
+        XCTAssertEqual(ConnectionMessage.text(for: SystemError(errorDescription: "The login window closed."), service: "Last.fm"),
+                       "The login window closed.")
+        XCTAssertEqual(ConnectionMessage.text(for: SystemError(errorDescription: "The operation failed (code 1)."),
+                                              service: "Last.fm"),
+                       "Something went wrong with Last.fm. Try again.")
 
         let offline = ConnectionMessage.text(for: URLError(.notConnectedToInternet), service: "ListenBrainz")
         XCTAssertTrue(offline.hasPrefix("You're offline."), offline)

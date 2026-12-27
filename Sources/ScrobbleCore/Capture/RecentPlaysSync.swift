@@ -18,7 +18,9 @@ import Foundation
 /// fill `windowShareLimit` of the compared window (older ones would soon be
 /// pushed out of it and lost), plays are stored as if the check were off.
 /// A play another device sent may then count twice; losing it would be
-/// worse.
+/// worse. Before the wait ends, ListenBrainz is read once more: the outage
+/// time can come from a read hours ago, and a short failure now mustn't end
+/// the wait on its own.
 @MainActor
 public struct RecentPlaysSync {
     public struct Outcome: Sendable, Equatable {
@@ -53,11 +55,16 @@ public struct RecentPlaysSync {
     private let poller: RecentPlaysPoller
     private let queue: ScrobbleQueue
     private let listenbrainz: ListenBrainzClient
+    /// The pause before ListenBrainz is read once more, when a failed read
+    /// would end the wait.
+    private let rereadPause: Duration
 
-    public init(poller: RecentPlaysPoller, queue: ScrobbleQueue, listenbrainz: ListenBrainzClient = ListenBrainzClient()) {
+    public init(poller: RecentPlaysPoller, queue: ScrobbleQueue, listenbrainz: ListenBrainzClient = ListenBrainzClient(),
+                rereadPause: Duration = .seconds(2)) {
         self.poller = poller
         self.queue = queue
         self.listenbrainz = listenbrainz
+        self.rereadPause = rereadPause
     }
 
     /// When ListenBrainz reads started failing, while they still do. Kept
@@ -115,24 +122,38 @@ public struct RecentPlaysSync {
             var history = exact
             var waitsForOtherDevices = checksListenBrainz
             if checkListenBrainz, let listenbrainzUser {
-                do {
-                    let listens = try await listenbrainz.listens(user: listenbrainzUser, from: start, to: now)
+                func read() async -> Result<[Scrobble], Error> {
+                    do {
+                        return .success(try await listenbrainz.listens(user: listenbrainzUser, from: start, to: now))
+                    } catch {
+                        return .failure(error)
+                    }
+                }
+                // Plays another device already sent can't be told apart
+                // without ListenBrainz: they wait, until the outage has
+                // lasted `listenbrainzWaitLimit` or the window is filling up.
+                let window = Double(poller.pages * AppleMusicHistory.pageSize)
+                let failingSince = listenbrainzFailingSince ?? now
+                let waitIsOver = now.timeIntervalSince(failingSince) >= Self.listenbrainzWaitLimit
+                    || Double(result.plays.count) >= window * Self.windowShareLimit
+                var answer = await read()
+                if case .failure = answer, waitIsOver, !Task.isCancelled {
+                    // The outage time can come from a read hours ago: a
+                    // short failure now doesn't end the wait on its own.
+                    try? await Task.sleep(for: rereadPause)
+                    if !Task.isCancelled { answer = await read() }
+                }
+                switch answer {
+                case .success(let listens):
                     history += Self.otherDevicesListens(listens, storedHere: stored, exactHere: exact)
                     setListenBrainzFailingSince(nil)
-                } catch {
+                case .failure(let error):
                     // Cancelled: store nothing, and the plays are found
                     // again next time.
                     if Task.isCancelled { return result.plays }
                     listenbrainzFailed = true
-                    let failingSince = listenbrainzFailingSince ?? now
                     setListenBrainzFailingSince(failingSince)
-                    // Plays another device already sent can't be told apart
-                    // without it: store nothing for a while, and find them
-                    // all again next time.
-                    let window = Double(poller.pages * AppleMusicHistory.pageSize)
-                    guard now.timeIntervalSince(failingSince) >= Self.listenbrainzWaitLimit
-                        || Double(result.plays.count) >= window * Self.windowShareLimit
-                    else {
+                    guard waitIsOver else {
                         Log.capture.error("ListenBrainz listens didn't load, so no plays were stored: \(error.localizedDescription, privacy: .public)")
                         return result.plays
                     }

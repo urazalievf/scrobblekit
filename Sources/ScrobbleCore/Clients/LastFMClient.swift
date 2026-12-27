@@ -120,12 +120,16 @@ extension LastFMError: LocalizedError {
             "This needs Last.fm Pro on the API key's account. Scrobbling still works."
         case .api(_, let message):
             ConnectionMessage.plainServerMessage(message) ?? "Last.fm couldn't do that. Try again later."
+        case .httpStatus(429):
+            "Last.fm is limiting requests right now. Try again in a few minutes."
+        case .httpStatus(let status) where (400..<500).contains(status):
+            "Last.fm refused the request."
         case .httpStatus:
             "Last.fm isn't answering right now. Try again later."
         case .unexpectedResponse:
             "Last.fm sent an answer ScrobbleKit couldn't read."
         case .invalidBatchSize:
-            "ScrobbleKit tried to send too many scrobbles at once. Try again."
+            "ScrobbleKit made a mistake sending to Last.fm. Try again."
         }
     }
 }

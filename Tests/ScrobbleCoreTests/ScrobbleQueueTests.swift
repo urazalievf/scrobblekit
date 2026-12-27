@@ -556,7 +556,8 @@ final class ScrobbleQueueTests: XCTestCase {
         XCTAssertEqual(lb.requests.count, 1)
         XCTAssertEqual(queue.status.lastfm, .needsLogin)
 
-        queue.credentialsChanged()
+        queue.credentialsChanged(.lastfm)
+        queue.credentialsChanged(.listenbrainz)
         _ = await queue.flush(now: now + 120)
         XCTAssertTrue(record.lastfmSent)
         XCTAssertTrue(record.listenbrainzSent)
@@ -601,7 +602,7 @@ final class ScrobbleQueueTests: XCTestCase {
         XCTAssertEqual(lb.requests.count, 5, "not sent to ListenBrainz again")
 
         session.value = "SK"
-        queue.credentialsChanged()
+        queue.credentialsChanged(.lastfm)
         _ = await queue.flush(now: now + 7200)
         XCTAssertTrue(records.allSatisfy(\.lastfmSent), "Last.fm gets every play, the refused one too")
         XCTAssertEqual(records[2].lastError, records[2].listenbrainzRefusal, "the refusal still shows")
