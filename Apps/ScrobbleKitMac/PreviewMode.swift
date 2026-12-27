@@ -15,11 +15,18 @@ import SwiftUI
 ///                                              and a made-up track playing
 ///     -ScrobbleKitPreviewMenu YES              show the menu bar window's view, in a panel of its
 ///                                              own, instead of Preferences
+///     -ScrobbleKitPreviewDark YES              in dark mode, whatever the Mac is set to
 ///     -ScrobbleKitSnapshot <name>              save the window it opened as <name>.png in the
 ///                                              app's temporary folder (it's sandboxed), then quit
+///
+/// A preview never makes itself the active app. Started with `open -g`, its
+/// window opens behind the windows of every other app (see `keepBehind`).
+/// Picture Preferences with `screencapture -l<window id>` then: the snapshot
+/// shows the selected row of an inactive window as a black box.
 enum PreviewMode {
     static let isOn = UserDefaults.standard.bool(forKey: "ScrobbleKitPreview")
     static let opensMenu = UserDefaults.standard.bool(forKey: "ScrobbleKitPreviewMenu")
+    static let isDark = UserDefaults.standard.bool(forKey: "ScrobbleKitPreviewDark")
 
     /// Settings the app and its queue, Recently Played poller and capture
     /// check keep (such as a refused key or "Catch plays from my other
@@ -65,9 +72,23 @@ enum PreviewMode {
         panel.backgroundColor = .clear
         panel.hasShadow = true
         panel.contentView = background
+        // A panel hides while its app is inactive, which a preview started
+        // with `open -g` always is.
+        panel.hidesOnDeactivate = false
+        keepBehind(panel)
         panel.center()
-        panel.orderFrontRegardless()
+        panel.orderFront(nil)
         menuPanel = panel
+    }
+
+    /// While the app is inactive, keeps a preview's window behind the windows
+    /// of the app in use. Its order alone isn't enough: macOS 27 puts an
+    /// inactive app's new panel on top even for `orderFront(nil)`. A window one
+    /// level below normal stays behind normal windows, however it's ordered.
+    @MainActor
+    static func keepBehind(_ window: NSWindow) {
+        guard !NSApp.isActive else { return }
+        window.level = NSWindow.Level(rawValue: NSWindow.Level.normal.rawValue - 1)
     }
 
     /// Saves the window it opened once it has had time to draw.
@@ -101,13 +122,36 @@ struct PreviewOpener: ViewModifier {
     func body(content: Content) -> some View {
         content.task {
             guard PreviewMode.isOn else { return }
-            NSApp.activate()
+            if PreviewMode.isDark { NSApp.appearance = NSAppearance(named: .darkAqua) }
             if PreviewMode.opensMenu {
                 PreviewMode.showMenu()
             } else {
                 openSettings()
             }
             PreviewMode.scheduleSnapshot()
+        }
+    }
+}
+
+/// Keeps the Preferences window of a preview behind other apps' windows.
+/// SwiftUI makes that window, so this sets it up from a view inside it, as the
+/// view moves into the window and before the window shows.
+struct PreviewWindowKeeper: ViewModifier {
+    func body(content: Content) -> some View {
+        content.background {
+            if PreviewMode.isOn { Keeper() }
+        }
+    }
+
+    private struct Keeper: NSViewRepresentable {
+        func makeNSView(context: Context) -> NSView { KeeperView() }
+        func updateNSView(_ view: NSView, context: Context) {}
+    }
+
+    private final class KeeperView: NSView {
+        override func viewWillMove(toWindow newWindow: NSWindow?) {
+            super.viewWillMove(toWindow: newWindow)
+            if let newWindow { PreviewMode.keepBehind(newWindow) }
         }
     }
 }

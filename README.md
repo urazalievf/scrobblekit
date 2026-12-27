@@ -301,15 +301,21 @@ invented artists, and nothing sent to Last.fm or ListenBrainz. The preview
 never reads the Keychain or the plays saved on the device. Release builds
 leave all of it out.
 
-- **Mac:** run the Debug build of ScrobbleKitMac with `-ScrobbleKitPreview YES
+- **Mac:** start the Debug build of ScrobbleKitMac with `open -g -n --stdout
+  <log file> ScrobbleKit.app --args -ScrobbleKitPreview YES
   -ScrobbleKitSamplePlays YES -ScrobbleKitPreviewListenBrainz example-listener
   -ScrobbleKitPreviewLastFM example-listener -ScrobbleKitPreviewMenu YES
   -ScrobbleKitSnapshot mac-menu-bar`. It shows the menu bar window's view in
   a panel of its own (an app can't open its own menu bar window), saves it as
-  a PNG in its temporary folder, prints where, and quits.
+  a PNG in its temporary folder, prints where, and quits. With `-g` the panel
+  stays behind your windows. For Preferences, leave out the last two options
+  and take the picture with `screencapture -x -o -l<window id>`: the app's own
+  picture shows the selected row of an inactive window as a black box. Add
+  `-ScrobbleKitPreviewDark YES` for dark mode.
 - **iPhone:** launch the Debug build in the Simulator with the same first
   four arguments and `-onboardingComplete YES`, then take the picture with
-  `xcrun simctl io booted screenshot`.
+  `xcrun simctl io booted screenshot`. The picture at the top also uses
+  `-AppleLocale en_US@fw=mon`, so that the week starts on Monday.
 - **Listens widget:** open `Web/listens-widget/sample.html` (see
   [Listens widget](#listens-widget)).
 

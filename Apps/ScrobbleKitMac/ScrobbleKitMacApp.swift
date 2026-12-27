@@ -29,6 +29,9 @@ struct ScrobbleKitMacApp: App {
             PreferencesView()
                 .environment(controller)
                 .modelContainer(controller.container)
+                #if DEBUG
+                .modifier(PreviewWindowKeeper())
+                #endif
         }
     }
 
