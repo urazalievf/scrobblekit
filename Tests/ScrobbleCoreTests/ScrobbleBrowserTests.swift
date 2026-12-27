@@ -32,7 +32,7 @@ final class ScrobbleBrowserTests: XCTestCase {
         XCTAssertEqual(BrowserDays.title(of: week(of: today), today: today, calendar: calendar, locale: locale), "This Week")
         XCTAssertEqual(BrowserDays.title(of: lastWeek, today: today, calendar: calendar, locale: locale), "Last Week")
         XCTAssertEqual(BrowserDays.title(of: week(of: day("2026-11-25")), today: today, calendar: calendar, locale: locale),
-                       "Nov 22 – 28", "two weeks back isn't last week")
+                       "Nov 22 to 28", "two weeks back isn't last week")
     }
 
     func testMovingForwardFromLastWeekLandsOnToday() {
@@ -80,7 +80,7 @@ final class ScrobbleBrowserTests: XCTestCase {
         XCTAssertFalse(record.isSent(to: .lastfm))
 
         XCTAssertEqual(ScrobbleRowView.badges(for: [.listenbrainz]), [.listenbrainz])
-        XCTAssertEqual(ScrobbleRowView.badges(for: Set(ServiceKind.allCases)), [.lastfm, .listenbrainz])
+        XCTAssertEqual(ScrobbleRowView.badges(for: Set(ServiceKind.allCases)), [.listenbrainz, .lastfm])
     }
 
     // Last.fm answered that it won't count the play: its badge shows failed

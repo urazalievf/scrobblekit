@@ -34,17 +34,16 @@ struct MenuView: View {
             footer
         }
         .frame(width: 340)
-        .animation(.smooth(duration: 0.3), value: controller.nowPlaying?.id)
-        .animation(.smooth(duration: 0.3), value: recent.map(\.id))
+        .animation(.settle, value: controller.nowPlaying?.id)
+        .animation(.settle, value: recent.map(\.id))
     }
 
     private var recentSection: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .firstTextBaseline) {
                 Text("Recent scrobbles")
-                    .font(.caption.weight(.semibold))
+                    .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.secondary)
-                    .textCase(.uppercase)
                 Spacer()
                 let today = latest.prefix { Calendar.current.isDateInToday($0.listenedAt) }.count
                 Button {
@@ -55,7 +54,6 @@ struct MenuView: View {
                     HStack(spacing: 4) {
                         Text("Today \(today.formatted())")
                             .monospacedDigit()
-                            .contentTransition(.numericText(value: Double(today)))
                         Image(systemName: "chart.bar.xaxis")
                     }
                     .font(.caption.weight(.medium))
@@ -71,7 +69,7 @@ struct MenuView: View {
             } else {
                 ForEach(recent) { record in
                     ScrobbleRowView(record: record, artworkSize: 30)
-                        .transition(.move(edge: .top).combined(with: .opacity))
+                        .transition(.opacity)
                 }
                 .environment(\.connectedServices, controller.connectedServices)
             }
@@ -86,8 +84,17 @@ struct MenuView: View {
             Button {
                 Task { await controller.syncNow(retryingWaits: true) }
             } label: {
-                Label("Sync Now", systemImage: "arrow.triangle.2.circlepath")
-                    .symbolEffect(.pulse, isActive: controller.isSyncing)
+                HStack(spacing: ServiceButton.spacing) {
+                    // The spinner takes the icon's place, so the words stay
+                    // put, in the column of the service names above.
+                    Image(systemName: "arrow.triangle.2.circlepath")
+                        .opacity(controller.isSyncing ? 0 : 1)
+                        .overlay {
+                            if controller.isSyncing { ProgressView().controlSize(.mini) }
+                        }
+                        .frame(width: ServiceButton.tile)
+                    Text("Sync Now")
+                }
             }
             .disabled(controller.isSyncing)
 
@@ -116,9 +123,8 @@ private struct NowPlayingCard: View {
         HStack(spacing: 12) {
             if let track = controller.nowPlaying {
                 ArtworkView(releaseMBID: controller.nowPlayingReleaseMBID, size: 64)
-                    .shadow(color: .black.opacity(0.18), radius: 6, y: 3)
                     .id(track.id)
-                    .transition(.scale(scale: 0.9).combined(with: .opacity))
+                    .transition(.opacity)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(track.title)
                         .font(.headline)
@@ -130,7 +136,7 @@ private struct NowPlayingCard: View {
                     if let album = track.album {
                         Text(album)
                             .font(.caption)
-                            .foregroundStyle(.tertiary)
+                            .foregroundStyle(.secondary)
                             .lineLimit(1)
                     }
                     playbackLine(for: track)
@@ -138,11 +144,7 @@ private struct NowPlayingCard: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             } else {
-                Image(systemName: "music.note")
-                    .font(.system(size: 22, weight: .medium))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 64, height: 64)
-                    .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                ArtworkView(releaseMBID: nil, size: 64)
                 VStack(alignment: .leading, spacing: 3) {
                     Text("Nothing playing")
                         .font(.headline)
@@ -155,27 +157,20 @@ private struct NowPlayingCard: View {
         }
     }
 
-    @ViewBuilder
     private func playbackLine(for track: PlayingTrack) -> some View {
-        if controller.nowPlayingScrobbled {
-            Label("Scrobbled", systemImage: "checkmark.circle.fill")
-                .foregroundStyle(.green)
-                .font(.caption.weight(.medium))
-                .transition(.opacity)
-        } else if track.isPodcast {
-            Label("Podcasts aren't scrobbled", systemImage: "mic")
-                .foregroundStyle(.secondary)
-                .font(.caption)
-        } else if controller.isPlaying {
-            Label(scrobbleHint(for: track), systemImage: "waveform")
-                .symbolEffect(.variableColor.iterative, isActive: true)
-                .foregroundStyle(.secondary)
-                .font(.caption.monospacedDigit())
-        } else {
-            Label("Paused", systemImage: "pause.fill")
-                .foregroundStyle(.secondary)
-                .font(.caption)
+        Group {
+            if controller.nowPlayingScrobbled {
+                StateLine("Scrobbled", symbol: "checkmark.circle.fill", tint: .green)
+                    .transition(.opacity)
+            } else if track.isPodcast {
+                StateLine("Podcasts aren't scrobbled", symbol: "mic")
+            } else if controller.isPlaying {
+                StateLine(scrobbleHint(for: track), symbol: "waveform")
+            } else {
+                StateLine("Paused", symbol: "pause.fill")
+            }
         }
+        .font(.caption.monospacedDigit())
     }
 
     private func scrobbleHint(for track: PlayingTrack) -> String {
@@ -199,13 +194,16 @@ private struct StatusSection: View {
         let summary = controller.summary
         let nothingConnected = controller.lastfmUser == nil && controller.listenbrainzUser == nil
         VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
+            HStack(spacing: ServiceButton.spacing) {
+                // As wide as a service's tile, so the headline and the
+                // service names start in one column.
                 StatusDot(summary.level)
+                    .frame(width: ServiceButton.tile)
                 Text(summary.headline)
                     .font(.callout.weight(.medium))
                     .monospacedDigit()
                     .lineLimit(2)
-                    .contentTransition(.numericText())
+                    .contentTransition(.opacity)
                 Spacer()
             }
             if nothingConnected {
@@ -221,21 +219,20 @@ private struct StatusSection: View {
                 .buttonStyle(.borderedProminent)
                 .controlSize(.large)
             } else {
-                HStack(spacing: 6) {
-                    ServicePill(kind: .listenbrainz, status: controller.listenbrainzStatus) { open(.listenbrainz) }
-                    ServicePill(kind: .lastfm, status: controller.lastfmStatus) { open(.lastfm) }
+                HStack(spacing: 16) {
+                    ServiceButton(kind: .listenbrainz, status: controller.listenbrainzStatus) { open(.listenbrainz) }
+                    ServiceButton(kind: .lastfm, status: controller.lastfmStatus) { open(.lastfm) }
                     Spacer()
                     if controller.pendingCount > 0 {
                         Text("\(controller.pendingCount.formatted()) queued")
                             .font(.caption.monospacedDigit())
                             .foregroundStyle(.secondary)
-                            .contentTransition(.numericText())
                     }
                 }
             }
         }
-        .animation(.smooth, value: summary)
-        .animation(.smooth, value: controller.pendingCount)
+        .animation(.settle, value: summary)
+        .animation(.settle, value: controller.pendingCount)
     }
 
     /// Opens Preferences on the Accounts tab with this account selected.
@@ -248,7 +245,10 @@ private struct StatusSection: View {
 }
 
 /// A service's name and status dot; opens its account in Preferences.
-private struct ServicePill: View {
+private struct ServiceButton: View {
+    static let tile: CGFloat = 14
+    static let spacing: CGFloat = 6
+
     let kind: ServiceKind
     let status: AccountStatus
     let action: () -> Void
@@ -256,19 +256,20 @@ private struct ServicePill: View {
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 5) {
-                ServiceIcon(kind, size: 14)
+            HStack(spacing: Self.spacing) {
+                ServiceIcon(kind, size: Self.tile)
                 Text(kind.name)
                     .font(.caption.weight(.medium))
                 Circle()
                     .fill(status.tone.color)
                     .frame(width: 6, height: 6)
             }
-            .padding(.leading, 4)
-            .padding(.trailing, 8)
-            .padding(.vertical, 3)
-            .background(.quaternary.opacity(hovering ? 1 : 0.6), in: Capsule())
-            .contentShape(Capsule())
+            .padding(3)
+            .background(.quaternary.opacity(hovering ? 1 : 0), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+            .contentShape(Rectangle())
+            // The background shows under the pointer only and reaches past
+            // the words, so the tile stays in the column of the dot above.
+            .padding(-3)
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }

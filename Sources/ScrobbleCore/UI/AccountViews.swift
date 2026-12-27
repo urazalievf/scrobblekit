@@ -1,15 +1,14 @@
 import SwiftUI
 
 extension ServiceKind {
-    /// Brand-leaning colours for the service tile, from light to dark.
-    public var gradient: [Color] {
+    /// The service's own colour, for its tile. ListenBrainz has two: the
+    /// purple, because orange means "needs attention" in the app.
+    public var color: Color {
         switch self {
-        case .listenbrainz: [Color(red: 0.95, green: 0.50, blue: 0.24), Color(red: 0.28, green: 0.22, blue: 0.52)]
-        case .lastfm: [Color(red: 0.93, green: 0.16, blue: 0.13), Color(red: 0.62, green: 0.03, blue: 0.07)]
+        case .listenbrainz: Color(red: 0.33, green: 0.29, blue: 0.62)
+        case .lastfm: Color(red: 0.84, green: 0.06, blue: 0.03)
         }
     }
-
-    public var accent: Color { gradient[0] }
 }
 
 extension AccountStatus.Tone {
@@ -21,9 +20,18 @@ extension AccountStatus.Tone {
         case .neutral: .secondary
         }
     }
+
+    /// The words beside the coloured dot: in a text colour, which stays
+    /// readable in light mode where orange and green don't.
+    var textColor: Color {
+        switch self {
+        case .good, .neutral: .secondary
+        case .attention, .problem: .primary
+        }
+    }
 }
 
-/// The service's tile: its symbol on a rounded gradient square.
+/// The service's tile: its symbol on a rounded square in its colour.
 public struct ServiceIcon: View {
     let kind: ServiceKind
     let size: CGFloat
@@ -34,20 +42,17 @@ public struct ServiceIcon: View {
     }
 
     public var body: some View {
-        let shape = RoundedRectangle(cornerRadius: size * 0.26, style: .continuous)
         Image(systemName: kind.symbol)
             .font(.system(size: size * 0.44, weight: .semibold))
             .foregroundStyle(.white)
             .frame(width: size, height: size)
-            .background(LinearGradient(colors: kind.gradient, startPoint: .topLeading, endPoint: .bottomTrailing), in: shape)
-            .overlay(shape.strokeBorder(.white.opacity(0.22), lineWidth: 0.5))
-            .shadow(color: kind.gradient[1].opacity(0.25), radius: size * 0.10, y: size * 0.05)
+            .background(kind.color, in: RoundedRectangle(cornerRadius: size * 0.22, style: .continuous))
             .accessibilityHidden(true)
     }
 }
 
-/// A small capsule: coloured dot and a few words. At accessibility text
-/// sizes the words wrap, in a rounded box, rather than being cut short.
+/// A coloured dot and a few words. At accessibility text sizes the words
+/// wrap rather than being cut short.
 public struct AccountStatusBadge: View {
     let status: AccountStatus
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -66,16 +71,13 @@ public struct AccountStatusBadge: View {
                 .overlay { Circle().fill(status.tone.color).frame(width: 6, height: 6) }
             Text(status.text)
                 .lineLimit(wraps ? nil : 1)
-                .multilineTextAlignment(.center)
+                // Centred lines would leave the dot on its own at the side.
+                .multilineTextAlignment(.leading)
                 .fixedSize(horizontal: false, vertical: wraps)
         }
-        .font(.caption.weight(.medium))
-        .foregroundStyle(status.tone == .neutral ? Color.secondary : status.tone.color)
-        .padding(.horizontal, 8)
-        .padding(.vertical, 3)
-        .background(status.tone.color.opacity(status.tone == .neutral ? 0.10 : 0.12),
-                    in: wraps ? AnyShape(RoundedRectangle(cornerRadius: 10, style: .continuous)) : AnyShape(Capsule()))
-        .animation(.smooth, value: status)
+        .font(.callout)
+        .foregroundStyle(status.tone.textColor)
+        .animation(.settle, value: status)
         .accessibilityElement(children: .combine)
     }
 }
@@ -116,15 +118,15 @@ public struct AccountSummaryRow: View {
                             Text(statusText)
                                 .lineLimit(1)
                         }
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(statusColor)
+                        .font(.caption)
+                        .foregroundStyle(status.tone.textColor)
                     }
                     Spacer(minLength: 0)
                 }
             }
         }
         .padding(.vertical, 2)
-        .animation(.smooth, value: status)
+        .animation(.settle, value: status)
         .accessibilityElement(children: .combine)
     }
 
@@ -132,7 +134,7 @@ public struct AccountSummaryRow: View {
     /// row's width (shrinking a little rather than breaking mid-word) and the
     /// status wraps in full on lines of its own.
     private var stacked: some View {
-        let font = Font.caption.weight(.medium)
+        let font = Font.caption
         return VStack(alignment: .leading, spacing: 6) {
             ServiceIcon(kind, size: iconSize)
             Text(kind.name)
@@ -150,7 +152,7 @@ public struct AccountSummaryRow: View {
                     .font(font)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            .foregroundStyle(statusColor)
+            .foregroundStyle(status.tone.textColor)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -167,10 +169,6 @@ public struct AccountSummaryRow: View {
 
     private var statusText: String {
         user.map { "\($0) · \(status.text)" } ?? status.text
-    }
-
-    private var statusColor: Color {
-        status.tone == .neutral || status.tone == .good ? Color.secondary : status.tone.color
     }
 }
 
@@ -219,6 +217,8 @@ public struct SetupStep<Accessory: View>: View {
     let detail: String?
     let done: Bool
     let accessory: Accessory
+    /// Grows with the title beside it.
+    @ScaledMetric(relativeTo: .callout) private var mark: CGFloat = 22
 
     public init(_ number: Int, _ title: String, detail: String? = nil, done: Bool = false,
                 @ViewBuilder accessory: () -> Accessory = { EmptyView() }) {
@@ -231,16 +231,18 @@ public struct SetupStep<Accessory: View>: View {
 
     public var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 12) {
-            ZStack {
-                Circle().fill(done ? Color.green : Color.accentColor.opacity(0.15))
-                if done {
-                    Image(systemName: "checkmark").font(.caption2.weight(.bold)).foregroundStyle(.white)
-                } else {
-                    Text("\(number)").font(.caption.weight(.bold)).foregroundStyle(Color.accentColor)
+            // The number and the title share a baseline at every text size.
+            Text("\(number)")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .opacity(done ? 0 : 1)
+                .frame(width: mark, height: mark)
+                .background(done ? AnyShapeStyle(Color.green) : AnyShapeStyle(.quaternary), in: Circle())
+                .overlay {
+                    if done {
+                        Image(systemName: "checkmark").font(.caption2.weight(.bold)).foregroundStyle(.white)
+                    }
                 }
-            }
-            .frame(width: 22, height: 22)
-            .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 4 }
             VStack(alignment: .leading, spacing: 3) {
                 // "ListenBrainz" shrinks rather than breaking over two lines
                 // with a hyphen.
@@ -254,15 +256,17 @@ public struct SetupStep<Accessory: View>: View {
                 }
                 accessory
             }
+            // The line between steps starts at their words, link or no link.
+            .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
             Spacer(minLength: 0)
         }
         .accessibilityElement(children: .combine)
     }
 }
 
-/// A tinted card with a symbol, a title and a message, for rules and
-/// problems the user should read before acting.
-public struct NoticeCard<Actions: View>: View {
+/// A symbol, a title and a message, for rules and problems the user should
+/// read before acting. It has no box of its own: the form section is the box.
+public struct Notice<Actions: View>: View {
     let symbol: String
     let tint: Color
     let title: String
@@ -279,13 +283,12 @@ public struct NoticeCard<Actions: View>: View {
     }
 
     public var body: some View {
-        HStack(alignment: .top, spacing: 12) {
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
             Image(systemName: symbol)
-                .font(.title3)
-                .symbolRenderingMode(.hierarchical)
+                .font(.body)
                 .foregroundStyle(tint)
-                .frame(width: 26)
-            VStack(alignment: .leading, spacing: 6) {
+                .frame(width: 22)
+            VStack(alignment: .leading, spacing: 4) {
                 Text(title).font(.callout.weight(.semibold))
                 Text(message)
                     .font(.callout)
@@ -295,13 +298,12 @@ public struct NoticeCard<Actions: View>: View {
             }
             Spacer(minLength: 0)
         }
-        .padding(14)
-        .background(tint.opacity(0.09), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(tint.opacity(0.18), lineWidth: 0.5))
+        .padding(.vertical, 2)
     }
 }
 
-/// A one-line result under a form: red for a problem, green for success.
+/// A one-line result under a form: a red mark for a problem, a green one for
+/// success.
 public struct InlineMessage: View {
     public enum Kind: Sendable { case error, success }
 
@@ -318,10 +320,10 @@ public struct InlineMessage: View {
             Text(text).fixedSize(horizontal: false, vertical: true)
         } icon: {
             Image(systemName: kind == .error ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                .foregroundStyle(kind == .error ? Color.red : Color.green)
         }
         .font(.callout)
-        .foregroundStyle(kind == .error ? Color.red : Color.green)
-        .transition(.opacity.combined(with: .move(edge: .top)))
+        .transition(.opacity)
     }
 }
 

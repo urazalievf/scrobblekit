@@ -1,16 +1,22 @@
 import SwiftUI
 
+extension Animation {
+    /// The one animation for a state change: short, with no bounce.
+    public static let settle = Animation.smooth(duration: 0.22)
+}
+
 extension StatusLevel {
+    /// One colour for one meaning, the same as on the account screens.
     public var color: Color {
         switch self {
         case .good: .green
-        case .attention: .yellow
+        case .attention: .orange
         case .problem: .red
         }
     }
 }
 
-/// A coloured status dot with a soft glow.
+/// A coloured status dot.
 public struct StatusDot: View {
     let level: StatusLevel
 
@@ -20,16 +26,38 @@ public struct StatusDot: View {
 
     public var body: some View {
         Circle()
-            .fill(level.color.gradient)
-            .frame(width: 9, height: 9)
-            .shadow(color: level.color.opacity(0.6), radius: 3)
-            .animation(.smooth, value: level)
+            .fill(level.color)
+            .frame(width: 8, height: 8)
+            .animation(.settle, value: level)
             .accessibilityLabel(Text(level == .good ? "OK" : level == .attention ? "Needs attention" : "Problem"))
     }
 }
 
-/// Album art from the Cover Art Archive, with a gradient placeholder while
-/// loading or when there's no release.
+/// A state in a few words with its symbol: "Scrobbled", "Paused", "Allowed".
+/// The symbol carries the colour and the words stay a text colour, which is
+/// readable in light mode where green and orange text isn't. Not a `Label`:
+/// a list row gives a label's icon a wide column of its own.
+public struct StateLine: View {
+    let text: String
+    let symbol: String
+    let tint: Color
+
+    public init(_ text: String, symbol: String, tint: Color = .secondary) {
+        self.text = text
+        self.symbol = symbol
+        self.tint = tint
+    }
+
+    public var body: some View {
+        HStack(spacing: 4) {
+            Image(systemName: symbol).foregroundStyle(tint).accessibilityHidden(true)
+            Text(text).foregroundStyle(.secondary)
+        }
+    }
+}
+
+/// Album art from the Cover Art Archive, over a neutral tile that shows while
+/// it loads or when there's no release.
 public struct ArtworkView: View {
     let releaseMBID: String?
     let size: CGFloat
@@ -45,7 +73,7 @@ public struct ArtworkView: View {
         ZStack {
             placeholder
             if let url = releaseMBID.flatMap(CoverArt.url(releaseMBID:)) {
-                AsyncImage(url: url, transaction: Transaction(animation: .smooth(duration: 0.35))) { phase in
+                AsyncImage(url: url, transaction: Transaction(animation: .settle)) { phase in
                     if case .success(let image) = phase {
                         image.resizable().aspectRatio(contentMode: .fill).transition(.opacity)
                     }
@@ -56,20 +84,18 @@ public struct ArtworkView: View {
         .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                .strokeBorder(.primary.opacity(0.08), lineWidth: 0.5)
+                .strokeBorder(.primary.opacity(0.1), lineWidth: 0.5)
         )
     }
 
     private var placeholder: some View {
-        LinearGradient(
-            colors: [Color(red: 1.0, green: 0.18, blue: 0.33), Color(red: 0.37, green: 0.36, blue: 0.90)],
-            startPoint: .topLeading, endPoint: .bottomTrailing
-        )
-        .overlay(
-            Image(systemName: "music.note")
-                .font(.system(size: size * 0.42, weight: .semibold))
-                .foregroundStyle(.white.opacity(0.9))
-        )
+        Rectangle()
+            .fill(.quaternary)
+            .overlay(
+                Image(systemName: "music.note")
+                    .font(.system(size: size * 0.4))
+                    .foregroundStyle(.secondary)
+            )
     }
 }
 
@@ -248,9 +274,10 @@ public struct ScrobbleRowView: View {
         self.time = time
     }
 
-    /// The badges a row shows, Last.fm first.
+    /// The badges a row shows, in the order the status card and Settings
+    /// list the services.
     static func badges(for connected: Set<ServiceKind>) -> [ServiceKind] {
-        [ServiceKind.lastfm, .listenbrainz].filter(connected.contains)
+        ServiceKind.allCases.filter(connected.contains)
     }
 
     public var body: some View {

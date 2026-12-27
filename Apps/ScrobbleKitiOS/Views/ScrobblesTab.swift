@@ -16,8 +16,6 @@ struct ScrobblesTab: View {
             ScrobbleBrowser {
                 Section {
                     StatusCard(openSettings: openSettings)
-                        .listRowInsets(EdgeInsets())
-                        .listRowBackground(Color.clear)
                 }
                 if let track = model.nowPlaying {
                     Section("Now Playing") {
@@ -38,7 +36,7 @@ struct ScrobblesTab: View {
                 }
             }
             .environment(\.connectedServices, connectedServices)
-            .animation(.smooth, value: model.nowPlaying?.id)
+            .animation(.settle, value: model.nowPlaying?.id)
             .navigationTitle("Scrobbles")
             .refreshable { await model.sync() }
         }
@@ -122,15 +120,15 @@ struct StatusCard: View {
                     // harder to read, and a fixed row would run past the
                     // card. The names never change, so neither does this.
                     ViewThatFits(in: .horizontal) {
-                        HStack(spacing: 8) { chips }
+                        HStack(spacing: 16) { chips }
                         VStack(alignment: .leading, spacing: 8) { chips }
                     }
                     if !nothingConnected { lastSyncText }
                 }
             } else {
-                HStack(spacing: 8) {
+                HStack(spacing: 16) {
                     chips
-                    Spacer(minLength: 4)
+                    Spacer(minLength: 0)
                     if !nothingConnected { lastSyncSlot }
                 }
             }
@@ -168,26 +166,18 @@ struct StatusCard: View {
         // settles, and the service names would shrink to fit.
         .fixedSize(horizontal: false, vertical: true)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(14)
-        .background {
-            RoundedRectangle(cornerRadius: 22, style: .continuous)
-                .fill(.background.secondary)
-                .overlay(alignment: .topTrailing) {
-                    LinearGradient(colors: [summary.level.color.opacity(0.25), .clear],
-                                   startPoint: .topTrailing, endPoint: .bottomLeading)
-                        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
-                }
-        }
-        .animation(.smooth, value: shown)
+        .padding(.vertical, 4)
+        .animation(.settle, value: shown)
     }
 
     private func headline(_ summary: StatusSummary) -> some View {
         let font = Font.subheadline.weight(.semibold)
-        return HStack(alignment: .firstTextBaseline, spacing: 10) {
+        return HStack(alignment: .firstTextBaseline, spacing: ServiceChip.spacing) {
             // As tall as a line of the headline, so the dot stays on its
-            // first line when it wraps.
+            // first line when it wraps, and as wide as a service's tile, so
+            // the headline and the service names start in one column.
             Text(verbatim: " ").font(font).hidden()
-                .frame(width: 9)
+                .frame(width: ServiceChip.tile)
                 .overlay { StatusDot(summary.level) }
             Group {
                 if dynamicTypeSize.isAccessibilitySize {
@@ -198,12 +188,12 @@ struct StatusCard: View {
                         ForEach(StatusSummary.headlineTemplates, id: \.self) { Text(verbatim: $0).hidden() }
                             .accessibilityHidden(true)
                         Text(summary.headline)
-                            .contentTransition(.numericText())
+                            .contentTransition(.opacity)
                     }
                 } else {
                     Text(summary.headline)
                         .lineLimit(2)
-                        .contentTransition(.numericText())
+                        .contentTransition(.opacity)
                 }
             }
             .font(font)
@@ -248,7 +238,9 @@ struct StatusCard: View {
             }
             .font(.caption.weight(.semibold))
         }
-        .buttonStyle(.borderedProminent)
+        // Not prominent: the app syncs by itself, and the card's one filled
+        // button is the one that allows Apple Music or connects an account.
+        .buttonStyle(.bordered)
         .buttonBorderShape(.capsule)
         .controlSize(.small)
         .disabled(syncing)
@@ -316,7 +308,7 @@ struct StatusCard: View {
         Button {
             openSettings(.listenbrainz)
         } label: {
-            Label("Connect an Account", systemImage: "link")
+            Text("Connect an Account")
                 .font(.subheadline.weight(.semibold))
                 .frame(maxWidth: .infinity)
         }
@@ -326,27 +318,29 @@ struct StatusCard: View {
 /// A service in the status card: its tile, name and a coloured dot. Tapping
 /// it opens the account.
 private struct ServiceChip: View {
+    static let tile: CGFloat = 18
+    static let spacing: CGFloat = 6
+
     let kind: ServiceKind
     let status: AccountStatus
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 6) {
-                ServiceIcon(kind, size: 18)
+            HStack(spacing: Self.spacing) {
+                ServiceIcon(kind, size: Self.tile)
                 // Shrinks rather than breaking the name over lines.
                 Text(kind.name)
-                    .font(.caption.weight(.semibold))
+                    .font(.caption.weight(.medium))
                     .lineLimit(1)
                     .minimumScaleFactor(0.5)
                 Circle()
                     .fill(status.tone.color)
-                    .frame(width: 7, height: 7)
+                    .frame(width: 6, height: 6)
             }
-            .padding(.leading, 4)
-            .padding(.trailing, 10)
             .padding(.vertical, 4)
-            .background(.quaternary.opacity(0.7), in: Capsule())
+            // A finger's height, past the row's own.
+            .contentShape(Rectangle().inset(by: -8))
         }
         .buttonStyle(.plain)
         .accessibilityLabel(Text("\(kind.name): \(status.text)"))
@@ -360,9 +354,9 @@ private struct NowPlayingRow: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
-        HStack(spacing: 12) {
-            ArtworkView(releaseMBID: model.nowPlayingReleaseMBID, size: 56)
-                .shadow(color: .black.opacity(0.15), radius: 5, y: 2)
+        // The cover and gap of a scrobble's row, so the titles share a column.
+        HStack(spacing: 10) {
+            ArtworkView(releaseMBID: model.nowPlayingReleaseMBID, size: 42)
             VStack(alignment: .leading, spacing: 2) {
                 // Two lines at accessibility sizes, so a long title isn't cut
                 // after one. Both kept, so the card doesn't change height, and
@@ -373,21 +367,19 @@ private struct NowPlayingRow: View {
                     .lineLimit(lines, reservesSpace: true)
                 Group {
                     if model.nowPlayingScrobbled {
-                        Label("Scrobbled", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+                        StateLine("Scrobbled", symbol: "checkmark.circle.fill", tint: .green)
                     } else if track.isPodcast {
-                        Label("Podcasts aren't scrobbled", systemImage: "mic").foregroundStyle(.secondary)
+                        StateLine("Podcasts aren't scrobbled", symbol: "mic")
                     } else if model.isPlaying {
-                        Label("Listening", systemImage: "waveform")
-                            .symbolEffect(.variableColor.iterative, isActive: true)
-                            .foregroundStyle(.secondary)
+                        StateLine("Listening", symbol: "waveform")
                     } else {
-                        Label("Paused", systemImage: "pause.fill").foregroundStyle(.secondary)
+                        StateLine("Paused", symbol: "pause.fill")
                     }
                 }
                 .font(.caption)
                 .padding(.top, 2)
             }
         }
-        .padding(.vertical, 4)
+        .padding(.vertical, 2)
     }
 }

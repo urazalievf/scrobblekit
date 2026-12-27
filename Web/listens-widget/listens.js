@@ -96,7 +96,7 @@
 
   function artwork(listen) {
     const mbid = releaseMBID(listen);
-    const placeholder = el('div', 'lb-widget__art lb-widget__art--empty', '♪');
+    const placeholder = el('div', 'lb-widget__art lb-widget__art--empty');
     placeholder.setAttribute('aria-hidden', 'true');
     if (!mbid) return placeholder;
 
@@ -122,29 +122,44 @@
     li.append(text);
 
     if (nowPlaying) {
-      const bars = el('span', 'lb-widget__bars');
-      bars.setAttribute('aria-label', 'Playing now');
-      bars.append(el('span'), el('span'), el('span'));
-      li.append(bars);
+      li.append(el('span', 'lb-widget__time lb-widget__time--now', 'Playing now'));
     } else {
       li.append(el('time', 'lb-widget__time', timeAgo(listen.listened_at)));
     }
     return li;
   }
 
-  function render(root, user, data) {
+  function widgetHeader(user) {
     const header = el('div', 'lb-widget__header');
     header.append(el('h2', 'lb-widget__title', 'Recently played'));
     const link = el('a', 'lb-widget__user', user);
     link.href = `https://listenbrainz.org/user/${encodeURIComponent(user)}/`;
     link.rel = 'noopener';
     header.append(link);
+    return header;
+  }
 
+  // Blank rows in the place of the ten listens, so the page around the
+  // widget doesn't move when they arrive.
+  function renderLoading(root, user) {
+    const list = el('ul', 'lb-widget__list lb-widget__list--loading');
+    list.setAttribute('aria-hidden', 'true');
+    for (let row = 0; row < 10; row += 1) {
+      const li = el('li', 'lb-widget__item');
+      const text = el('div', 'lb-widget__text');
+      text.append(el('div', 'lb-widget__track', '\u00a0'), el('div', 'lb-widget__artist', '\u00a0'));
+      li.append(el('div', 'lb-widget__art'), text);
+      list.append(li);
+    }
+    root.replaceChildren(widgetHeader(user), list);
+  }
+
+  function render(root, user, data) {
     const list = el('ul', 'lb-widget__list');
     if (data.playing) list.append(item(data.playing, true));
     for (const listen of data.listens) list.append(item(listen, false));
 
-    const children = [header];
+    const children = [widgetHeader(user)];
     if (list.children.length) {
       children.push(list);
     } else {
@@ -184,6 +199,7 @@
       }
     }
 
+    renderLoading(root, user);
     refresh(true);
     setInterval(() => {
       if (document.visibilityState === 'visible') refresh(false);

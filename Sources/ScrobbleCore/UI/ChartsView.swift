@@ -44,6 +44,7 @@ public struct ChartsView: View {
     /// time, that one stays on screen, dimmed, so nothing collapses to a
     /// spinner and back.
     @State private var shownBefore: Key?
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     private struct Key: Hashable {
         let range: ReportRange
@@ -110,8 +111,13 @@ public struct ChartsView: View {
                     }
                     .frame(maxWidth: .infinity)
                 } else {
-                    ProgressView()
-                        .frame(maxWidth: .infinity, minHeight: 240)
+                    // The first load: grey blocks where the period will be,
+                    // so nothing moves when it arrives.
+                    content(.blank(range), waiting: false)
+                        .redacted(reason: .placeholder)
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel(Text("Loading"))
+                        .allowsHitTesting(false)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -119,8 +125,8 @@ public struct ChartsView: View {
             .frame(maxWidth: 760)
             .frame(maxWidth: .infinity)
         }
-        .animation(.smooth, value: range)
-        .animation(.smooth, value: reports[key(range)])
+        .animation(.settle, value: range)
+        .animation(.settle, value: reports[key(range)])
         .task(id: TaskKey(range: range, refreshID: refreshID, source: sourceLabel)) { await refresh(range) }
         .onChange(of: range) { old, _ in
             // Only a period that was on screen; one left before it loaded
@@ -144,18 +150,18 @@ public struct ChartsView: View {
 
     private func failureNote(_ failure: String) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Label(failure, systemImage: "exclamationmark.triangle.fill")
-                .font(.callout)
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(.orange)
+                .accessibilityHidden(true)
+            Text(failure)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 8)
             Button("Try Again") { Task { await refresh(range) } }
-                .font(.callout)
                 .buttonStyle(.borderless)
                 .disabled(loading.contains(key(range)))
         }
-        .padding(10)
-        .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .font(.callout)
     }
 
     /// `waiting`: `report` is the period shown before, dimmed while the
@@ -182,26 +188,31 @@ public struct ChartsView: View {
         #endif
         Text(report.fromStatistics ? "From ListenBrainz's statistics, which update about once a day." : sourceLabel)
             .font(.caption2)
-            .foregroundStyle(.tertiary)
+            .foregroundStyle(.secondary)
             .dimmed(waiting)
     }
 
     private func headline(_ report: ListeningReport, waiting: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        // At accessibility sizes the count and its word don't fit side by side.
+        let layout = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
+            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 8))
+        return VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Group {
+                layout {
                     HStack(alignment: .firstTextBaseline, spacing: 0) {
                         Text(report.plays, format: .number)
-                            .contentTransition(.numericText(value: Double(report.plays)))
                         // Only the newest plays could be counted; there are more.
                         if report.playsAreLowerBound {
                             Text("+")
                         }
                     }
-                    .font(.system(size: 42, weight: .bold, design: .rounded))
+                    .font(.largeTitle.weight(.bold))
                     .monospacedDigit()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.6)
                     Text(report.plays == 1 ? "scrobble" : "scrobbles")
-                        .font(.title3.weight(.semibold))
+                        .font(.title3)
                         .foregroundStyle(.secondary)
                 }
                 .dimmed(waiting)
@@ -243,6 +254,8 @@ public struct ChartsView: View {
             }
             .pickerStyle(.segmented)
             .labelsHidden()
+            // Its words are known before the plays are, so they show at once.
+            .unredacted()
 
             let rows = topRows(report)
             if rows.isEmpty {
@@ -259,7 +272,7 @@ public struct ChartsView: View {
                 }
             }
         }
-        .animation(.smooth, value: kind)
+        .animation(.settle, value: kind)
     }
 
     private func topRows(_ report: ListeningReport) -> [TopRow.Item] {
@@ -298,6 +311,31 @@ public struct ChartsView: View {
             if (error as? URLError)?.code == .cancelled { return }
             failures[slot] = ChartFailure.text(for: error, fromListenBrainz: fromListenBrainz)
         }
+    }
+}
+
+private extension ListeningReport {
+    /// What the first load is drawn from, as grey blocks: a count and five
+    /// rows of usual length, and no bars.
+    static func blank(_ range: ReportRange) -> ListeningReport {
+        let now = Date()
+        let calendar = Calendar.reports
+        let component: Calendar.Component = switch range {
+        case .day: .day
+        case .week: .weekOfYear
+        case .month: .month
+        case .year, .allTime: .year
+        }
+        let period = calendar.dateInterval(of: component, for: now) ?? DateInterval(start: now, duration: 86_400)
+        let titles = ["Artist or album", "A longer artist name", "Some artist", "Another artist name", "Artist name"]
+        return ListeningReport(
+            range: range, period: period, plays: 100,
+            activity: slices(of: period, by: range.slice, calendar: calendar).map { ActivityBucket(start: $0, plays: 0) },
+            topArtists: titles.map { ArtistCount(name: $0, listens: 0) },
+            topAlbums: titles.map { AlbumCount(album: $0, artist: "Artist", listens: 0) },
+            topTracks: titles.map { TrackCount(track: $0, artist: "Artist", listens: 0) },
+            fromStatistics: false
+        )
     }
 }
 
@@ -411,10 +449,10 @@ enum ChartFacts {
     }()
 }
 
-/// The period and its facts ("Dec 6 – 12", "23 a day", "Busiest: Saturday").
+/// The period and its facts ("Dec 6 to 12 · 23 a day · Busiest: Saturday").
 /// Laid out for the widest any period can say (`ChartFacts.templates`), so
-/// switching periods never moves the chart under it and no pill is ever cut
-/// short: on one line when every period's widest fits; otherwise the pills
+/// switching periods never moves the chart under it and no fact is ever cut
+/// short: on one line when every period's widest fits; otherwise the facts
 /// go under the period, for every period; at accessibility sizes each fact
 /// gets a line. Decided by the text size and the width, never by what this
 /// period says. Hidden templates keep the room of facts a period lacks
@@ -437,84 +475,59 @@ struct FactsRow: View {
                 }
             }
         }
+        .font(.subheadline)
+        .monospacedDigit()
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private func periodText(_ text: String) -> some View {
-        Text(text).font(.subheadline.weight(.medium)).monospacedDigit()
+    /// Facts one after the other, "23 a day · Busiest: Saturday".
+    static func line(_ facts: [String]) -> String {
+        facts.joined(separator: " · ")
+    }
+
+    /// `text` on one line, in room for the widest of `widest`.
+    private func slot(_ text: String, among widest: [String]) -> some View {
+        ZStack(alignment: .leading) {
+            ForEach(Array(widest.enumerated()), id: \.offset) { Text($0.element).lineLimit(1).fixedSize().hidden() }
+                .accessibilityHidden(true)
+            Text(text).lineLimit(1)
+        }
     }
 
     private var oneLine: some View {
-        ZStack(alignment: .leading) {
-            ForEach(templates, id: \.range) { line($0.period, $0.facts).hidden() }
-                .accessibilityHidden(true)
-            line(period, facts)
-        }
-    }
-
-    private func line(_ period: String, _ facts: [String]) -> some View {
-        HStack(spacing: 8) {
-            periodText(period).lineLimit(1)
-            pills(facts)
-        }
-        .fixedSize()
-    }
-
-    private func pills(_ facts: [String]) -> some View {
-        HStack(spacing: 8) {
-            ForEach(facts, id: \.self) { pill($0, stacked: false) }
-        }
+        slot(Self.line([period] + facts), among: templates.map { Self.line([$0.period] + $0.facts) })
     }
 
     private var twoLines: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            ZStack(alignment: .leading) {
-                ForEach(templates, id: \.range) { periodText($0.period).lineLimit(1).fixedSize().hidden() }
-                    .accessibilityHidden(true)
-                periodText(period).lineLimit(1)
-            }
-            ZStack(alignment: .leading) {
-                ForEach(templates, id: \.range) { pills($0.facts).fixedSize().hidden() }
-                    .accessibilityHidden(true)
-                pills(facts).fixedSize()
-            }
+        VStack(alignment: .leading, spacing: 2) {
+            slot(period, among: templates.map(\.period))
+            slot(Self.line(facts), among: templates.map { Self.line($0.facts) })
         }
     }
 
     private var stacked: some View {
         let slots = templates.map(\.facts.count).max() ?? 0
-        return VStack(alignment: .leading, spacing: 6) {
-            ZStack(alignment: .topLeading) {
-                ForEach(templates, id: \.range) {
-                    periodText($0.period).fixedSize(horizontal: false, vertical: true).hidden()
-                }
-                .accessibilityHidden(true)
-                periodText(period).fixedSize(horizontal: false, vertical: true)
-            }
+        return VStack(alignment: .leading, spacing: 4) {
+            wrapped(period, among: templates.map(\.period))
             ForEach(0..<slots, id: \.self) { slot in
-                ZStack(alignment: .topLeading) {
-                    ForEach(templates.filter { $0.facts.count > slot }, id: \.range) {
-                        pill($0.facts[slot], stacked: true).hidden()
-                    }
-                    .accessibilityHidden(true)
-                    if slot < facts.count {
-                        pill(facts[slot], stacked: true)
-                    }
-                }
+                wrapped(slot < facts.count ? facts[slot] : "",
+                        among: templates.filter { $0.facts.count > slot }.map { $0.facts[slot] })
             }
         }
     }
 
-    private func pill(_ fact: String, stacked: Bool) -> some View {
-        Text(fact)
-            .font(.caption.weight(.medium))
-            .monospacedDigit()
-            .lineLimit(stacked ? nil : 1)
-            .fixedSize(horizontal: false, vertical: stacked)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 3)
-            .background(.quaternary.opacity(0.6),
-                        in: stacked ? AnyShape(RoundedRectangle(cornerRadius: 8, style: .continuous)) : AnyShape(Capsule()))
+    /// `text` on as many lines as it needs, in room for the tallest of
+    /// `tallest`.
+    private func wrapped(_ text: String, among tallest: [String]) -> some View {
+        ZStack(alignment: .topLeading) {
+            ForEach(Array(tallest.enumerated()), id: \.offset) {
+                Text($0.element).fixedSize(horizontal: false, vertical: true).hidden()
+            }
+            .accessibilityHidden(true)
+            if !text.isEmpty {
+                Text(text).fixedSize(horizontal: false, vertical: true)
+            }
+        }
     }
 }
 
@@ -561,8 +574,8 @@ struct ActivityChart: View {
                 y: .value("Scrobbles", bucket.plays),
                 width: barWidth
             )
-            .foregroundStyle(Color.accentColor.gradient)
-            .cornerRadius(3)
+            .foregroundStyle(Color.accentColor)
+            .cornerRadius(2)
         }
         // Chosen by the chart once there are plays; reaching `top` without.
         .chartYScale(domain: .automatic(includesZero: true, dataType: Int.self) { values in
@@ -641,7 +654,9 @@ private struct AxisCount: View {
     }
 }
 
-/// A ranked row with a bar sized against the first row, as on Last.fm.
+/// A ranked row with a bar sized against the first row, as on Last.fm. The
+/// bar is square at both ends and has no least length, so half the plays is
+/// half the bar.
 struct TopRow: View {
     struct Item {
         let title: String
@@ -660,7 +675,10 @@ struct TopRow: View {
     private var titleLines: Int { dynamicTypeSize.isAccessibilitySize ? 2 : 1 }
 
     var body: some View {
-        HStack(spacing: 10) {
+        // Beside a cover the rank is centred on it. Without one it shares
+        // the title's baseline: centred, it would sit low, because the bar
+        // under the title counts as height.
+        HStack(alignment: showsArtwork ? .center : .firstTextBaseline, spacing: 10) {
             // As wide as "00" in this font, so row 10's title lines up with row 9's.
             Text(verbatim: "00")
                 .hidden()
@@ -684,12 +702,11 @@ struct TopRow: View {
                     Text(row.count, format: .number)
                         .font(.callout.monospacedDigit())
                         .foregroundStyle(.secondary)
-                        .contentTransition(.numericText(value: Double(row.count)))
                 }
                 GeometryReader { proxy in
-                    Capsule()
-                        .fill(Color.accentColor.opacity(rank == 1 ? 0.9 : 0.55))
-                        .frame(width: max(4, proxy.size.width * CGFloat(row.count) / CGFloat(most)))
+                    Rectangle()
+                        .fill(Color.accentColor)
+                        .frame(width: proxy.size.width * CGFloat(row.count) / CGFloat(most))
                 }
                 .frame(height: 4)
             }
