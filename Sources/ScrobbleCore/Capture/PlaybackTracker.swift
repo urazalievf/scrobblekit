@@ -15,10 +15,17 @@ public struct PlayingTrack: Sendable, Equatable, Codable {
     /// rounds to 30.
     public var exactDuration: TimeInterval?
     public var isPodcast: Bool
+    /// How many times the library says the song has played to its end, and
+    /// when it last did, as they were when the player reported the song. Nil
+    /// when the player gives neither (the Mac app, songs that aren't in the
+    /// library).
+    public var playCount: Int?
+    public var lastPlayedDate: Date?
 
     public init(
         id: String, artist: String, title: String, album: String? = nil, albumArtist: String? = nil,
-        durationSec: Int? = nil, exactDuration: TimeInterval? = nil, isPodcast: Bool = false
+        durationSec: Int? = nil, exactDuration: TimeInterval? = nil, isPodcast: Bool = false,
+        playCount: Int? = nil, lastPlayedDate: Date? = nil
     ) {
         self.id = id
         self.artist = artist
@@ -28,6 +35,8 @@ public struct PlayingTrack: Sendable, Equatable, Codable {
         self.durationSec = durationSec
         self.exactDuration = exactDuration
         self.isPodcast = isPodcast
+        self.playCount = playCount
+        self.lastPlayedDate = lastPlayedDate
     }
 
     /// How long the track is: the unrounded length when the player gave one.
@@ -302,7 +311,8 @@ public struct PlaybackTracker: Sendable {
     /// meanwhile. It keeps its start time, its played time and whether it
     /// has counted, so it isn't scrobbled a second time; if it's playing,
     /// the playhead counts as reached. A playhead further back is the song
-    /// playing again, and so is a later Repeat One loop (`hasLooped`).
+    /// playing again, and so is a later Repeat One loop (`hasLooped`) or any
+    /// playhead once the library has counted that play (`hasFinished`).
     private mutating func begin(_ track: PlayingTrack, playing: Bool, position: TimeInterval? = nil, at now: Date) {
         current = track
         startedAt = now.addingTimeInterval(-Self.offset(position ?? 0, in: track))
@@ -311,7 +321,7 @@ public struct PlaybackTracker: Sendable {
         scrobbled = false
         furthestPosition = 0
         if let position, let ended = lastEnded, Self.isSameTrack(ended.track, track),
-           let left = ended.playhead, position >= left,
+           let left = ended.playhead, position >= left, !Self.hasFinished(ended, now: track),
            !hasLooped(ended, from: left, to: position, playing: playing, at: now) {
             startedAt = ended.startedAt
             accumulated = ended.accumulated
@@ -323,6 +333,18 @@ public struct PlaybackTracker: Sendable {
         playhead = position
         playingSince = playing ? now : nil
         announced = false
+    }
+
+    /// Whether the library shows that a play that ended here went on to the
+    /// end of the song, so the song playing now is a replay. It takes a
+    /// higher play count and a last played date after the app left. The
+    /// count alone can be the play before it, counted late.
+    private static func hasFinished(_ ended: Snapshot, now track: PlayingTrack) -> Bool {
+        guard let before = ended.track.playCount, let count = track.playCount,
+              let lastPlayed = track.lastPlayedDate else {
+            return false
+        }
+        return count > before && lastPlayed > ended.endedAt
     }
 
     /// Whether the song playing now, at `position`, is a later Repeat One

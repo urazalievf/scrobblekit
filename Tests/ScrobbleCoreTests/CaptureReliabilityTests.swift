@@ -17,21 +17,22 @@ final class CaptureReliabilityTests: XCTestCase {
         defaults = MemoryDefaults()
     }
 
-    /// Recently Played as the Apple Music API lists it: 200 seconds each,
+    /// Recently Played as the Apple Music API lists it: `seconds` each,
     /// artist "Low", the title as the ID. `dates` are the play dates
     /// MusicKit gives library songs; the rest are undated.
     private final class Feed: @unchecked Sendable {
         var tracks: [String]
         var dates: [String: Date] = [:]
+        var seconds = 200
         init(_ tracks: [String]) { self.tracks = tracks }
 
         func dated() -> [RecentPlay] {
-            dates.map { RecentPlay(id: $0.key, artist: "Low", title: $0.key, album: nil, durationSec: 200, lastPlayedDate: $0.value) }
+            dates.map { RecentPlay(id: $0.key, artist: "Low", title: $0.key, album: nil, durationSec: seconds, lastPlayedDate: $0.value) }
         }
 
         func page() -> Data {
             let items = tracks.map {
-                #"{"id":"\#($0)","type":"songs","attributes":{"name":"\#($0)","artistName":"Low","durationInMillis":200000}}"#
+                #"{"id":"\#($0)","type":"songs","attributes":{"name":"\#($0)","artistName":"Low","durationInMillis":\#(seconds * 1000)}}"#
             }.joined(separator: ",")
             return Data(#"{"data":[\#(items)]}"#.utf8)
         }
@@ -394,6 +395,80 @@ final class CaptureReliabilityTests: XCTestCase {
         XCTAssertEqual(scrobbled(.one), [now, now + 300], "Repeat One: a later loop, 170 seconds in")
     }
 
+    /// Repeat off: "Words" is left at 152 seconds of its fifth play and seen
+    /// again at 170, 470 seconds after it started, with the count and the
+    /// last played date the library gives then. Returns the plays counted.
+    private func playsAfterReturning(count: Int?, lastPlayed: Date?, relaunched: Bool = false) -> [Date] {
+        var before = words
+        before.playCount = 4
+        before.lastPlayedDate = now - 86_400
+        var tracker = PlaybackTracker()
+        var events = tracker.handle(track: before, state: .playing, position: 0, at: now)
+        events += tracker.tick(position: 100, at: now + 100)
+        events += tracker.tick(position: 150, at: now + 150)
+        if relaunched {
+            let store = PlaybackStateStore(defaults: MemoryDefaults())
+            store.save(tracker, at: now + 152)
+            tracker = PlaybackTracker()
+            store.restore(into: &tracker, at: now + 469)
+        } else {
+            events += tracker.endCurrent(at: now + 152)
+        }
+
+        var after = words
+        after.playCount = count
+        after.lastPlayedDate = lastPlayed
+        events += tracker.handle(track: after, state: .playing, position: 170, at: now + 470)
+        for second in stride(from: 475.0, through: 495, by: 5) {
+            events += tracker.tick(position: 170 + second - 470, at: now + second)
+        }
+        return scrobbles(events).map(\.listenedAt)
+    }
+
+    // The library counted a play after the app left, so the play it left has
+    // finished: the song at 170 is a replay, past where the first was left.
+    func testReplayPastWhereThePlayWasLeftCountsWhenTheFirstFinished() {
+        XCTAssertEqual(playsAfterReturning(count: 5, lastPlayed: now + 200), [now, now + 300])
+    }
+
+    func testReplayAfterARelaunchCountsWhenTheFirstFinished() {
+        XCTAssertEqual(playsAfterReturning(count: 5, lastPlayed: now + 200, relaunched: true), [now, now + 300])
+    }
+
+    // One of the two alone doesn't show that the play finished. The count
+    // can still be catching up with the play before it, and a date that
+    // moves without the count isn't a full play.
+    func testReturnToTheSamePlayStaysOnePlay() {
+        for relaunched in [false, true] {
+            func plays(_ count: Int?, _ lastPlayed: Date?) -> [Date] {
+                playsAfterReturning(count: count, lastPlayed: lastPlayed, relaunched: relaunched)
+            }
+            XCTAssertEqual(plays(4, now - 86_400), [now], "nothing changed")
+            XCTAssertEqual(plays(5, now - 1), [now], "the count of the play before arrived late")
+            XCTAssertEqual(plays(4, now + 200), [now], "only the date moved")
+            XCTAssertEqual(plays(5, nil), [now], "no date")
+            XCTAssertEqual(plays(nil, nil), [now], "the player gives neither")
+        }
+    }
+
+    // A play saved by an earlier version has no count or date.
+    func testPlaySavedByAnEarlierVersionIsRestored() throws {
+        var tracker = PlaybackTracker()
+        _ = tracker.handle(track: words, state: .playing, position: 0, at: now)
+        _ = tracker.tick(position: 120, at: now + 120)
+        let saved = try JSONEncoder().encode(XCTUnwrap(tracker.snapshot(at: now + 120)))
+        let text = String(decoding: saved, as: UTF8.self)
+        XCTAssertFalse(text.contains("playCount") || text.contains("lastPlayedDate"), "as an earlier version saved it")
+
+        var restored = PlaybackTracker()
+        restored.restore(try JSONDecoder().decode(PlaybackTracker.Snapshot.self, from: saved), at: now + 121)
+        var song = words
+        song.playCount = 5
+        song.lastPlayedDate = now + 200
+        _ = restored.handle(track: song, state: .playing, position: 125, at: now + 125)
+        XCTAssertTrue(restored.hasScrobbled, "still the same play")
+    }
+
     // A play that counted, scrubbed back to 100 and then to the start just
     // before the clock reached its length: once the clock gets there, the
     // play restarts, once. It used to restart again at every tick until the
@@ -694,6 +769,26 @@ final class CaptureReliabilityTests: XCTestCase {
         XCTAssertEqual(relaunched.listenbrainzFailingSince, now + 600)
         let outcome = try await relaunched.run(listenbrainzUser: "me", checkListenBrainz: true, now: now + fiveHoursAfterFirstFailure)
         XCTAssertEqual(outcome, .init(found: 1, stored: 1, listenbrainzFailed: true))
+    }
+
+    // A 45-second song played twice in a row, both starts in one minute,
+    // with a check between them: each check finds a play with its own date.
+    func testTwoPlaysOfAShortSongInOneMinuteAreBothStored() async throws {
+        let minute = Date(timeIntervalSince1970: (now.timeIntervalSince1970 / 60).rounded(.up) * 60)
+        let feed = Feed(["Short", "Old"])
+        feed.seconds = 45
+        feed.dates = ["Short": minute - 86_400]
+        let queue = makeQueue()
+        let sync = makeSync(feed, queue)
+        _ = try await sync.run(listenbrainzUser: nil, checkListenBrainz: false, now: minute)
+
+        feed.dates = ["Short": minute + 5]
+        _ = try await sync.run(listenbrainzUser: nil, checkListenBrainz: false, now: minute + 52)
+        feed.dates = ["Short": minute + 50]
+        _ = try await sync.run(listenbrainzUser: nil, checkListenBrainz: false, now: minute + 100)
+        _ = try await sync.run(listenbrainzUser: nil, checkListenBrainz: false, now: minute + 700)
+
+        XCTAssertEqual(stored(queue).map(\.listenedAt).sorted(), [minute + 5, minute + 50])
     }
 
     // Without a ListenBrainz check there's no outage to remember.

@@ -20,6 +20,9 @@ fi
 
 if [ -z "$KEY" ] || [ -z "$SECRET" ]; then
     echo "note: no LASTFM_API_KEY and LASTFM_SHARED_SECRET in .env, so this build has no built-in Last.fm key; people paste one in the app before logging in."
+    # One without the other can't log in, so neither goes into the app.
+    KEY=""
+    SECRET=""
 fi
 
 plutil -replace LastFMAPIKey -string "$KEY" "$PLIST"
