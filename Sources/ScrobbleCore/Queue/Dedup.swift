@@ -18,12 +18,13 @@ public enum DedupResult {
 ///
 /// Tradeoff: plays are grouped by the minute they were listened in. Two
 /// reports of one play whose timestamps straddle a minute boundary get
-/// different keys and both stay. Within a minute, two live captures are
-/// both kept when they started at least a track length apart (Repeat One on
-/// a short track), so several records can share a key.
+/// different keys and both stay. Within a minute, two live captures, or two
+/// dated plays from Recently Played, are both kept when they started at
+/// least a track length apart (a short track played twice), so several
+/// records can share a key.
 public enum Dedup {
-    /// How far apart two live captures of one play can start when the
-    /// track's length is unknown.
+    /// How far apart two reports of one play can start when the track's
+    /// length is unknown.
     static let unknownLengthWindow: TimeInterval = 30
 
     /// SHA-256 (lowercase hex) of "artist|track|minute", with artist and track
@@ -62,26 +63,33 @@ public enum Dedup {
         return .merged(existing)
     }
 
-    /// Whether `record` and a play with the same key are one play. A
-    /// capture that doesn't watch the player (Recently Played) can't tell
-    /// two plays in a minute apart, so it matches any. Two live captures
-    /// are one play only when they started closer together than the track
-    /// is long, less a second because lengths are rounded to whole seconds
-    /// (30 s when the length is unknown): a Repeat One replay starts a track
-    /// length after the play before.
+    /// Whether `record` and a play with the same key are one play. Two plays
+    /// that both have a time of their own (two live captures, or two dates
+    /// from Recently Played) are one play only when they started closer
+    /// together than the track is long, less a second because lengths are
+    /// rounded to whole seconds (30 s when the length is unknown): a Repeat
+    /// One replay starts a track length after the play before.
     ///
-    /// A stored play from Recently Played takes a live capture only when it
-    /// starts within that window after it: a live play starting once it
-    /// has ended is the next Repeat One loop. One that started before it is
-    /// still that play, as Recently Played's time can be when it ended.
+    /// Recently Played after a live capture always matches it, as its time
+    /// can be when the play ended. The other way round, a live play within
+    /// that window after it, or before it, is the same play. A live play
+    /// that starts once it has ended is the next Repeat One loop.
+    ///
+    /// An undated play (`.inferred`) only has an estimated time, so it
+    /// matches any play. Stored, it's over by the check that stored it: a
+    /// play that starts after that check, and past the window, is the next.
     static func isSamePlay(_ record: ScrobbleRecord, _ scrobble: Scrobble, source: ScrobbleSource) -> Bool {
         let length = max(record.durationSec, scrobble.durationSec ?? 0)
         let window = length > 0 ? TimeInterval(length) - 1 : unknownLengthWindow
-        switch (record.source.isLive, source.isLive) {
-        case (true, true): return abs(record.listenedAt.timeIntervalSince(scrobble.listenedAt)) < window
-        case (false, true): return scrobble.listenedAt.timeIntervalSince(record.listenedAt) < window
-        case (true, false), (false, false): return true
+        let later = scrobble.listenedAt.timeIntervalSince(record.listenedAt)
+        if source == .inferred { return true }
+        if record.source == .inferred, source == .poll || source.isLive {
+            // A second of slack: the lengths behind the times are rounded.
+            return later < window || scrobble.listenedAt < record.createdAt.addingTimeInterval(-1)
         }
+        if record.source == .poll, source == .poll { return abs(later) < window }
+        guard source.isLive else { return true }
+        return record.source.isLive ? abs(later) < window : later < window
     }
 
     /// The record that started nearest `date`.

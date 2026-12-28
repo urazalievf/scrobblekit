@@ -181,6 +181,66 @@ final class DedupTests: XCTestCase {
         XCTAssertEqual(record.source, .poll)
         XCTAssertEqual(try recordCount(), 3)
     }
+
+    // MARK: Two Recently Played plays in a minute
+
+    // Apple gives each play of a short track its own date. Two dates a track
+    // length or more apart are two plays, also in the same minute.
+    func testTwoDatedPlaysATrackLengthApartAreKept() throws {
+        _ = try Dedup.insertOrMerge(play(at: bucketStart + 5, duration: 45), source: .poll, into: context, now: now)
+        let replay = try Dedup.insertOrMerge(play(at: bucketStart + 50, duration: 45), source: .poll, into: context, now: now)
+        guard case .inserted = replay else { return XCTFail("the second play merged into the first") }
+        XCTAssertEqual(try recordCount(), 2)
+    }
+
+    func testDatedPlaysCloserThanTheTrackLengthMerge() throws {
+        _ = try Dedup.insertOrMerge(play(at: bucketStart + 5, duration: 45), source: .poll, into: context, now: now)
+        let same = try Dedup.insertOrMerge(play(at: bucketStart + 35, duration: 45), source: .poll, into: context, now: now)
+        guard case .merged = same else { return XCTFail("one play, reported twice") }
+        XCTAssertEqual(try recordCount(), 1)
+    }
+
+    // An undated play was over when the check stored it, so a play that
+    // starts after that check is the next one, dated or live.
+    func testPlayAfterTheCheckThatStoredAnUndatedOneIsKept() throws {
+        for source in [ScrobbleSource.poll, .foreground] {
+            let track = "After \(source.rawValue)"
+            let undated = play("Low", track, at: bucketStart + 2, duration: 20)
+            _ = try Dedup.insertOrMerge(undated, source: .inferred, into: context, now: bucketStart + 22)
+            let next = play("Low", track, at: bucketStart + 30, duration: 20)
+            let result = try Dedup.insertOrMerge(next, source: source, into: context, now: bucketStart + 60)
+            guard case .inserted = result else { return XCTFail("\(source.rawValue): merged into the play before it") }
+        }
+        XCTAssertEqual(try recordCount(), 4)
+    }
+
+    // The start of an undated play is only an estimate. A play that starts
+    // before the check that stored it can be that play, however far apart
+    // the two times are.
+    func testPlayBeforeTheCheckThatStoredAnUndatedOneMerges() throws {
+        for source in [ScrobbleSource.poll, .foreground] {
+            let track = "Before \(source.rawValue)"
+            let undated = play("Low", track, at: bucketStart + 2, duration: 20)
+            _ = try Dedup.insertOrMerge(undated, source: .inferred, into: context, now: bucketStart + 55)
+            let same = play("Low", track, at: bucketStart + 30, duration: 20)
+            let result = try Dedup.insertOrMerge(same, source: source, into: context, now: bucketStart + 60)
+            guard case .merged = result else { return XCTFail("\(source.rawValue): one play stored twice") }
+        }
+        XCTAssertEqual(try recordCount(), 2)
+    }
+
+    // An undated find has no time of its own to tell it from a stored play.
+    func testUndatedPlayMergesIntoAnyPlayOfThatMinute() throws {
+        for source in [ScrobbleSource.poll, .inferred, .foreground] {
+            let track = "Undated after \(source.rawValue)"
+            _ = try Dedup.insertOrMerge(play("Low", track, at: bucketStart, duration: 20), source: source, into: context, now: now)
+            let undated = play("Low", track, at: bucketStart + 50, duration: 20)
+            guard case .merged = try Dedup.insertOrMerge(undated, source: .inferred, into: context, now: now) else {
+                return XCTFail("\(source.rawValue): stored twice")
+            }
+        }
+        XCTAssertEqual(try recordCount(), 3)
+    }
 }
 
 private extension DedupTests {

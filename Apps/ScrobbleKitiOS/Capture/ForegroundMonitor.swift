@@ -123,7 +123,9 @@ final class ForegroundMonitor {
             albumArtist: item.albumArtist.flatMap { $0.isEmpty ? nil : $0 },
             durationSec: item.playbackDuration > 0 ? Int(item.playbackDuration.rounded()) : nil,
             exactDuration: item.playbackDuration > 0 ? item.playbackDuration : nil,
-            isPodcast: item.mediaType.contains(.podcast)
+            isPodcast: item.mediaType.contains(.podcast),
+            playCount: item.playCount,
+            lastPlayedDate: item.lastPlayedDate
         )
     }
 }

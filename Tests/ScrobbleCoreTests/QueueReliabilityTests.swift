@@ -1424,6 +1424,99 @@ final class QueueReliabilityTests: XCTestCase {
         return records[0]
     }
 
+    /// Deletes the stored plays named `tracks`, as the user would.
+    private static func delete(_ tracks: Set<String>, from container: ModelContainer, with queue: ScrobbleQueue?) async {
+        await MainActor.run {
+            let records = (try? container.mainContext.fetch(FetchDescriptor<ScrobbleRecord>())) ?? []
+            for record in records where tracks.contains(record.track) { queue?.delete(record) }
+        }
+    }
+
+    // A batch that got a server error is sent in halves. The first half
+    // failed, and the second was deleted before it went out. Nothing then
+    // settled the first half, so its play never counted a try, even with
+    // other plays taken in the same flush.
+    func testHalfWhoseOtherHalfWasDeletedIsStillSearched() async throws {
+        for service in [ServiceKind.lastfm, .listenbrainz] {
+            container = try ModelContainerFactory.inMemory()
+            defaults = MemoryDefaults()
+            let container = self.container!
+            let isLastFM = service == .lastfm
+            let size = isLastFM ? ScrobbleQueue.lastfmBatchSize : ScrobbleQueue.listenbrainzBatchSize
+            let bad = "Track \(size + 1)", deleted = "Track \(size + 2)"
+            let owner = LockedBox<ScrobbleQueue?>(nil)
+            let transport = ClosureTransport({ request in
+                let tracks = isLastFM ? request.scrobbledTracks : request.listenedTracks
+                if tracks.contains(bad) { return Self.serverError }
+                return isLastFM ? Self.lastfmAnswer(tracks.count) : Self.lbOK
+            }, whileOut: { request in
+                guard (isLastFM ? request.scrobbledTracks : request.listenedTracks) == [bad] else { return }
+                await Self.delete([deleted], from: container, with: owner.value)
+            })
+            let queue = isLastFM
+                ? queue(lastfm: transport, listenbrainz: StubTransport(), token: LockedBox(nil))
+                : queue(lastfm: StubTransport(), listenbrainz: transport, sessionKey: LockedBox(nil))
+            owner.value = queue
+            let records = try storeAtLongestWait(size + 2)
+
+            _ = await queue.flush(now: now)
+            let sent = transport.requests.map { (isLastFM ? $0.scrobbledTracks : $0.listenedTracks).count }
+            XCTAssertEqual(sent, [size, 2, 1], "\(service): the deleted half isn't sent")
+            XCTAssertEqual(records[size].attempts, 1, "\(service): the service took plays, so the failure is this play's")
+        }
+    }
+
+    // The same while Last.fm is down. The unsettled half made the next
+    // batch's failed test play look like part of a search, so sending went
+    // on to the batch after it, and the plays that failed got no wait.
+    func testOutageStopsSendingAfterADeletedHalf() async throws {
+        let container = self.container!
+        let owner = LockedBox<ScrobbleQueue?>(nil)
+        let firstHalf = (1...24).map { "Track \($0)" }
+        let transport = ClosureTransport({ request in
+            // The play sent alone gets an answer; everything else fails.
+            request.scrobbledTracks == ["Track 50"] ? Self.lastfmAnswer(1, ignoredCodes: [1]) : Self.serverError
+        }, whileOut: { request in
+            guard request.scrobbledTracks == firstHalf else { return }
+            await Self.delete(Set((25...49).map { "Track \($0)" }), from: container, with: owner.value)
+        })
+        let queue = queue(lastfm: transport, listenbrainz: StubTransport(), token: LockedBox(nil))
+        owner.value = queue
+        _ = try storeAtLongestWait(120)
+
+        _ = await queue.flush(now: now)
+        let sent = transport.requests.map(\.scrobbledTracks)
+        XCTAssertEqual(sent.prefix(3).map(\.count), [50, 1, 24])
+        XCTAssertFalse(sent.joined().contains("Track 51"), "Last.fm takes nothing: the next batch isn't sent")
+        let stored = try container.mainContext.fetch(FetchDescriptor<ScrobbleRecord>())
+        let failed = stored.filter { $0.owesLastFM && sent.joined().contains($0.track) }
+        XCTAssertEqual(failed.count, 24)
+        XCTAssertTrue(failed.allSatisfy { ($0.nextAttemptAt ?? now) > now }, "every play that failed waits")
+        XCTAssertTrue(stored.allSatisfy { $0.attempts == 0 }, "an outage isn't the plays' fault")
+    }
+
+    // The first half itself was deleted while it was out and failed. The
+    // second half was then set aside for a later flush, not searched.
+    func testHalfAfterADeletedFailedHalfIsSearched() async throws {
+        let container = self.container!
+        let owner = LockedBox<ScrobbleQueue?>(nil)
+        let transport = ClosureTransport({ request in
+            let tracks = request.scrobbledTracks
+            return tracks.contains("Track 51") || tracks.contains("Track 53")
+                ? Self.serverError : Self.lastfmAnswer(tracks.count)
+        }, whileOut: { request in
+            guard request.scrobbledTracks == ["Track 51", "Track 52"] else { return }
+            await Self.delete(["Track 51", "Track 52"], from: container, with: owner.value)
+        })
+        let queue = queue(lastfm: transport, listenbrainz: StubTransport(), token: LockedBox(nil))
+        owner.value = queue
+        let records = try storeAtLongestWait(54)
+
+        _ = await queue.flush(now: now)
+        XCTAssertEqual(records[52].attempts, 1, "Track 53 is found in this flush")
+        XCTAssertTrue(records[53].lastfmSent, "Track 54 goes out")
+    }
+
     // The play sent alone was deleted while the service answered. A deleted
     // play's answer was taken as ListenBrainz taking a play, so the rest of
     // its batch, failing, counted a try. Only a play still stored counts as
@@ -1586,6 +1679,59 @@ final class QueueReliabilityTests: XCTestCase {
         _ = await queue.flush(now: now + 120)
         XCTAssertEqual(listenbrainz.requests.dropFirst().first?.authorization, "Token NEW")
         XCTAssertTrue([first, fresh, next].allSatisfy(\.listenbrainzSent), "the new login sends at once")
+    }
+
+    // The service's own wait ended with a new login, but each play kept its
+    // wait from the old one, until a new play went through.
+    func testNewLoginSendsThePlaysThatWaitedWithTheOldOne() async throws {
+        let listenbrainz = listenbrainzWaiting(86400)
+        let token = LockedBox<String?>("OLD")
+        let listenbrainzQueue = queue(lastfm: lastfmTakingAll, listenbrainz: listenbrainz, token: token)
+        let refusedPlays = try store(2)
+        _ = await listenbrainzQueue.flush(now: now)
+        XCTAssertTrue(refusedPlays.allSatisfy { $0.lastfmSent && $0.retryAfter == now + 86400 })
+        token.value = "NEW"
+        listenbrainzQueue.credentialsChanged(.listenbrainz)
+        _ = await listenbrainzQueue.flush(now: now + 60)
+        XCTAssertEqual(listenbrainz.requests.last?.authorization, "Token NEW")
+        XCTAssertTrue(refusedPlays.allSatisfy(\.listenbrainzSent), "ListenBrainz's Retry-After was for the old login")
+
+        // Last.fm's daily limit is the account's, so another account can send.
+        let limited = LockedBox(true)
+        let lastfm = ClosureTransport { request in
+            let count = request.scrobbledTracks.count
+            return Self.lastfmAnswer(count, ignoredCodes: limited.value ? Array(repeating: 5, count: count) : nil)
+        }
+        let sessionKey = LockedBox<String?>("OLD")
+        let lastfmQueue = queue(lastfm: lastfm, listenbrainz: StubTransport(), sessionKey: sessionKey, token: LockedBox(nil))
+        let limitedPlays = [listen("One", at: now + 120), listen("Two", at: now + 420)]
+        _ = await lastfmQueue.flush(now: now + 800)
+        XCTAssertTrue(limitedPlays.allSatisfy { !$0.lastfmSent && $0.nextAttemptAt! >= now + 800 + 3600 })
+        limited.value = false
+        sessionKey.value = "NEW"
+        lastfmQueue.credentialsChanged(.lastfm)
+        _ = await lastfmQueue.flush(now: now + 860)
+        XCTAssertTrue(limitedPlays.allSatisfy(\.lastfmSent))
+    }
+
+    // What a new login doesn't end: the wait of a play that no longer owes
+    // that service, and a wait after a counted try, which is about the play.
+    func testNewLoginKeepsWaitsThatAreNotAboutIt() throws {
+        let queue = queue(lastfm: lastfmTakingAll, listenbrainz: StubTransport())
+        let plays = try store(3)
+        for play in plays {
+            play.transientFailures = 2
+            play.nextAttemptAt = now + 3600
+        }
+        plays[0].lastfmSent = true
+        plays[1].attempts = 1
+        try container.mainContext.save()
+
+        queue.credentialsChanged(.lastfm)
+        XCTAssertEqual(plays[0].nextAttemptAt, now + 3600, "it waits for ListenBrainz")
+        XCTAssertEqual(plays[1].nextAttemptAt, now + 3600, "the failure was the play's")
+        XCTAssertNil(plays[2].nextAttemptAt)
+        XCTAssertEqual(plays[2].transientFailures, 2, "if the service is still down, the next wait isn't shorter")
     }
 
     // A failure of a new play noted before the clock was set back is dated

@@ -460,7 +460,10 @@ public final class ScrobbleQueue {
             var batch = next
             batch.plays = batch.plays.filter(isStored)
             let plays = batch.plays
-            guard !plays.isEmpty else { continue }
+            guard !plays.isEmpty else {
+                plan.skipped(next)
+                continue
+            }
             do {
                 let result = try await lastfm.scrobble(plays.map(\.scrobble), sessionKey: sessionKey)
                 var tookSome = false
@@ -589,7 +592,10 @@ public final class ScrobbleQueue {
             var batch = next
             batch.plays = batch.plays.filter(isStored)
             let plays = batch.plays
-            guard !plays.isEmpty else { continue }
+            guard !plays.isEmpty else {
+                plan.skipped(next)
+                continue
+            }
             do {
                 let type: ListenType = plays.count == 1 ? .single : .import
                 try await listenbrainz.submit(plays.map(\.scrobble), as: type, token: token)
@@ -782,6 +788,17 @@ public final class ScrobbleQueue {
             search(held.plays, held.message)
         }
 
+        /// Every play of `batch` was deleted before it was sent. When it's
+        /// a second half, the play a server error is about is in the first
+        /// half, if it's still stored. The other batches leave nothing open:
+        /// after a first half the second is searched, and a play sent alone
+        /// goes out as soon as it's picked.
+        mutating func skipped(_ batch: Batch) {
+            guard batch.role == .secondHalf, let held else { return }
+            self.held = nil
+            search(held.plays, held.message)
+        }
+
         mutating func serverError(on batch: Batch, message: SendText) -> ServerErrorStep {
             if batch.plays.contains(where: { !countedBefore.contains(ObjectIdentifier($0)) }) { newPlayFailed = true }
             /// Plays of the batch whose play went alone and failed.
@@ -870,12 +887,13 @@ public final class ScrobbleQueue {
         /// down. A half of one play is pinned. Of two larger halves the first
         /// is searched now and the second is set aside for a later flush, so
         /// each flush pins at least one play and the search costs a few
-        /// requests, not one a play.
+        /// requests, not one a play. A half whose plays were deleted while it
+        /// was out is empty and holds nothing.
         private mutating func bothHalvesFailed(
             _ first: (plays: [ScrobbleRecord], message: SendText), _ second: (plays: [ScrobbleRecord], message: SendText)
         ) {
             var searching = false
-            for half in [first, second] {
+            for half in [first, second] where !half.plays.isEmpty {
                 if half.plays.count == 1 {
                     pinned.append((half.plays[0], half.message))
                 } else if !searching {
@@ -1236,7 +1254,8 @@ public final class ScrobbleQueue {
     /// about the service with the old login is forgotten: a Retry-After
     /// wait, a play sent alone that failed, the time it last took a play.
     /// The new login starts fresh, so its plays don't wait up to an hour,
-    /// or a day for a Retry-After, before the first send.
+    /// or a day for a Retry-After, before the first send: the waits of the
+    /// plays it's owed end too (`endWaits`).
     public func credentialsChanged(_ service: ServiceKind) {
         switch service {
         case .lastfm:
@@ -1245,6 +1264,27 @@ public final class ScrobbleQueue {
             status.listenbrainz = .unknown
         }
         forgetHealth(service)
+        endWaits(service)
+    }
+
+    /// Makes the plays owed to `service` due now. A wait after a counted try
+    /// is about the play, not the login, and is kept. A play has one wait
+    /// for both services, so one that also waits on the other may be sent
+    /// there once before its time. A wait that service asked for holds
+    /// anyway (`isHeld`).
+    private func endWaits(_ service: ServiceKind) {
+        let descriptor = FetchDescriptor<ScrobbleRecord>(
+            predicate: #Predicate { $0.nextAttemptAt != nil && $0.permanentlyFailed == false }
+        )
+        let waiting = ((try? context.fetch(descriptor)) ?? []).filter {
+            (service == .lastfm ? $0.owesLastFM : $0.owesListenBrainz) && RetryPolicy.waitsOnlyOnTransientErrors($0)
+        }
+        guard !waiting.isEmpty else { return }
+        for record in waiting {
+            record.nextAttemptAt = nil
+            record.retryAfter = nil
+        }
+        save()
     }
 
     /// Stored plays with `from <= listenedAt <= to`, optionally only from some
